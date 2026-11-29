@@ -337,11 +337,49 @@ describe("githubForWatch", () => {
     });
   });
 
+  it("fails the whole look, saying why, when the token can't read part of a pull request, such as its checks", async () => {
+    // What GitHub sends a fine-grained token without Checks or Commit statuses read: data, minus those fields.
+    const { fetchFn } = fakeGitHub(() =>
+      Response.json({
+        data: { p0: { pullRequest: { state: "OPEN", headRefOid: "abc", commits: null } } },
+        errors: [
+          {
+            type: "FORBIDDEN",
+            path: ["p0", "pullRequest", "commits"],
+            message: "Resource not accessible by personal access token",
+          },
+        ],
+      }),
+    );
+    await expect(githubForWatch("tok", fetchFn).pulls([{ github: "acme/web", number: 12 }])).rejects.toThrow(
+      "GitHub's GraphQL API refused part of the look: Resource not accessible by personal access token",
+    );
+  });
+
+  it("reads a pull request GitHub no longer has as gone, not as a failed look", async () => {
+    const { fetchFn } = fakeGitHub(() =>
+      Response.json({
+        data: { p0: { pullRequest: { state: "OPEN", headRefOid: "abc" } }, p1: null },
+        errors: [{ type: "NOT_FOUND", path: ["p1"], message: "Could not resolve to a Repository" }],
+      }),
+    );
+    const pulls = await githubForWatch("tok", fetchFn).pulls([
+      { github: "acme/web", number: 12 },
+      { github: "acme/gone", number: 3 },
+    ]);
+    expect(pulls.get("acme/web#12")).toMatchObject({ state: "open" });
+    expect(pulls.get("acme/gone#3")).toBeNull();
+  });
+
   it("fails the whole look when GitHub answers with no data, so nobody is told a pull request is gone", async () => {
     const { fetchFn } = fakeGitHub(() => Response.json({ errors: [{ message: "Bad credentials" }] }));
     await expect(githubForWatch("tok", fetchFn).pulls([{ github: "acme/web", number: 12 }])).rejects.toThrow(
       /without data/,
     );
+    const refused = fakeGitHub(() => Response.json({ errors: [{ message: "Bad credentials" }] }));
+    await expect(
+      githubForWatch("tok", refused.fetchFn).pulls([{ github: "acme/web", number: 12 }]),
+    ).rejects.toThrow(/Bad credentials/);
     const down = fakeGitHub(() => new Response("", { status: 502 }));
     await expect(
       githubForWatch("tok", down.fetchFn).pulls([{ github: "acme/web", number: 12 }]),
