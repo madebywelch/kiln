@@ -6,6 +6,7 @@ import { Boat } from "../lib/boat.ts";
 import { maxRunningJobs } from "../lib/config.ts";
 import type { ProbeResult } from "../lib/inference.ts";
 import {
+  ANSWER_WAIT_LABEL,
   INFERENCE_KIND,
   type JobSpec,
   KEPT_UNTIL_LABEL,
@@ -612,6 +613,63 @@ async function runUntil(
 }
 
 describe("keeping a job's work on its stopped machine", () => {
+  it("keeps the machine of a job waiting for an answer running, holding its slot, until the wait runs out", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    const machine = fake.machines[0];
+    await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+      [ANSWER_WAIT_LABEL]: iso(now + 5 * 60_000),
+    });
+    const queued = [];
+    for (let i = 1; i < maxRunningJobs + 1; i++)
+      queued.push(await postJob(team, { ...spec, title: `Snow ${i}` }));
+
+    const waiting = await reconcileMachines(deps);
+    expect(waiting.stopped).toEqual([]);
+    expect(waiting.deleted).toEqual([]);
+    expect(machine?.state).not.toBe("archived");
+    expect(waiting.launched).toHaveLength(maxRunningJobs - 1);
+
+    now += 5 * 60_000 + 1;
+    const over = await reconcileMachines(deps);
+    expect(over.stopped).toEqual([
+      { machine: machine?.id, job: job.id, why: "its job is paused; its work is kept" },
+    ]);
+  });
+
+  it("leaves a machine whose worker is taking back its answered job alone while the wait lasts", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+      [ANSWER_WAIT_LABEL]: iso(now + STARTUP_GRACE_MS + 60_000),
+    });
+    await team.tasks.unblock(job.id);
+    now += STARTUP_GRACE_MS + 1;
+    const result = await reconcileMachines(deps);
+    expect(result).toMatchObject({ stopped: [], deleted: [], launched: [], resumed: [] });
+  });
+
+  it("stops, never deletes, a running machine holding the work of a job answered after its worker stopped waiting", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    const machine = fake.machines[0];
+    await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await team.tasks.unblock(job.id);
+    now += STARTUP_GRACE_MS + 1;
+    const ready = await reconcileMachines(deps);
+    expect(ready.deleted).toEqual([]);
+    expect(ready.stopped).toEqual([
+      { machine: machine?.id, job: job.id, why: "its job is ready again; its work is kept to resume" },
+    ]);
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBeUndefined();
+    const next = await reconcileMachines(deps);
+    expect(next.resumed).toEqual([job.id]);
+  });
+
   it("stops the machine of a job paused with its work, and resumes it, worker and all, once answered", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);

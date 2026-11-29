@@ -5,8 +5,9 @@ import { team } from "../lib/board.ts";
 
 export default defineTool({
   description:
-    "Pass a person's answer to a job that stopped with a question. The job goes back to the queue and the " +
-    "next worker continues from its branch with the answer.",
+    "Pass a person's answer to a job that stopped with a question. A job that asked in the last few " +
+    "minutes is still waiting on its machine and continues at once; an older one resumes on its machine, " +
+    "with its work and session, when a slot is free.",
   inputSchema: z.object({
     job: z.string().describe("The job's reference, e.g. #b799fe5c."),
     answer: z.string().min(1).describe("The answer, with any decision or context the worker needs."),

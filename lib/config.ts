@@ -101,3 +101,10 @@ export const pullRequestEvents: readonly PullRequestEvent[] = ["ci_failed", "con
 /** How to fix a workers' board token the board refuses: in the worker's log, the agent's, and the notices. */
 export const BOARD_TOKEN_FIX =
   "set WORKER_BOARD_TOKEN on the agent's Vercel project to a Vercel token scoped to the team with All Projects (a token scoped to one project cannot reach the board), then pnpm run deploy";
+
+/**
+ * Minutes a worker that asked a question keeps its machine running and its slot, waiting for the answer,
+ * before its job pauses with its work kept. An answer in time continues the job at once, in the same
+ * session; a later one resumes the stopped machine when a slot is free.
+ */
+export const answerWaitMinutes = 5;

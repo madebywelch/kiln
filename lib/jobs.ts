@@ -71,6 +71,8 @@ export const NOTICE_LABEL = "notice";
 export const KEPT_UNTIL_LABEL = "kept-until";
 /** When the agent last resumed the job's machine, as an ISO time. */
 export const RESUMED_AT_LABEL = "resumed-at";
+/** Until when a job that asked a question waits on its running machine for the answer, as an ISO time. */
+export const ANSWER_WAIT_LABEL = "answer-wait";
 
 export const MAX_BRIEF_CHARS = 9_000;
 export const MAX_TITLE_CHARS = 120;

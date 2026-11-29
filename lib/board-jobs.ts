@@ -4,6 +4,7 @@
  */
 
 import type { Board, MessageView } from "@vercel/board";
+import { answerWaitMinutes } from "./config.ts";
 import type { JobFile } from "./job-files.ts";
 import {
   artifactPath,
@@ -407,7 +408,7 @@ export function reportMessage(job: JobView, lastReport: string, files: readonly 
   } else if (job.state === "blocked") {
     lines.push(`The worker asks: ${job.question ?? "(no question given)"}`);
     lines.push(
-      "Relay the question here. When someone answers, pass the answer on with answer_job; the job then resumes.",
+      `Relay the question here. When someone answers, pass the answer on with answer_job. For ${answerWaitMinutes} minutes after asking, the job waits on its machine and an answer continues it at once; after that it pauses and resumes on its machine when a slot is free.`,
     );
   } else {
     if (job.result) lines.push(`Result: ${job.result}`);

@@ -31,6 +31,7 @@ import {
 } from "./deployment.ts";
 import { type Inference, inferenceFrom, type ProbeResult, probeInference } from "./inference.ts";
 import {
+  ANSWER_WAIT_LABEL,
   type Asker,
   decodeJob,
   INFERENCE_KIND,
@@ -555,9 +556,11 @@ function disposition(
     }
     return { act: "delete", why: holdsWork ? "its job's kept work expired" : "its job is over" };
   }
+  const awaitingAnswer = (since(job, ANSWER_WAIT_LABEL) ?? 0) > now;
   if (state === "blocked") {
     if (holdsWork) {
-      return stopped ? { act: "keep" } : { act: "stop", why: "its job is paused; its work is kept" };
+      if (stopped || awaitingAnswer) return { act: "keep" };
+      return { act: "stop", why: "its job is paused; its work is kept" };
     }
     return { act: "delete", why: "its job is waiting for an answer" };
   }
@@ -567,6 +570,7 @@ function disposition(
   }
   if (stopped) return { act: "keep" };
   if (tokenHeld) return holdsWork ? { act: "keep" } : { act: "delete", why: TOKEN_REFUSED_WHY };
+  if (awaitingAnswer) return { act: "keep" };
   if (machine.setupStatus === "failed") {
     return {
       act: "delete",
@@ -575,6 +579,9 @@ function disposition(
     };
   }
   const resumedAt = since(job, RESUMED_AT_LABEL);
+  if (holdsWork && (resumedAt ?? 0) <= Date.parse(machine.createdAt)) {
+    return { act: "stop", why: "its job is ready again; its work is kept to resume" };
+  }
   const startedAt = Math.max(Date.parse(machine.createdAt), resumedAt ?? 0);
   if (now - startedAt > STARTUP_GRACE_MS) {
     return { act: "delete", why: "its worker never claimed the job", failedStart: true };

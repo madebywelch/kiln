@@ -9,6 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { answerJob, postJob, readJob } from "../lib/board-jobs.ts";
 import type { McpServer, RepoConfig } from "../lib/deployment.ts";
 import {
+  ANSWER_WAIT_LABEL,
   artifactPath,
   BRANCH_LABEL,
   FULL_REPORT_FILE,
@@ -120,6 +121,7 @@ interface RunOptions {
   inference?: { baseURL: string; apiKey: string };
   mask?: Mask;
   sessionLogs?: string[];
+  answerWaitMs?: number;
   /** Runs before each command the worker runs, as when someone pushes while the job works. */
   beforeExec?: (command: string, args: readonly string[]) => void;
 }
@@ -174,6 +176,7 @@ async function work(
     ...(options.inference ? { inference: options.inference } : {}),
     ...(options.mask ? { mask: options.mask } : {}),
     ...(options.sessionLogs ? { sessionLogs: options.sessionLogs } : {}),
+    ...(options.answerWaitMs ? { answerWaitMs: options.answerWaitMs } : {}),
   });
   let record: Record_ = { args: [], stdin: "", env: { GH_TOKEN: null, BOARD_TOKEN: null } };
   try {
@@ -569,6 +572,19 @@ describe("change jobs", () => {
     expect(second.outcome).toMatchObject({ kind: "completed" });
     expect(remoteFiles(branch)).toEqual(expect.arrayContaining(["draft.css", "theme.css"]));
     expect((await rootOf(job.id)).labels).not.toHaveProperty(RESUME_LABEL);
+  });
+
+  it("says how long it waits on its machine for the answer to a question, but not for secrets", async () => {
+    const asked = await postJob(team, spec);
+    const before = Date.now();
+    await work({ mode: "question", answerWaitMs: 5 * 60_000 });
+    const until = Date.parse((await rootOf(asked.id)).labels[ANSWER_WAIT_LABEL] ?? "");
+    expect(until).toBeGreaterThanOrEqual(before + 5 * 60_000);
+    expect(until).toBeLessThan(Date.now() + 5 * 60_000 + 1_000);
+
+    const secrets = await postJob(team, { ...spec, title: "Charge the card" });
+    await work({ mode: "secret", answerWaitMs: 5 * 60_000 });
+    expect((await rootOf(secrets.id)).labels[ANSWER_WAIT_LABEL]).toBeUndefined();
   });
 
   it("starts over from the brief and the thread when the kept machine is gone", async () => {

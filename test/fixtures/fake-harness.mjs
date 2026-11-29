@@ -153,6 +153,14 @@ switch (mode) {
     writeFileSync(join(cwd, "draft.css"), "/* half done */\n");
     finish("QUESTION: Which colors should the theme use?");
     break;
+  case "question-then-change":
+    if (!args.includes("--resume")) {
+      writeFileSync(join(cwd, "draft.css"), "/* half done */\n");
+      finish("QUESTION: Which colors should the theme use?");
+    }
+    writeFileSync(join(cwd, "theme.css"), "body { background: snow; }\n");
+    finish("Added red and green snow.");
+    break;
   case "secret":
     writeFileSync(join(cwd, "draft.css"), "/* half done */\n");
     finish("SECRET: STRIPE_API_KEY, DATABASE_URL: read the customer's payment history");

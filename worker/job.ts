@@ -10,6 +10,7 @@ import { endpointHarnesses, keptMachineDays } from "../lib/config.ts";
 import { agentName, type McpServer, type RepoConfig } from "../lib/deployment.ts";
 import { type Inference, inferenceHost, rateLimitOf } from "../lib/inference.ts";
 import {
+  ANSWER_WAIT_LABEL,
   artifactName,
   artifactPath,
   BRANCH_LABEL,
@@ -111,6 +112,8 @@ export interface JobDeps {
   readonly sessionLogs?: readonly string[];
   /** The deployment's inference endpoint (INFERENCE_*), which Claude and Codex jobs run on. */
   readonly inference?: Inference;
+  /** How long a job that asks a question and keeps its work waits on its machine for the answer. Default: not at all. */
+  readonly answerWaitMs?: number;
 }
 
 /** Credentials only the worker holds: its push token and its board login. */
@@ -976,7 +979,19 @@ async function settle(
       text: clip(`${hiddenNote}${text}`, MAX_REPLY_CHARS),
       ...(attachments.length ? { attachments } : {}),
     });
-    await board.label(id, { set: { [REPORT_LABEL]: REPORT_PENDING } });
+    const waits =
+      outcome.kind === "blocked" &&
+      !outcome.secrets?.length &&
+      keep !== undefined &&
+      (deps.answerWaitMs ?? 0) > 0;
+    await board.label(id, {
+      set: {
+        [REPORT_LABEL]: REPORT_PENDING,
+        ...(waits
+          ? { [ANSWER_WAIT_LABEL]: new Date(Date.now() + (deps.answerWaitMs ?? 0)).toISOString() }
+          : {}),
+      },
+    });
     if (outcome.kind === "completed") await claim.complete(settled);
     else if (outcome.kind === "failed") await claim.fail(settled);
     else {

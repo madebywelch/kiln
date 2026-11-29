@@ -13,12 +13,21 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Board, BoardError, board, type ClaimedTask } from "@vercel/board";
 import { z } from "zod";
-import { BOARD_TOKEN_FIX, endpointHarnesses, HARNESSES } from "../lib/config.ts";
+import { answerWaitMinutes, BOARD_TOKEN_FIX, endpointHarnesses, HARNESSES } from "../lib/config.ts";
 import { McpServerSchema } from "../lib/deployment.ts";
+import { ANSWER_WAIT_LABEL } from "../lib/jobs.ts";
 import { WORKER_SETTINGS_PATH } from "../lib/machines.ts";
 import { JOB_SECRETS } from "../lib/secrets.ts";
 import { type Exec, exec, run } from "./exec.ts";
-import { CLAIM_LOST, harnessEnv, type Logger, type OpenPullRequest, runJob, SHUTDOWN } from "./job.ts";
+import {
+  CLAIM_LOST,
+  harnessEnv,
+  type Logger,
+  type OpenPullRequest,
+  type Outcome,
+  runJob,
+  SHUTDOWN,
+} from "./job.ts";
 import { type Mask, noMask, secretMask } from "./mask.ts";
 import { installSkills, skillTargets } from "./skills.ts";
 
@@ -222,14 +231,82 @@ async function work(config: Config, team: Board, shutdown: AbortSignal, guidance
    * before the coding CLI runs.
    */
   rmSync(join(homedir(), WORKER_SETTINGS_PATH), { force: true });
+  log("job.claimed", { task: claim.task.id });
+  const owner = await tokenOwner();
+  for (;;) {
+    const outcome = await runClaimed(config, team, claim, shutdown, guidance, owner);
+    if (outcome.kind !== "blocked" || shutdown.aborted) return;
+    const answered = await awaitAnswer(team, claim.task.id, shutdown);
+    if (!answered) return;
+    claim = answered;
+  }
+}
+
+/** How a worker waits for an answer: overridable in tests. */
+export interface AnswerWait {
+  readonly pollMs?: number;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * After the job asked a question, keeps this machine waiting for the answer until its `answer-wait`
+ * label runs out, and claims the job again once answer_job returns it to the queue, so it continues
+ * here in the same session instead of pausing and queueing behind other jobs for a slot. Returns the
+ * new claim, or undefined when the answer didn't come in time, the job was canceled, or the agent took
+ * the job back. Removes the label when it stops waiting, so the agent stops the machine as it would.
+ */
+export async function awaitAnswer(
+  team: Board,
+  id: string,
+  signal: AbortSignal,
+  wait: AnswerWait = {},
+): Promise<ClaimedTask | undefined> {
+  const now = wait.now ?? Date.now;
+  const sleep = wait.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const read = async () => (await team.thread(id, { limit: 1 })).message;
+  const claimAgain = async (): Promise<ClaimedTask | undefined> => {
+    try {
+      const claim = await team.tasks.claim(id, { lease: LEASE_SECONDS });
+      await team.label(id, { unset: [ANSWER_WAIT_LABEL] });
+      log("job.answered_in_time", { task: id });
+      return claim;
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error;
+      log("job.answer_wait_over", { task: id, why: error.message });
+      return undefined;
+    }
+  };
+  let message = await read();
+  const until = Date.parse(message.labels[ANSWER_WAIT_LABEL] ?? "");
+  if (Number.isNaN(until)) return undefined;
+  log("job.awaiting_answer", { task: id, until: new Date(until).toISOString() });
+  while (!signal.aborted && message.task?.state === "blocked" && now() < until) {
+    await sleep(wait.pollMs ?? 5_000);
+    message = await read();
+  }
+  if (!signal.aborted && message.task?.state === "ready") return claimAgain();
+  await team.label(id, { unset: [ANSWER_WAIT_LABEL] });
+  if (!signal.aborted && (await read()).task?.state === "ready") return claimAgain();
+  log("job.answer_wait_over", { task: id, state: message.task?.state ?? "unknown" });
+  return undefined;
+}
+
+/** Runs one claim of the job until it settles, is handed back, or is lost. */
+async function runClaimed(
+  config: Config,
+  team: Board,
+  claim: ClaimedTask,
+  shutdown: AbortSignal,
+  guidance: string,
+  owner: TokenOwner | undefined,
+): Promise<Outcome> {
   const job = new AbortController();
   const onShutdown = () => job.abort(SHUTDOWN);
   shutdown.addEventListener("abort", onShutdown, { once: true });
   const stop = keepAlive(claim, job);
-  log("job.claimed", { task: claim.task.id });
-  const owner = await tokenOwner();
   try {
-    await runJob({
+    return await runJob({
       board: team,
       claim,
       profile: config.BOARD_PROFILE,
@@ -256,6 +333,7 @@ async function work(config: Config, team: Board, shutdown: AbortSignal, guidance
         join(homedir(), dir),
       ),
       ...(owner ? { branchOwner: owner.login } : {}),
+      answerWaitMs: answerWaitMinutes * 60_000,
     });
   } finally {
     stop();

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Board, board } from "@vercel/board";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { postJob, sweepReports } from "../lib/board-jobs.ts";
+import { answerJob, postJob, sweepReports } from "../lib/board-jobs.ts";
 import { BRANCH_LABEL, type JobSpec, REPORT_LABEL } from "../lib/jobs.ts";
 
 const repoRoot = join(import.meta.dirname, "..");
@@ -262,4 +262,30 @@ it("says the board refused its token, rather than that the job was someone else'
   expect(output).not.toContain('"event":"job.unavailable"');
   const { message } = await team.thread(job.id, { limit: 1 });
   expect(message.task?.state).toBe("ready");
+}, 60_000);
+
+it("waits on its machine for the answer to its question, then finishes the job there in the same session", async () => {
+  const job = await postJob(team, { ...spec, title: "Snow in colors" });
+  const record = join(root, "record-answered.json");
+  const worker = startWorker(job.id, "question-then-change", record);
+  await until("the question", async () => {
+    const { message } = await team.thread(job.id, { limit: 1 });
+    return message.task?.state === "blocked" ? true : undefined;
+  });
+  await answerJob(team, job.id, "Red and green.");
+  const settled = await until("the job to complete", async () => {
+    const { message } = await team.thread(job.id, { limit: 1 });
+    return message.task?.state === "completed" ? message : undefined;
+  });
+  expect(settled.task?.result).toMatch(/^Draft PR: /);
+  expect(await exited(worker.child)).toBe(0);
+  expect(worker.logs()).toContain('"event":"job.answered_in_time"');
+  const runs = (await readFile(`${record}.runs`, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(runs).toHaveLength(2);
+  expect(runs[1].args).toEqual(expect.arrayContaining(["--resume", "ses-claude-1"]));
+  const branch = settled.labels[BRANCH_LABEL] ?? "";
+  expect(git(["--git-dir", remote, "ls-tree", "-r", "--name-only", branch])).toContain("draft.css");
 }, 60_000);
