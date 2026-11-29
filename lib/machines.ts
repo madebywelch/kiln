@@ -6,9 +6,10 @@
 // its disk and costs nothing, and resumes it when the job is ready again. Every
 // other machine is deleted once its job settles.
 
-import type { Board, MessageView } from "@vercel/board";
+import { type Board, BoardError, board, type MessageView } from "@vercel/board";
 import { type Boat, BoatError, type Machine, STOPPED, variableNames } from "./boat.ts";
 import {
+  BOARD_TOKEN_FIX,
   enabledHarnesses,
   endpointHarnesses,
   type Harness,
@@ -59,6 +60,10 @@ export const LAUNCHES_LABEL = "launches";
 export const FAILED_STARTS_LABEL = "failed_starts";
 /** What the last machine that failed to start a job's worker said: its setup error, or its worker's last error. */
 export const START_ERROR_LABEL = "start-error";
+/** Board label on a ready job held because the board refuses the workers' token: the notice that told its asker, or "held". */
+export const TOKEN_HELD_LABEL = "token-held";
+const TOKEN_HELD = "held";
+const TOKEN_REFUSED_WHY = "the board refuses the workers' token, so its worker can't claim the job";
 const START_ERROR_CHARS = 240;
 export const MAX_FAILED_STARTS = 3;
 /** A machine whose job is still unclaimed after this long never got its worker running. */
@@ -281,6 +286,45 @@ export function setupScript(code: string): string {
 
 export type Log = (event: string, fields?: Record<string, unknown>) => void;
 
+/** Whether the board takes the token workers get: null when it does, else the board's refusal. */
+export type WorkerTokenCheck = () => Promise<string | null>;
+
+/** Tells the people whose jobs are held on the workers' token, once, and updates that same message after. */
+export interface TokenNotices {
+  /** Says jobs are held until the token is fixed; returns where it said it, for the update. */
+  held(asker: Asker): Promise<string>;
+  /** Says the token works again and the jobs are starting. */
+  back(notice: string): Promise<void>;
+}
+
+/**
+ * Asks the board for one job as a worker would, with the token workers get, so a refused token holds the
+ * queue before any machine is launched to find out.
+ */
+export function workerTokenCheck(
+  settings: Readonly<Record<string, string>>,
+  fetchFn: typeof fetch = fetch,
+): WorkerTokenCheck {
+  const token = settings.BOARD_TOKEN ?? "";
+  const client = board({
+    ...(settings.VERCEL_ORG_ID ? { team: settings.VERCEL_ORG_ID } : {}),
+    fetch: (input, init = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set("authorization", `Bearer ${token}`);
+      return fetchFn(input, { ...init, headers });
+    },
+  });
+  return async () => {
+    try {
+      await client.tasks.list({ channel: JOBS_CHANNEL, limit: 1 });
+      return null;
+    } catch (error) {
+      if (error instanceof BoardError && (error.status === 401 || error.status === 403)) return error.message;
+      throw error;
+    }
+  };
+}
+
 /** Tells the people whose jobs wait for inference, once per outage, and updates that same message after. */
 export interface InferenceNotices {
   /** Says jobs are paused until about `until`; returns where it said it, for the updates. */
@@ -303,6 +347,9 @@ export interface MachineDeps {
   /** The model to check the endpoint with when the refusal named none: the agent's own. */
   readonly probeModel?: string;
   readonly notices?: InferenceNotices;
+  /** Checks the workers' board token before launching. Without one, kiln launches without checking. */
+  readonly workerToken?: WorkerTokenCheck;
+  readonly tokenNotices?: TokenNotices;
   /** What kiln records about each secret (lib/secret-labels.ts), for the descriptions a job is told. */
   readonly secretLabels?: () => Promise<SecretLabels>;
 }
@@ -414,6 +461,8 @@ export interface ReconcileResult {
   readonly waiting: string[];
   /** Whether Claude jobs are held because inference is rate limited. */
   readonly inferenceHeld: boolean;
+  /** Whether every job is held because the board refuses the workers' token. */
+  readonly tokenHeld: boolean;
 }
 
 /**
@@ -494,7 +543,12 @@ type Disposition =
   | { readonly act: "delete"; readonly why: string; readonly failedStart?: boolean };
 
 /** What to do with a machine, given its job. */
-function disposition(machine: Machine, job: MessageView | undefined, now: number): Disposition {
+function disposition(
+  machine: Machine,
+  job: MessageView | undefined,
+  now: number,
+  tokenHeld: boolean,
+): Disposition {
   if (!job) return { act: "delete", why: "its job is over" };
   const state = job.task?.state;
   const stopped = machine.state === STOPPED;
@@ -524,6 +578,7 @@ function disposition(machine: Machine, job: MessageView | undefined, now: number
   }
   // A ready job: a stopped machine is resumed for it below, within the limits.
   if (stopped) return { act: "keep" };
+  if (tokenHeld) return holdsWork ? { act: "keep" } : { act: "delete", why: TOKEN_REFUSED_WHY };
   if (machine.setupStatus === "failed") {
     return {
       act: "delete",
@@ -591,6 +646,63 @@ const askerOfJob = (job: MessageView): Asker | undefined => {
     return undefined;
   }
 };
+
+/**
+ * Holds the queue while the board refuses the workers' token: every machine would fail to claim its job.
+ * Tells each held job's asker once, and says when it is over. A check that fails for another reason holds
+ * nothing, so an unreachable board can't stop the queue. Returns whether jobs are held.
+ */
+async function holdForToken(deps: MachineDeps, jobs: Map<string, MessageView>): Promise<boolean> {
+  const { team, log, workerToken, tokenNotices } = deps;
+  if (!workerToken) return false;
+  const open = [...jobs.values()];
+  const ready = open.filter((job) => job.task?.state === "ready");
+  const held = open.filter((job) => job.labels[TOKEN_HELD_LABEL] !== undefined);
+  if (ready.length === 0 && held.length === 0) return false;
+  let refused: string | null;
+  try {
+    refused = await workerToken();
+  } catch (error) {
+    log("machines.token_check_failed", { error: String(error) });
+    return false;
+  }
+  if (refused === null) {
+    if (held.length === 0) return false;
+    for (const job of held) await team.label(job.id, { unset: [TOKEN_HELD_LABEL] });
+    const notices = new Set(held.map((job) => job.labels[TOKEN_HELD_LABEL] as string));
+    notices.delete(TOKEN_HELD);
+    for (const notice of notices) {
+      await tokenNotices
+        ?.back(notice)
+        .catch((error: unknown) => log("machines.token_notice_failed", { notice, error: String(error) }));
+    }
+    log("machines.token_accepted", { continuing: held.map((job) => job.id) });
+    return false;
+  }
+  const fresh = ready.filter((job) => job.labels[TOKEN_HELD_LABEL] === undefined);
+  if (fresh.length === 0) return true;
+  log("machines.token_refused", { error: refused, fix: BOARD_TOKEN_FIX, held: fresh.map((job) => job.id) });
+  const told = new Map<string, string>();
+  for (const job of held) {
+    const asker = askerOfJob(job);
+    const notice = job.labels[TOKEN_HELD_LABEL];
+    if (asker && notice && notice !== TOKEN_HELD) told.set(asker.principalId, notice);
+  }
+  for (const job of fresh) {
+    const asker = askerOfJob(job);
+    let notice = asker ? told.get(asker.principalId) : undefined;
+    if (!notice && asker?.userId && tokenNotices) {
+      try {
+        notice = await tokenNotices.held(asker);
+        told.set(asker.principalId, notice);
+      } catch (error) {
+        log("machines.token_notice_failed", { job: job.id, error: String(error) });
+      }
+    }
+    await team.label(job.id, { set: { [TOKEN_HELD_LABEL]: notice ?? TOKEN_HELD } });
+  }
+  return true;
+}
 
 /** Tells each asker whose jobs wait for inference, once: one message per person, shared by their jobs. */
 async function tellAskers(deps: MachineDeps, waiting: readonly MessageView[]): Promise<void> {
@@ -712,16 +824,18 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
     failed: [],
     waiting: [],
     inferenceHeld: false,
+    tokenHeld: false,
   };
   const [jobs, machines] = await Promise.all([openJobs(team), boat.machines(MACHINE_LABEL)]);
   const inferenceHeld = typeof config === "string" ? false : await holdForInference(deps, config, jobs, now);
+  const tokenHeld = typeof config === "string" ? false : await holdForToken(deps, jobs);
 
   const live: Machine[] = [];
   const stopped = new Map<string, Machine>();
   for (const machine of machines) {
     const jobId = machine.labels?.job ?? "";
     const job = jobs.get(jobId) ?? (await jobRoot(team, jobId));
-    const action = disposition(machine, job, now);
+    const action = disposition(machine, job, now, tokenHeld);
     try {
       // A failed job's work is kept for a while, whether this pass stops its machine or found it stopped.
       if (
@@ -793,7 +907,11 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
     const spec = decodeJob(job);
     try {
       const limit = machineLimits[spec.harness] ?? 0;
-      if ((spec.harness === "claude" && inferenceHeld) || (limit > 0 && running(spec.harness) >= limit)) {
+      if (
+        tokenHeld ||
+        (spec.harness === "claude" && inferenceHeld) ||
+        (limit > 0 && running(spec.harness) >= limit)
+      ) {
         result.waiting.push(job.id);
         continue;
       }
@@ -824,7 +942,7 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
       result.waiting.push(job.id);
     }
   }
-  return { ...result, inferenceHeld };
+  return { ...result, inferenceHeld, tokenHeld };
 }
 
 /** Deletes the machine a job's work is kept on, so its next run starts over from a fresh clone. */

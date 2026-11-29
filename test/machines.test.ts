@@ -37,9 +37,12 @@ import {
   serversWithSecrets,
   setupScript,
   startError,
+  TOKEN_HELD_LABEL,
+  type TokenNotices,
   WORKER_SETTINGS_PATH,
   workerCode,
   workerSettings,
+  workerTokenCheck,
 } from "../lib/machines.ts";
 import { setSecret } from "../lib/secrets.ts";
 import { FakeBoat } from "./fixtures/fake-boat.ts";
@@ -456,6 +459,7 @@ describe("reconcileMachines", () => {
       failed: [],
       waiting: [],
       inferenceHeld: false,
+      tokenHeld: false,
     });
     expect(fake.machines).toHaveLength(0);
   });
@@ -743,6 +747,137 @@ describe("an account with snapshots off", () => {
   });
 });
 
+describe("holding the queue on the workers' token", () => {
+  let refusal: string | null | Error;
+  let checks: number;
+  let said: { kind: string; to?: string; notice?: string }[];
+  const asked: JobSpec = { ...spec, origin: { channelId: "C1", threadTs: "1.2", asker } };
+
+  beforeEach(() => {
+    refusal = "You don't have permission to list the messageboard.";
+    checks = 0;
+    said = [];
+    const tokenNotices: TokenNotices = {
+      held: async (who) => {
+        said.push({ kind: "held", to: who.userId });
+        return `D1:${said.length}`;
+      },
+      back: async (notice) => void said.push({ kind: "back", notice }),
+    };
+    deps = {
+      ...deps,
+      tokenNotices,
+      workerToken: async () => {
+        checks++;
+        if (refusal instanceof Error) throw refusal;
+        return refusal;
+      },
+    };
+  });
+
+  it("launches nothing while the board refuses the token, and tells each asker once", async () => {
+    const first = await postJob(team, { ...asked, title: "first" });
+    const second = await postJob(team, { ...asked, title: "second" });
+    const held = await reconcileMachines(deps);
+    expect(held.tokenHeld).toBe(true);
+    expect(held.launched).toEqual([]);
+    expect(held.waiting.sort()).toEqual([first.id, second.id].sort());
+    expect(fake.machines).toHaveLength(0);
+    expect(said).toEqual([{ kind: "held", to: "U1" }]);
+    expect((await message(first.id)).labels[TOKEN_HELD_LABEL]).toBe("D1:1");
+    expect((await message(second.id)).labels[TOKEN_HELD_LABEL]).toBe("D1:1");
+    expect(events.filter((e) => e.event === "machines.token_refused")).toHaveLength(1);
+    expect(events.find((e) => e.event === "machines.token_refused")?.fields).toMatchObject({
+      error: "You don't have permission to list the messageboard.",
+      fix: expect.stringContaining("All Projects"),
+    });
+
+    await reconcileMachines(deps);
+    expect(fake.machines).toHaveLength(0);
+    expect(said).toHaveLength(1);
+    expect(events.filter((e) => e.event === "machines.token_refused")).toHaveLength(1);
+    expect((await message(first.id)).labels[FAILED_STARTS_LABEL]).toBeUndefined();
+  });
+
+  it("tells a job queued later the same asker's notice, without a second message", async () => {
+    await postJob(team, { ...asked, title: "first" });
+    await reconcileMachines(deps);
+    const later = await postJob(team, { ...asked, title: "later" });
+    await reconcileMachines(deps);
+    expect(said).toHaveLength(1);
+    expect((await message(later.id)).labels[TOKEN_HELD_LABEL]).toBe("D1:1");
+    expect(events.filter((e) => e.event === "machines.token_refused")).toHaveLength(2);
+  });
+
+  it("deletes an unclaimed machine at once, without counting a failed start against its job", async () => {
+    refusal = null;
+    const job = await postJob(team, asked);
+    await reconcileMachines(deps);
+    expect(fake.machines).toHaveLength(1);
+    refusal = "Not authorized";
+    const result = await reconcileMachines(deps);
+    expect(result.deleted).toEqual([
+      {
+        machine: "bx_2",
+        job: job.id,
+        why: "the board refuses the workers' token, so its worker can't claim the job",
+      },
+    ]);
+    expect(fake.machines).toHaveLength(0);
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBeUndefined();
+    expect((await message(job.id)).task?.state).toBe("ready");
+  });
+
+  it("neither resumes nor deletes a stopped machine holding a job's kept work", async () => {
+    refusal = null;
+    const job = await postJob(team, asked);
+    await reconcileMachines(deps);
+    await runUntil(job.id, (claim) => claim.block("which shade?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await reconcileMachines(deps);
+    expect(fake.machines[0]?.state).toBe("archived");
+    await team.tasks.unblock(job.id);
+    refusal = "Not authorized";
+    const result = await reconcileMachines(deps);
+    expect(result.resumed).toEqual([]);
+    expect(result.deleted).toEqual([]);
+    expect(fake.machines[0]?.state).toBe("archived");
+  });
+
+  it("starts the held jobs once the token works, and edits the notice", async () => {
+    const job = await postJob(team, asked);
+    await reconcileMachines(deps);
+    refusal = null;
+    const result = await reconcileMachines(deps);
+    expect(result.tokenHeld).toBe(false);
+    expect(result.launched).toEqual([job.id]);
+    expect(said).toEqual([
+      { kind: "held", to: "U1" },
+      { kind: "back", notice: "D1:1" },
+    ]);
+    expect((await message(job.id)).labels[TOKEN_HELD_LABEL]).toBeUndefined();
+    expect(events.map((e) => e.event)).toContain("machines.token_accepted");
+  });
+
+  it("holds nothing when the check itself fails, so an unreachable board can't stop the queue", async () => {
+    refusal = new Error("fetch failed");
+    const job = await postJob(team, asked);
+    const result = await reconcileMachines(deps);
+    expect(result.tokenHeld).toBe(false);
+    expect(result.launched).toEqual([job.id]);
+    expect(events).toContainEqual({
+      event: "machines.token_check_failed",
+      fields: { error: "Error: fetch failed" },
+    });
+  });
+
+  it("checks nothing when no job is waiting to start", async () => {
+    await reconcileMachines(deps);
+    expect(checks).toBe(0);
+  });
+});
+
 describe("waiting for inference", () => {
   let probes: string[];
   let answers: ProbeResult[];
@@ -876,5 +1011,32 @@ describe("startError", () => {
       "job.claim_refused: do this",
     );
     expect(startError("npm warn\n{}\n")).toBeUndefined();
+  });
+});
+
+describe("workerTokenCheck", () => {
+  function vercelApi(status: number, body: unknown) {
+    const seen: { url: string; auth: string | null }[] = [];
+    const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      seen.push({ url: String(input), auth: new Headers(init.headers).get("authorization") });
+      return Response.json(body, { status });
+    }) as typeof fetch;
+    return { seen, fetchFn };
+  }
+
+  it("returns the board's refusal of the workers' token, asked with that token", async () => {
+    const api = vercelApi(403, {
+      error: { code: "forbidden", message: "You don't have permission to list the messageboard." },
+    });
+    const check = workerTokenCheck({ BOARD_TOKEN: "vcp_worker", VERCEL_ORG_ID: "team_x" }, api.fetchFn);
+    expect(await check()).toContain("You don't have permission to list the messageboard.");
+    expect(api.seen.length).toBeGreaterThan(0);
+    expect(api.seen.every((call) => call.auth === "Bearer vcp_worker")).toBe(true);
+    expect(api.seen[0]?.url).toContain("teamId=team_x");
+  });
+
+  it("throws rather than call the token refused when Vercel's API itself fails", async () => {
+    const api = vercelApi(500, { error: { code: "internal_server_error", message: "boom" } });
+    await expect(workerTokenCheck({ BOARD_TOKEN: "vcp_worker" }, api.fetchFn)()).rejects.toThrow();
   });
 });

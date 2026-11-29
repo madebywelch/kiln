@@ -3,7 +3,7 @@
 // endpoint (INFERENCE_*) from the Vercel project's environment.
 
 import { Boat } from "../../lib/boat.ts";
-import { keptMachineDays } from "../../lib/config.ts";
+import { BOARD_TOKEN_FIX, keptMachineDays } from "../../lib/config.ts";
 import type { Asker } from "../../lib/jobs.ts";
 import {
   type InferenceNotices,
@@ -11,6 +11,8 @@ import {
   launchConfig,
   type MachineDeps,
   reconcileMachines,
+  type TokenNotices,
+  workerTokenCheck,
 } from "../../lib/machines.ts";
 import { readSecretLabels } from "../../lib/secret-labels.ts";
 import { team } from "./board.ts";
@@ -30,60 +32,65 @@ export function boatClient(): Boat | string {
 const slackTime = (ms: number) =>
   `<!date^${Math.floor(ms / 1000)}^{time}|${new Date(ms).toISOString().slice(11, 16)} UTC>`;
 
+/** DMs the asker straight through Slack's API, returning `channel:ts:team` for later edits. */
+async function dm(asker: Asker, text: string): Promise<string> {
+  const teamId = asker.issuer?.replace(/^slack:/, "");
+  const open = await slackApi("conversations.open", { users: asker.userId }, teamId);
+  const channel = String((open.channel as { id?: string } | undefined)?.id ?? "");
+  const posted = await slackApi("chat.postMessage", { channel, text }, teamId);
+  return `${channel}:${String(posted.ts)}${teamId ? `:${teamId}` : ""}`;
+}
+
+async function editDm(notice: string, text: string): Promise<void> {
+  const [channel, ts, teamId] = notice.split(":");
+  await slackApi("chat.update", { channel, ts, text }, teamId);
+}
+
 /**
  * The outage notice, posted straight to the asker's DM through Slack's API: the agent's own turns run on
  * the same endpoint, so while it is rate limited, a turn could say nothing.
  */
 export const slackNotices: InferenceNotices = {
-  async paused(asker: Asker, until: number) {
-    const teamId = asker.issuer?.replace(/^slack:/, "");
-    const open = await slackApi("conversations.open", { users: asker.userId }, teamId);
-    const channel = String((open.channel as { id?: string } | undefined)?.id ?? "");
-    const posted = await slackApi(
-      "chat.postMessage",
-      {
-        channel,
-        text: `Inference is rate limited, so jobs are paused until about ${slackTime(until)}. They continue where they stopped once it's back, and queued jobs wait until then. Nothing is lost, and there is nothing to do.`,
-      },
-      teamId,
-    );
-    return `${channel}:${String(posted.ts)}${teamId ? `:${teamId}` : ""}`;
-  },
-  async back(notice: string, since: number) {
-    const [channel, ts, teamId] = notice.split(":");
-    await slackApi(
-      "chat.update",
-      {
-        channel,
-        ts,
-        text: `Inference was rate limited from ${slackTime(since)} to ${slackTime(Date.now())}. It's back: paused jobs are continuing where they stopped, and queued jobs are starting.`,
-      },
-      teamId,
-    );
-  },
-  async gaveUp(notice: string, jobs: readonly string[]) {
-    const [channel, ts, teamId] = notice.split(":");
-    await slackApi(
-      "chat.update",
-      {
-        channel,
-        ts,
-        text: `Inference stayed rate limited for a day, so ${jobs.join(", ")} failed. Their work is kept for ${keptMachineDays} days: retrying one continues it where it stopped.`,
-      },
-      teamId,
-    );
-  },
+  paused: (asker, until) =>
+    dm(
+      asker,
+      `Inference is rate limited, so jobs are paused until about ${slackTime(until)}. They continue where they stopped once it's back, and queued jobs wait until then. Nothing is lost, and there is nothing to do.`,
+    ),
+  back: (notice, since) =>
+    editDm(
+      notice,
+      `Inference was rate limited from ${slackTime(since)} to ${slackTime(Date.now())}. It's back: paused jobs are continuing where they stopped, and queued jobs are starting.`,
+    ),
+  gaveUp: (notice, jobs) =>
+    editDm(
+      notice,
+      `Inference stayed rate limited for a day, so ${jobs.join(", ")} failed. Their work is kept for ${keptMachineDays} days: retrying one continues it where it stopped.`,
+    ),
+};
+
+/** The held-queue notice, in the asker's DM, edited once the workers' token works again. */
+export const slackTokenNotices: TokenNotices = {
+  held: (asker) =>
+    dm(
+      asker,
+      `Jobs are on hold: the board refuses the token kiln's workers use, so no job can start. Whoever runs kiln can fix it: ${BOARD_TOKEN_FIX}. Queued jobs start on their own once it works.`,
+    ),
+  back: (notice) => editDm(notice, "kiln's workers can reach the board again: queued jobs are starting."),
 };
 
 export function machineDeps(): MachineDeps | string {
   const boat = boatClient();
   if (typeof boat === "string") return boat;
+  const config = launchConfig(process.env);
   return {
     team,
     boat,
-    config: launchConfig(process.env),
+    config,
     log,
     notices: slackNotices,
+    ...(typeof config === "string"
+      ? {}
+      : { workerToken: workerTokenCheck(config.settings), tokenNotices: slackTokenNotices }),
     probeModel: process.env.KILN_MODEL || DEFAULT_INFERENCE_MODEL,
     secretLabels: () => readSecretLabels(secretLabelStore()),
   };

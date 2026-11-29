@@ -93,3 +93,7 @@ export type PullRequestEvent = (typeof PULL_REQUEST_EVENTS)[number];
  * after the one it targeted merged is always told: kiln changed it.
  */
 export const pullRequestEvents: readonly PullRequestEvent[] = ["ci_failed", "conflict", "review", "closed"];
+
+/** How to fix a workers' board token the board refuses: in the worker's log, the agent's, and the notices. */
+export const BOARD_TOKEN_FIX =
+  "set WORKER_BOARD_TOKEN on the agent's Vercel project to a Vercel token scoped to the team with All Projects (a token scoped to one project cannot reach the board), then pnpm run deploy";

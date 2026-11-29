@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Board, BoardError, board, type ClaimedTask } from "@vercel/board";
 import { z } from "zod";
-import { endpointHarnesses, HARNESSES } from "../lib/config.ts";
+import { BOARD_TOKEN_FIX, endpointHarnesses, HARNESSES } from "../lib/config.ts";
 import { McpServerSchema } from "../lib/deployment.ts";
 import { WORKER_SETTINGS_PATH } from "../lib/machines.ts";
 import { JOB_SECRETS } from "../lib/secrets.ts";
@@ -116,8 +116,7 @@ type Config = z.infer<typeof Config>;
 const LEASE_SECONDS = 300; // Vercel's board caps a lease at 5 minutes
 
 /** What to do when the board refuses the worker's token, in its log, where the agent and operator read it. */
-export const CLAIM_REFUSED_FIX =
-  "the board refused this worker's token: set WORKER_BOARD_TOKEN on the agent's Vercel project to a Vercel token scoped to the team with All Projects (a token scoped to one project cannot reach the board), then pnpm run deploy";
+export const CLAIM_REFUSED_FIX = `the board refused this worker's token: ${BOARD_TOKEN_FIX}`;
 
 /** Hides the job's secrets in the worker's own log too, once the settings name them. */
 let logMask: Mask = noMask;
