@@ -65,7 +65,7 @@ export const harnessEfforts: Readonly<Partial<Record<Harness, Readonly<Record<Jo
 };
 
 /** Jobs that may run at once across every harness, each on its own boat machine. */
-export const maxRunningJobs = 3;
+export const maxRunningJobs = 5;
 
 /** Days a failed job's stopped machine is kept, with its work, for retry_job to continue from. */
 export const keptMachineDays = 3;
