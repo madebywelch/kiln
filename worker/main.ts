@@ -117,7 +117,7 @@ const LEASE_SECONDS = 300; // Vercel's board caps a lease at 5 minutes
 
 /** What to do when the board refuses the worker's token, in its log, where the agent and operator read it. */
 export const CLAIM_REFUSED_FIX =
-  "the board refused this worker's token: set WORKER_BOARD_TOKEN on the agent's Vercel project to a Vercel token with access to the team, then pnpm run deploy";
+  "the board refused this worker's token: set WORKER_BOARD_TOKEN on the agent's Vercel project to a Vercel token scoped to the team with All Projects (a token scoped to one project cannot reach the board), then pnpm run deploy";
 
 /** Hides the job's secrets in the worker's own log too, once the settings name them. */
 let logMask: Mask = noMask;

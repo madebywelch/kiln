@@ -60,7 +60,7 @@ Everything lives in the agent's Vercel project; nothing runs on your computer.
 
    | Setting | What it is |
    |---|---|
-   | `WORKER_BOARD_TOKEN` | A Vercel access token for your account, scoped to the team: <https://vercel.com/account/tokens>. Workers act on the board with it. |
+   | `WORKER_BOARD_TOKEN` | A Vercel access token for your account, scoped to the team with **All Projects**: <https://vercel.com/account/tokens>. Workers act on the board with it. A token scoped to a single project, or to another team, is refused (`job.claim_refused`). |
    | `WORKER_VERCEL_ORG_ID` | The team that owns the agent's project: `orgId` in `.vercel/project.json`. |
    | `WORKER_GH_TOKEN` | A GitHub token with Contents and Pull requests read/write on the repos in `kiln.config.yaml`. |
    | `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | Not `WORKER_`-prefixed: the agent's model uses them too. The Anthropic-compatible endpoint Claude jobs run on; only Claude machines get them. See Inference below. |
@@ -174,7 +174,7 @@ Agent logs (`pnpm exec vercel logs`) carry the `machines.*` and `pull_requests.*
 | `machines.reconciled` with `deleted ... setup failed` | The setup script failed; `setupError` says where. Often an undeployed commit: deploy with `pnpm run deploy`. |
 | `machines.job_failed` | The job can't run on kiln as configured; the reason is in its thread. |
 | `machines.start_failed` | A machine never got its job's worker running, so it was replaced. `error` is its setup error or its worker's last logged error, also labeled `start-error` on the job (`startError` in `job_details`). After 3, the job fails with it as the reason. |
-| `job.claim_refused` in a machine's log | The board refused the worker's token, so no machine can claim any job. Set `WORKER_BOARD_TOKEN` to a Vercel token with access to the team, then `pnpm run deploy`. |
+| `job.claim_refused` in a machine's log | The board refused the worker's token, so no machine can claim any job. Its `error` says which: "Trying to access resource under scope" is a token for another team or account; "You don't have permission to list the messageboard" is a token scoped to one project. Set `WORKER_BOARD_TOKEN` to a token scoped to the team with All Projects, then `pnpm run deploy`. |
 | `pull_requests.failed` | The watch couldn't read GitHub, most often a token without GraphQL or Checks access; the next minute tries again. Nobody is told anything meanwhile. |
 | A job failed with `invalid_json_schema` | The model's provider refused one of the repo's MCP tool schemas. OpenAI models reject regex lookaround, which zod's `.email()` produces. Run that repo's jobs on claude (`defaults` in `kiln.config.yaml`), or loosen the schema in the MCP server. |
 | `config.invalid` in a machine's log | A worker setting is missing or malformed; the field is named. |
