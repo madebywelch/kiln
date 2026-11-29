@@ -107,6 +107,8 @@ const Config = z
     KILN_GIT_EMAIL: z.string().optional(),
     /** OpenCode's AI Gateway key, from the Vercel dashboard (AI Gateway, API keys). */
     AI_GATEWAY_API_KEY: z.string().optional(),
+    /** Where each run's trajectory is uploaded: a presigned URL for one Blob path (lib/trajectories.ts). */
+    KILN_TRAJECTORY_URL: z.url().optional(),
   })
   .refine(
     (config) =>
@@ -333,6 +335,7 @@ async function runClaimed(
         join(homedir(), dir),
       ),
       ...(owner ? { branchOwner: owner.login } : {}),
+      ...(config.KILN_TRAJECTORY_URL ? { trajectoryUrl: config.KILN_TRAJECTORY_URL } : {}),
       answerWaitMs: answerWaitMinutes * 60_000,
     });
   } finally {

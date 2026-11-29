@@ -53,6 +53,7 @@ import {
 } from "./jobs.ts";
 import type { SecretLabels } from "./secret-labels.ts";
 import { type JobSecrets, jobEnvironment, jobEnvironmentName } from "./secrets.ts";
+import { MAX_PRESIGN_MS, TRAJECTORY_URL_SETTING, trajectoryPath } from "./trajectories.ts";
 
 /** Machine labels: every kiln job machine has kiln=worker, its job's ID, and its harness. */
 export const MACHINE_LABEL = { kiln: "worker" } as const;
@@ -384,6 +385,34 @@ export interface MachineDeps {
   readonly tokenNotices?: TokenNotices;
   /** What kiln records about each secret (lib/secret-labels.ts), for the descriptions a job is told. */
   readonly secretLabels?: () => Promise<SecretLabels>;
+  /**
+   * A URL that can upload to one Blob path until `validUntil`, and do nothing else (lib/trajectories.ts).
+   * Without it, machines save no trajectories.
+   */
+  readonly trajectoryUrl?: (pathname: string, validUntil: number) => Promise<string>;
+}
+
+/**
+ * The setting that lets a machine save its runs' trajectories, valid until the machine's own deadline.
+ * Blob trouble costs the trajectory, never the launch: it is logged and the machine starts without one.
+ */
+async function trajectorySetting(
+  deps: MachineDeps,
+  config: LaunchConfig,
+  jobId: string,
+  repo: string,
+): Promise<Record<string, string>> {
+  if (!deps.trajectoryUrl) return {};
+  const now = (deps.now ?? Date.now)();
+  const life = Math.min((config.jobTimeoutMinutes + 30) * 60_000, MAX_PRESIGN_MS);
+  try {
+    return {
+      [TRAJECTORY_URL_SETTING]: await deps.trajectoryUrl(trajectoryPath(repo, jobId, now), now + life),
+    };
+  } catch (error) {
+    deps.log("machines.trajectory_url_failed", { job: jobId, error: String(error) });
+    return {};
+  }
 }
 
 const shortId = (jobId: string) =>
@@ -442,6 +471,7 @@ export async function launchMachine(
       fix: "set them on the agent's Vercel project, then pnpm run deploy",
     });
   const environment = jobEnvironmentName(spec.repo, secrets.group);
+  const trajectory = await trajectorySetting(deps, config, job.id, spec.repo);
   const create = (snapshots: boolean) =>
     boat.createMachine({
       name: `kiln-${spec.harness}-${shortId(job.id)}`,
@@ -457,7 +487,10 @@ export async function launchMachine(
       files: [
         {
           path: WORKER_SETTINGS_PATH,
-          content: JSON.stringify(workerSettings(job.id, spec.harness, config, spec.repo, secrets)),
+          content: JSON.stringify({
+            ...workerSettings(job.id, spec.harness, config, spec.repo, secrets),
+            ...trajectory,
+          }),
         },
       ],
       setupScript: setupScript(config.code),
@@ -650,7 +683,10 @@ async function startResumed(deps: MachineDeps, config: LaunchConfig, machine: Ma
   await deps.boat.writeFile(
     machine.id,
     WORKER_SETTINGS_PATH,
-    JSON.stringify(workerSettings(job.id, spec.harness, config, spec.repo, secrets)),
+    JSON.stringify({
+      ...workerSettings(job.id, spec.harness, config, spec.repo, secrets),
+      ...(await trajectorySetting(deps, config, job.id, spec.repo)),
+    }),
   );
   await deps.boat.startCommand(machine.id, setupScript(config.code));
   deps.log("machines.worker_started", { job: job.id, machine: machine.id });

@@ -76,6 +76,7 @@ Everything lives in the agent's Vercel project; nothing runs on your computer.
 ```sh
 pnpm workers:status              # every job machine: harness, state, setup, age, job
 pnpm workers:logs <job id>       # a running machine's worker log
+pnpm trajectories --days 7 --repo <key>   # download job trajectories into trajectories/ (see Trajectories)
 ```
 
 The agent sees the same in Slack, with `list_machines` and `machine_log` (`lib/machine-logs.ts`). Both only read, and only the worker's own log (`~/.kiln/worker.log`), which the worker already masks for the job's secrets; the agent's tool also hides its own credentials' values. The coding CLI's log isn't masked until its run ends, so neither reads it.
@@ -164,6 +165,22 @@ Planned, not built: replace the personal token with a GitHub App.
 - PRs come from the App instead of you, so you can approve them. With a personal token you author them and can't.
 - Rulesets can target the App, for example to allow it to push only its job branches.
 - The App's private key would stay on Vercel, with the agent minting tokens per job, out of the CLI's reach.
+
+## Trajectories
+
+Every run's trajectory is kept after its machine is gone, for analysis outside kiln (`lib/trajectories.ts`). When the coding CLI finishes a run, after the worker masks its files and before it settles the job, it packs one gzipped tarball:
+
+| In the bundle | What it is |
+|---|---|
+| `summary.json` | The job, its reference, title, and board labels (repo, kind, harness, model, effort, ...), the outcome and a failure's reason, start and end, and how long the CLI ran |
+| `output.log` | The CLI's output, as the worker logged it |
+| `.claude/projects/...`, `.codex/sessions/...` | The CLI's own session files, at their paths under the home directory: every message, its reasoning where the CLI records it, every tool call and result. Each subagent's file too. |
+
+It goes to the agent's private Blob store at `kiln/trajectories/<repo>/<job id>/<start>.tar.gz`, one path per machine start: launch and every resume. A run that continues on the same start (an answer within the wait) replaces the bundle with a fuller one, since the session files hold every run so far. Values of the job's secrets are `[NAME hidden]`, as everywhere a job leaves; nothing else is removed, so a bundle holds the repo's code and the whole conversation. Bundles never expire, and the agent never reads them: they live beside its drive, not in it.
+
+The machine holds no Blob credential. When the agent launches or resumes a machine, it presigns a URL that can upload that one path, up to 512 MB, until the machine's deadline, and puts it in the worker's settings file (`KILN_TRAJECTORY_URL`). The coding CLI never sees it (`harnessEnv`). If Blob won't presign one, the machine starts anyway and saves nothing (`machines.trajectory_url_failed`). A bundle that fails to upload is logged in the machine's log (`trajectory.save_failed`, `trajectory.too_large`), never a reason the job fails; `trajectory.saved` gives its size.
+
+`pnpm trajectories` downloads them and unpacks each into `trajectories/<repo>/<job ref>/<start>/` (gitignored): `--days N` (default 7) by upload time, `--repo <key>`, `--job <ref>`, `--out <dir>`. It skips one already unpacked unless it was uploaded again since. It reaches the store as the Vercel project, through `vercel env pull` into a temporary file, so it needs the Vercel CLI logged in and linked; `.env.local` is left alone.
 
 ## Troubleshooting
 

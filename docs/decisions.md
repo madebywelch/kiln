@@ -42,6 +42,12 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 
 - News that must be posted once is guarded by a `once` key on `slack_post`, claimed with an atomic create-if-absent write in Blob, not by reading Slack or the drive first: two turns seconds apart both read "not posted yet". The key is the agent's to choose, since only it knows what counts as the same news; kiln makes the claim atomic. Keys are kept forever: each names one piece of news.
 
+## Trajectories
+
+- Every run's sessions are kept, without expiry, for analysis outside kiln: what the CLIs did is the best evidence for where kiln should go, and its value grows with time while its cost stays small. The agent doesn't read them; analysis is a person's, with their own tools.
+- A machine uploads with a presigned URL for one path, issued by the agent per machine start, not with a store token: a machine can be read by its coding CLI (field-notes.md, boat.dev), and the store also holds the drive and the secret labels. A leaked URL can overwrite one bundle until the machine's deadline, and nothing else.
+- One bundle per machine start, replaced by each later run on that start, rather than one per run: the session files already hold every run, a start is the unit the agent can issue a URL for, and a snapshot can't miss a run.
+
 ## Secrets
 
 - Three groups by reach (staging, production-read, production-write), and a name's prefix is its group, so a name and its group can't disagree.

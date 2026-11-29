@@ -110,6 +110,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 ```sh
 pnpm workers:status              # every job machine: harness, state, setup, age, job
 pnpm workers:logs <job id>       # a running job machine's worker log
+pnpm trajectories --days 7 --repo <key>   # download job trajectories (the CLIs' sessions) into trajectories/
 pnpm exec vb tasks jobs --state all
 pnpm exec vb read <job id>       # a job's brief, progress, report, and files
 pnpm exec vb inspect             # the board's UI, served from your machine
@@ -122,6 +123,7 @@ pnpm exec vb inspect             # the board's UI, served from your machine
 - Coding CLIs run with permission prompts off, alone on their job's machine, without the worker's GitHub or Board credentials. Protect each repo's default branch: workers push only `<login>/*` branches, `<login>` being the account behind their `GH_TOKEN`, and never one that existed before their job, except an open pull request's branch that a job was asked to continue, which they push to without force.
 - A job's machine has one group of its own repo's secrets, or none, and none of another repo's or group's, and none of your boat, GitHub, or agent logins. The coding CLI can read the secrets it was given; that is what they are for.
 - Secret values go from a Slack form to boat. They never reach the agent's model, its logs, or the board. A worker hides them as `[NAME hidden]` in everything a job posts or keeps, and never pushes a commit that holds one. Anyone in the workspace can set them until `KILN_SECRET_ADMINS` lists who may.
+- Every run's trajectory (the coding CLI's sessions and output, with secret values hidden) is kept without expiry in the agent's private Blob store, for the operator's analysis. It holds the repo's code and the whole conversation. A machine uploads it through a URL that can write that one file and nothing else.
 
 ## Develop it
 

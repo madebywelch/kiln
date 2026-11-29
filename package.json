@@ -18,7 +18,8 @@
     "check": "pnpm lint && pnpm typecheck && pnpm test",
     "eval": "EVE_MEMORY_BLOB_STORE_ID= AI_GATEWAY_API_KEY= VERCEL_OIDC_TOKEN= KILN_CONFIG=\"$(cat evals/deployment.json)\" eve eval",
     "workers:status": "node scripts/boat-workers.ts status",
-    "workers:logs": "node scripts/boat-workers.ts logs"
+    "workers:logs": "node scripts/boat-workers.ts logs",
+    "trajectories": "node scripts/trajectories.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.107",

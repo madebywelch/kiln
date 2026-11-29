@@ -46,6 +46,7 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - Vercel Sandbox defaults to 2 vCPUs and 4 GB when eve sets no size. Provisioned memory is billed for as long as a sandbox runs (about $0.021 per GB-hour), whether or not it does anything. Each stopped sandbox keeps a snapshot of its disk (about 295 MB for the agent's) for 30 days, billed per GB-day.
 - The `vercel logs` window is short (about 12 hours on Pro). Use `--environment production --since 12h --json`.
 
+- Blob presigns uploads with the project's OIDC token, no read-write token needed: `issueSignedToken({storeId, pathname, operations: ["put"], validUntil, maximumSizeInBytes})`, then `presignUrl(token, {operation: "put", pathname, access: "private", allowOverwrite, ...})`. A bare `PUT` of the bytes to the URL uploads; it refuses another path (403), a larger body (403), and, unless `allowOverwrite`, an existing blob (400). `validUntil` may be at most 7 days out (checked 2026-11-29).
 - Blob's `put` with `allowOverwrite: false` is an atomic create: of two concurrent puts to one new path, exactly one succeeds (checked 2026-11-29). The refusal is a plain `BlobError` with only a message to tell it apart, so `blobDrive.create` asks `head` whether the blob exists instead.
 
 ## eve

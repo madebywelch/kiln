@@ -130,6 +130,9 @@ interface RunOptions {
   sessionLogs?: string[];
   answerWaitMs?: number;
   codexHome?: string;
+  home?: string;
+  trajectoryUrl?: string;
+  putTrajectory?: (url: string, body: Uint8Array) => Promise<void>;
   /** Runs before each command the worker runs, as when someone pushes while the job works. */
   beforeExec?: (command: string, args: readonly string[]) => void;
 }
@@ -191,6 +194,9 @@ async function work(
     ...(options.sessionLogs ? { sessionLogs: options.sessionLogs } : {}),
     ...(options.answerWaitMs ? { answerWaitMs: options.answerWaitMs } : {}),
     ...(options.codexHome ? { codexHome: options.codexHome } : {}),
+    ...(options.home ? { home: options.home } : {}),
+    ...(options.trajectoryUrl ? { trajectoryUrl: options.trajectoryUrl } : {}),
+    ...(options.putTrajectory ? { putTrajectory: options.putTrajectory } : {}),
   });
   let record: Record_ = { args: [], stdin: "", env: { GH_TOKEN: null, BOARD_TOKEN: null } };
   try {
@@ -778,6 +784,12 @@ describe("credentials", () => {
     expect(record.env).toMatchObject({ GH_TOKEN: "ghp_read", BOARD_TOKEN: null });
   });
 
+  it("keeps the trajectory upload URL out of the CLI's environment", () => {
+    expect(
+      harnessEnv({ KILN_TRAJECTORY_URL: "https://blob.example/put" }).KILN_TRAJECTORY_URL,
+    ).toBeUndefined();
+  });
+
   it("keeps the secrets of servers every job gets out of the CLI's environment, and the job's own in it", () => {
     const env = harnessEnv({ MCP_REVYL_API_KEY: "revyl_sk_1", DATABASE_URL: "postgres://staging" });
     expect(env.MCP_REVYL_API_KEY).toBeUndefined();
@@ -927,6 +939,65 @@ describe("artifacts", () => {
     const report = (await team.thread(job.id, { limit: 10 })).replies.at(-1);
     expect(report?.attachments).toHaveLength(10);
     expect(report?.text).toMatch(/\*\*Files not attached:\*\* x09\.txt \(over the 10-file limit\)\./);
+  });
+});
+
+describe("trajectories", () => {
+  const DB_URL = "postgres://reader:s3cret-Passw0rd@db.internal:5432/app";
+
+  it("uploads each run's masked sessions, output, and summary before the job settles", async () => {
+    const job = await postJob(team, { ...spec, kind: "investigate" });
+    const home = join(root, "home");
+    const sessions = join(home, ".claude", "projects", "-work");
+    await mkdir(sessions, { recursive: true });
+    await writeFile(join(sessions, "s.jsonl"), `{"text":"${DB_URL}"}\n`);
+    const uploads: { url: string; body: Uint8Array; settled: boolean }[] = [];
+    const env = { ...process.env, DB_URL };
+    const { outcome } = await work({
+      mode: "print-secret",
+      home,
+      sessionLogs: [join(home, ".claude", "projects"), join(home, ".codex", "sessions")],
+      harnessEnv: env,
+      mask: secretMask(env, ["DB_URL"]),
+      trajectoryUrl: "https://blob.example/put",
+      putTrajectory: async (url, body) => {
+        const replies = (await team.thread(job.id, { limit: 10 })).replies.length;
+        uploads.push({ url, body, settled: replies > 1 });
+      },
+    });
+    expect(outcome.kind).toBe("completed");
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toMatchObject({ url: "https://blob.example/put", settled: false });
+
+    const unpacked = join(root, "unpacked");
+    await mkdir(unpacked, { recursive: true });
+    await writeFile(join(root, "bundle.tar.gz"), uploads[0]?.body ?? new Uint8Array());
+    execFileSync("tar", ["-xzf", join(root, "bundle.tar.gz"), "-C", unpacked]);
+    const summary = JSON.parse(await readFile(join(unpacked, "summary.json"), "utf8"));
+    expect(summary).toMatchObject({
+      job: job.id,
+      ref: jobRef(job.id),
+      title: spec.title,
+      outcome: "completed",
+      labels: { repo: spec.repo, kind: "investigate" },
+    });
+    expect(Date.parse(summary.endedAt)).toBeGreaterThanOrEqual(Date.parse(summary.startedAt));
+    expect(await readFile(join(unpacked, ".claude", "projects", "-work", "s.jsonl"), "utf8")).toBe(
+      '{"text":"[DB_URL hidden]"}\n',
+    );
+    expect(await readFile(join(unpacked, "output.log"), "utf8")).not.toContain("s3cret-Passw0rd");
+  });
+
+  it("finishes the job when the upload fails", async () => {
+    await postJob(team, { ...spec, kind: "investigate" });
+    const { outcome } = await work({
+      mode: "nothing",
+      trajectoryUrl: "https://blob.example/put",
+      putTrajectory: async () => {
+        throw new Error("Blob refused the upload: 403");
+      },
+    });
+    expect(outcome.kind).toBe("completed");
   });
 });
 

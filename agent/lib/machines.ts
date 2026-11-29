@@ -18,7 +18,7 @@ import {
 } from "../../lib/machines.ts";
 import { readSecretLabels } from "../../lib/secret-labels.ts";
 import { team } from "./board.ts";
-import { secretLabelStore } from "./drive.ts";
+import { secretLabelStore, trajectoryUploads } from "./drive.ts";
 import { DEFAULT_INFERENCE_MODEL } from "./inference.ts";
 import { slackApi } from "./slack.ts";
 
@@ -84,6 +84,7 @@ export function machineDeps(): MachineDeps | string {
   const boat = boatClient();
   if (typeof boat === "string") return boat;
   const config = launchConfig(process.env);
+  const trajectoryUrl = trajectoryUploads();
   return {
     team,
     boat,
@@ -95,6 +96,7 @@ export function machineDeps(): MachineDeps | string {
       : { workerToken: workerTokenCheck(config.settings), tokenNotices: slackTokenNotices }),
     probeModel: process.env.KILN_MODEL || DEFAULT_INFERENCE_MODEL,
     secretLabels: () => readSecretLabels(secretLabelStore()),
+    ...(trajectoryUrl ? { trajectoryUrl } : {}),
   };
 }
 

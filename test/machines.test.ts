@@ -414,6 +414,46 @@ describe("launchMachine", () => {
     expect(launched?.files[0]?.content).not.toContain("postgres://");
   });
 
+  it("gives the machine an upload URL for its trajectory, good until the machine's own deadline", async () => {
+    const issued: { pathname: string; validUntil: number }[] = [];
+    const trajectoryUrl = async (pathname: string, validUntil: number) => {
+      issued.push({ pathname, validUntil });
+      return `https://blob.example/put?pathname=${pathname}`;
+    };
+    const job = await postJob(team, spec);
+    await launchMachine({ ...deps, trajectoryUrl }, job.message);
+    expect(issued).toEqual([
+      {
+        pathname: `kiln/trajectories/web/${job.id}/${new Date(now)
+          .toISOString()
+          .replace(/\.\d{3}Z$/, "Z")
+          .replaceAll(":", "-")}.tar.gz`,
+        validUntil: now + (180 + 30) * 60_000,
+      },
+    ]);
+    const settings = JSON.parse(fake.machines[0]?.files[0]?.content ?? "{}");
+    expect(settings.KILN_TRAJECTORY_URL).toBe(`https://blob.example/put?pathname=${issued[0]?.pathname}`);
+  });
+
+  it("launches without a trajectory when Blob won't presign one, and says so", async () => {
+    const job = await postJob(team, spec);
+    const { machine } = await launchMachine(
+      {
+        ...deps,
+        trajectoryUrl: async () => {
+          throw new Error("Vercel Blob: forbidden");
+        },
+      },
+      job.message,
+    );
+    expect(machine).toBeDefined();
+    expect(JSON.parse(fake.machines[0]?.files[0]?.content ?? "{}").KILN_TRAJECTORY_URL).toBeUndefined();
+    expect(events).toContainEqual({
+      event: "machines.trajectory_url_failed",
+      fields: { job: job.id, error: "Error: Vercel Blob: forbidden" },
+    });
+  });
+
   it("gives two launches of the same job one machine", async () => {
     const job = await postJob(team, spec);
     await Promise.all([launchMachine(deps, job.message), launchMachine(deps, job.message)]);
@@ -778,6 +818,37 @@ describe("keeping a job's work on its stopped machine", () => {
     expect(started).toHaveLength(1);
     expect(started[0]?.command).toContain("nohup node worker/main.ts");
     expect(machine?.commands.some((command) => command.command.includes("ghp_push"))).toBe(false);
+  });
+
+  it("gives a resumed machine a new trajectory path, so each start keeps its own", async () => {
+    const issued: string[] = [];
+    const withUploads: MachineDeps = {
+      ...deps,
+      trajectoryUrl: async (pathname) => {
+        issued.push(pathname);
+        return `https://blob.example/${issued.length}`;
+      },
+    };
+    const job = await postJob(team, spec);
+    await reconcileMachines(withUploads);
+    const machine = fake.machines[0];
+    await runUntil(job.id, (claim) => claim.block("which shade?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await reconcileMachines(withUploads);
+    now += 60 * 60_000;
+    await team.tasks.unblock(job.id);
+    await reconcileMachines(withUploads);
+    if (machine) machine.state = "ready";
+    await reconcileMachines(withUploads);
+
+    expect(issued).toHaveLength(2);
+    expect(issued[0]).not.toBe(issued[1]);
+    const settings = machine?.files.filter((file) => file.path === WORKER_SETTINGS_PATH) ?? [];
+    expect(settings.map((file) => JSON.parse(file.content).KILN_TRAJECTORY_URL)).toEqual([
+      "https://blob.example/1",
+      "https://blob.example/2",
+    ]);
   });
 
   it("gives a resumed machine its own startup grace, then replaces it with a fresh one", async () => {

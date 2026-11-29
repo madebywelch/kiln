@@ -138,5 +138,6 @@ When someone asks how to change kiln, point them at the kiln repo:
 | Limit who can set repo secrets | List their Slack user IDs in `KILN_SECRET_ADMINS` on the Vercel project; `pnpm run deploy` |
 | See the machines | Ask you (`list_machines`, `machine_log`), or `pnpm workers:status`, `pnpm workers:logs <job id>` |
 | See the queue | `pnpm exec vb tasks jobs --state all`, `pnpm exec vb read <id>` |
+| Study what jobs' coding CLIs did | `pnpm trajectories --days 7 --repo <key>`: every run's sessions, kept after its machine is gone. You can't read them; they are for the operator's own analysis. |
 
 The full guide is the repo's README, `docs/slack.md`, and `docs/workers.md`.

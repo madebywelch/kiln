@@ -22,6 +22,7 @@ import {
   type JobSpec,
   jobBranch,
   jobBranchTaken,
+  jobRef,
   MAX_JOB_FILE_BYTES,
   MAX_JOB_FILES,
   NEEDS_SECRET_KIND,
@@ -37,9 +38,11 @@ import {
 } from "../lib/jobs.ts";
 import type { JobSecretsSettings } from "../lib/machines.ts";
 import { GROUP_MEANING, GROUP_PREFIX } from "../lib/secrets.ts";
+import { TRAJECTORY_URL_SETTING } from "../lib/trajectories.ts";
 import { type Exec, run } from "./exec.ts";
 import { type HarnessBins, harnessInvocation, MissingSecrets, mcpFilePath, resolveMcp } from "./harness.ts";
 import { type Mask, maskBytes, maskFiles, noMask } from "./mask.ts";
+import { type PutTrajectory, saveTrajectory } from "./trajectory.ts";
 
 export type Logger = (event: string, fields?: Record<string, unknown>) => void;
 
@@ -111,6 +114,12 @@ export interface JobDeps {
   readonly secrets?: JobSecretsSettings;
   /** Where the coding CLI keeps its own logs and sessions, masked after each run along with the job's logs. */
   readonly sessionLogs?: readonly string[];
+  /** The home directory a trajectory keeps session folders relative to. Default: the user's. */
+  readonly home?: string;
+  /** The presigned URL each run's trajectory is uploaded to (lib/trajectories.ts). Without it, none is saved. */
+  readonly trajectoryUrl?: string;
+  /** How a trajectory is uploaded. Default: a PUT to the URL. */
+  readonly putTrajectory?: PutTrajectory;
   /** Codex's home, where its MCP profile goes (mcpFilePath). Default: CODEX_HOME, else ~/.codex. */
   readonly codexHome?: string;
   /** The deployment's inference endpoint (INFERENCE_*), which Claude and Codex jobs run on. */
@@ -119,9 +128,10 @@ export interface JobDeps {
   readonly answerWaitMs?: number;
 }
 
-/** Credentials only the worker holds: its push token and its board login. */
+/** Credentials only the worker holds: its push token, its board login, and its trajectory upload URL. */
 const WORKER_SECRETS = [
   "INFERENCE_API_KEY",
+  TRAJECTORY_URL_SETTING,
   "GH_TOKEN",
   "GITHUB_TOKEN",
   "HARNESS_GH_TOKEN",
@@ -320,6 +330,7 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
   await mkdir(dirname(logFile), { recursive: true });
 
   const progress: Progress = { cloned: false, continued: false, harnessRan: false, harnessMs: 0 };
+  const startedAt = new Date().toISOString();
   let outcome: Outcome;
   try {
     outcome = await execute(deps, jobDir, logFile, progress);
@@ -335,6 +346,27 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
 
   await maskFiles(deps.mask ?? noMask, [dirname(logFile)], "the CLI's output");
   await maskFiles(deps.mask ?? noMask, deps.sessionLogs ?? [], "the CLI's session");
+  await saveTrajectory({
+    url: deps.trajectoryUrl,
+    exec: deps.exec,
+    home: deps.home ?? homedir(),
+    sessionDirs: deps.sessionLogs ?? [],
+    logFile,
+    workDir: deps.workDir,
+    summary: {
+      job: id,
+      ref: jobRef(id),
+      title: claim.task.labels.title ?? "",
+      labels: claim.task.labels,
+      outcome: outcome.kind,
+      ...(outcome.kind === "failed" ? { reason: outcome.reason } : {}),
+      startedAt,
+      endedAt: new Date().toISOString(),
+      harnessMs: progress.harnessMs,
+    },
+    ...(deps.putTrajectory ? { put: deps.putTrajectory } : {}),
+    log,
+  });
   const keep = keepFor(outcome, progress);
   const collected =
     outcome.kind === "abandoned" || outcome.kind === "paused"

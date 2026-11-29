@@ -5,8 +5,18 @@
  * the drive lives in memory for the session.
  */
 
-import { BlobPreconditionFailedError, del, get, head, list, put } from "@vercel/blob";
+import {
+  BlobPreconditionFailedError,
+  del,
+  get,
+  head,
+  issueSignedToken,
+  list,
+  presignUrl,
+  put,
+} from "@vercel/blob";
 import { DriveConflict, type DriveStore, ensureDefaults, memoryDrive } from "../../lib/drive.ts";
+import { MAX_TRAJECTORY_BYTES } from "../../lib/trajectories.ts";
 
 const ROOT = "kiln/drive/";
 
@@ -111,6 +121,29 @@ export function secretLabelStore(): DriveStore {
   localLabels ??= memoryDrive();
   return localLabels;
 }
+
+/**
+ * Presigns the upload of one trajectory (lib/trajectories.ts): a URL that can write `pathname`, and only
+ * it, until `validUntil`, so a machine saves its runs without holding a credential for the store.
+ * Undefined without a store, as under `eve dev`: machines then save none.
+ */
+export function trajectoryUploads(): ((pathname: string, validUntil: number) => Promise<string>) | undefined {
+  const storeId = process.env.EVE_MEMORY_BLOB_STORE_ID;
+  if (!storeId) return undefined;
+  return async (pathname, validUntil) => {
+    const limits = { validUntil, maximumSizeInBytes: MAX_TRAJECTORY_BYTES };
+    const token = await issueSignedToken({ storeId, pathname, operations: ["put"], ...limits });
+    const { presignedUrl } = await presignUrl(token, {
+      operation: "put",
+      pathname,
+      access: "private",
+      allowOverwrite: true,
+      ...limits,
+    });
+    return presignedUrl;
+  };
+}
+
 let defaults: Promise<void> | undefined;
 
 /** The drive, with its default files in place. */

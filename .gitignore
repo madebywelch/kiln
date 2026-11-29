@@ -4,6 +4,9 @@ data/
 .kiln/
 *.log
 
+# Job trajectories downloaded by pnpm trajectories
+trajectories/
+
 # Secrets and local environment
 .env
 kiln.config.yaml
