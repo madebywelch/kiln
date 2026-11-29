@@ -70,9 +70,11 @@ export async function clearlyNotForAgent(
   if (nameMatcher(name).test(message.text)) return false;
   // The screen reads text only, and a voice note's words are in its audio: the agent hears it first.
   if (message.attachments.some((file) => file.type === "audio")) return false;
-  const transcript = history
-    .slice(-SCREEN_MESSAGES)
-    .map((entry) => (entry.role === "assistant" ? `${name}: ${entry.text}` : entry.text).slice(0, 500));
+  const transcript = history.slice(-SCREEN_MESSAGES).map((entry) => {
+    const text =
+      entry.text ?? entry.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(" ");
+    return (entry.role === "assistant" ? `${name}: ${text}` : text).slice(0, 500);
+  });
   try {
     const { answers } = await decide({
       state: [...transcript, `latest: ${message.text}`].join("\n"),
