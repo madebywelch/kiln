@@ -12,6 +12,9 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - `envContents` double-quotes values that contain spaces or symbols.
 - kiln's key needs `environment.write` to manage secret groups; without it, environment writes fail with 403. An API key can't delete machines it didn't create.
 - Cold start to a ready worker: about 21 seconds.
+- A machine is a full VM with its own kernel, and `user` has passwordless sudo (dockerd runs too), so anything on a machine, a file, an environment, or a local proxy's memory, is readable by the coding CLI. Hiding a secret from the CLI means keeping it off the machine.
+- boat's "custom APIs" (`PUT /credential-profiles/{profile}/custom-apis/{name}`, body `{value, baseUrl}`) keep a secret off the machine: with the account's credential proxy on, the machine gets `<NAME>` as a placeholder and `<NAME>_BASE_URL` as a proxy URL, and boat swaps the real value into any header or the query string of requests sent to that URL. Not transparent: code must call the proxy URL. Placeholders change at every start. The proxy switch is per account, and an environment picks its profile with `credentialProfileId`. Managing profiles takes `account.admin`, which kiln's key lacks (403 `api_key_action_forbidden`).
+- boat also enforces egress policy outside the VM (`open`, `deny`, or `allow` with up to 100 domains), per machine or environment; changing it takes `network.write`.
 - The image (Ubuntu 24.04, x86_64, 2026-11-29) has Python 3.12, pip, and `uv` at `/home/user/.local/bin/uv`, but no `uvx` or `pipx`: run a Python CLI as `uv tool run --from <package>==<version> <cli>`. A 20 MB CLI took 12 seconds to fetch and start the first time, instantly after.
 
 ## agent37 (the factory era)
@@ -31,6 +34,10 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - `-c model_provider="kiln"` with `model_providers.kiln.{base_url, env_key, wire_api="responses"}` runs `codex exec` on any OpenAI Responses endpoint with an API key, no `auth.json` needed. Checked against the deployment's endpoint with `gpt-6.2-sol`: `codex exec` printed `provider: kiln` and `model: gpt-6.2-sol` and answered.
 - `-p <name>` layers `$CODEX_HOME/<name>.config.toml` over `config.toml`: checked on 0.172, `codex -p kiln mcp list` showed boat's server and the profile's, and a stdio server from the profile got its `env`. That is how a job's MCP servers reach Codex without its command line.
 - An endpoint that is Anthropic-compatible for Claude can serve OpenAI models through the same Messages API too, translating them. Claude Code could drive a GPT model that way, but Codex is the CLI GPT models are tuned for, so kiln uses the endpoint's Responses API for them.
+
+## Revyl
+
+- Its CLI (0.2.104) reads `REVYL_API_KEY` and takes its API host from `REVYL_BACKEND_URL` (default `https://backend.revyl.ai`), so it can be pointed at a credential proxy. Whether all its traffic goes through that host is unchecked.
 
 ## Vercel
 
