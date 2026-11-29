@@ -1,8 +1,10 @@
-// Slack access shared by the channel, tools, and schedules.
-//
-// Credentials: with SLACK_CONNECTOR set (a Vercel Connect connector UID, e.g.
-// `slack/<your app>`), Connect holds the bot token and verifies requests. Without
-// it, the channel reads SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET.
+/**
+ * Slack access shared by the channel, tools, and schedules.
+ *
+ * Credentials: with SLACK_CONNECTOR set (a Vercel Connect connector UID, e.g.
+ * `slack/<your app>`), Connect holds the bot token and verifies requests. Without
+ * it, the channel reads SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET.
+ */
 
 import { connectSlackCredentials } from "@vercel/connect/eve";
 import { callSlackApi } from "eve/channels/slack";
@@ -45,7 +47,7 @@ export function botUserId(teamId?: string): Promise<string | undefined> {
   selfId ??= slackApi("auth.test", {}, teamId).then(
     (response) => (typeof response.user_id === "string" ? response.user_id : undefined),
     () => {
-      selfId = undefined; // try again next time
+      selfId = undefined;
       return undefined;
     },
   );
@@ -250,8 +252,10 @@ export async function uploadToSlack(input: {
     await share({});
     return;
   }
-  // The comment is Markdown, as in slack_post, which a markdown block renders; initial_comment
-  // takes Slack's own mrkdwn and showed Markdown raw.
+  /*
+   * The comment is Markdown, as in slack_post, which a markdown block renders; initial_comment
+   * takes Slack's own mrkdwn and showed Markdown raw.
+   */
   try {
     await share({ blocks: JSON.stringify([{ type: "markdown", text: input.comment }]) });
   } catch (error) {

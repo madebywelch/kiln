@@ -1,5 +1,7 @@
-// Board operations on jobs, shared by the agent's tools and its report sweep.
-// Every function takes the board handle, so tests run them on a local board.
+/**
+ * Board operations on jobs, shared by the agent's tools and its report sweep.
+ * Every function takes the board handle, so tests run them on a local board.
+ */
 
 import type { Board, MessageView } from "@vercel/board";
 import type { JobFile } from "./job-files.ts";
@@ -124,7 +126,7 @@ export async function listJobs(
     try {
       return [viewJob(message)];
     } catch {
-      return []; // a task someone else posted in the channel; not ours to show
+      return [];
     }
   });
 }
@@ -146,8 +148,10 @@ export async function resolveJobId(team: Board, named: string): Promise<string> 
   const ref = named.trim().replace(/^#/, "");
   if (ref.startsWith("msg_")) return ref;
   const matches: string[] = [];
-  // Every job, a page at a time: the board answers oldest first, so one page
-  // misses every job after its first JOB_PAGE.
+  /*
+   * Every job, a page at a time: the board answers oldest first, so one page
+   * misses every job after its first JOB_PAGE.
+   */
   for (let after: string | undefined; ; ) {
     const page = await team.tasks.list({
       channel: JOBS_CHANNEL,
@@ -184,7 +188,6 @@ export async function readJob(
 
 export async function cancelJob(team: Board, id: string, reason: string): Promise<JobView> {
   await team.tasks.cancel(id, reason);
-  // The agent canceled it, so there is nothing to report back.
   await team.label(id, { unset: [REPORT_LABEL] });
   const { message } = await team.thread(id, { limit: 1 });
   return viewJob(message);
@@ -330,30 +333,30 @@ export async function sweepReports(
       try {
         job = viewJob(message);
       } catch {
-        // Not a job this agent can read, such as one from before a rename: nothing to report, so drop the label.
         await team.label(id, { unset: [REPORT_LABEL] });
         result.skipped.push(id);
         continue;
       }
       if (job.state === "canceled") {
-        // Canceled while the worker was settling it. The agent canceled it, so there is nothing to tell.
         await team.label(id, { unset: [REPORT_LABEL] });
         result.skipped.push(id);
         continue;
       }
       if (!SETTLED_STATES.has(job.state)) {
-        result.skipped.push(id); // re-queued after the label was set; the next settle sets it again
+        result.skipped.push(id);
         continue;
       }
       const after = message.labels[REPORT_AFTER_LABEL];
       if (after && Date.parse(after) > now) {
-        result.skipped.push(id); // its last hand-off failed; waiting out the backoff
+        result.skipped.push(id);
         continue;
       }
       const { replies } = await team.thread(id, { limit: 100 });
       const last = replies.at(-1);
-      // Files first, so the agent can share them in its reply, and kept even for a job with no thread.
-      // A retry of a failed hand-off keeps them again, at the same drive paths.
+      /*
+       * Files first, so the agent can share them in its reply, and kept even for a job with no thread.
+       * A retry of a failed hand-off keeps them again, at the same drive paths.
+       */
       const kept: string[] = [];
       for (const attachment of keep ? (last?.attachments ?? []) : []) {
         const response = await team.download(attachment.id);
@@ -361,7 +364,6 @@ export async function sweepReports(
         kept.push(artifactPath(attachment.name));
       }
       if (job.origin) {
-        // A retry needs its own key: the session drops a hand-off it has seen.
         const retry = Number(message.labels[REPORT_RETRY_LABEL] ?? 0);
         await deliver(
           job.origin,

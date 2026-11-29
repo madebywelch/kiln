@@ -1,8 +1,10 @@
-// The agent's drive: a folder of files it organizes however it likes, and its
-// only memory. One file is there from the start and can't be deleted, moved, or
-// renamed: AGENTS.md, the agent's whole standing prompt (who it is, its rules,
-// the people it works with), shown every turn. Every change to it keeps the
-// previous version under .history/. Everything else it reads when it looks.
+/**
+ * The agent's drive: a folder of files it organizes however it likes, and its
+ * only memory. One file is there from the start and can't be deleted, moved, or
+ * renamed: AGENTS.md, the agent's whole standing prompt (who it is, its rules,
+ * the people it works with), shown every turn. Every change to it keeps the
+ * previous version under .history/. Everything else it reads when it looks.
+ */
 
 import { starterAgentsMd } from "./agents-starter.ts";
 
@@ -171,8 +173,10 @@ export async function editFile(
 ): Promise<{ path: string; size: number }> {
   const path = drivePath(raw);
   if (!isText(path)) throw new DriveError(`${path} is not a text file; use drive_write`);
-  // Another edit can land between this one's read and write, as two edits in one step do: the write
-  // is conditional on the version read, and on a conflict the edit reapplies itself to the new text.
+  /*
+   * Another edit can land between this one's read and write, as two edits in one step do: the write
+   * is conditional on the version read, and on a conflict the edit reapplies itself to the new text.
+   */
   for (let attempt = 1; ; attempt++) {
     const file = await store.read(path);
     const bytes = new TextEncoder().encode(edited(path, file, replace, find));

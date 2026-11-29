@@ -1,10 +1,12 @@
-// The agent's own MCP connections: each hosted server in kiln.config.yaml
-// marked `agent`, once per project that lists it (lib/agent-connections.ts).
-// Its secrets are filled into its headers from boat when a call is made, here
-// in the agent's function: the model never sees them, and eve's saved state
-// holds only which names are set. A connection whose secrets aren't all set
-// isn't offered. An everywhere server is one connection in every conversation,
-// filled from the agent's own environment instead, so it needs no boat.
+/**
+ * The agent's own MCP connections: each hosted server in kiln.config.yaml
+ * marked `agent`, once per project that lists it (lib/agent-connections.ts).
+ * Its secrets are filled into its headers from boat when a call is made, here
+ * in the agent's function: the model never sees them, and eve's saved state
+ * holds only which names are set. A connection whose secrets aren't all set
+ * isn't offered. An everywhere server is one connection in every conversation,
+ * filled from the agent's own environment instead, so it needs no boat.
+ */
 
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 import { always, never } from "eve/tools/approval";
@@ -64,7 +66,6 @@ export default defineDynamic(async (ctx) => {
   if (perProject.length > 0 && typeof boat !== "string") {
     const projects = [...new Set(perProject.map((connection) => connection.project as string))];
     try {
-      // Names only, once per turn: eve saves what a memo returns.
       const names: Record<string, Record<SecretGroup, string[]>> = await ctx.memo(
         `kiln-connections:${ctx.turn?.id ?? "start"}`,
         async () =>
@@ -81,7 +82,6 @@ export default defineDynamic(async (ctx) => {
         }),
       );
     } catch (error) {
-      // Without boat the agent still works, without its projects' connections this turn.
       log("connections.unavailable", { error: String(error) });
     }
   }
@@ -92,7 +92,6 @@ export default defineDynamic(async (ctx) => {
       defineMcpClientConnection({
         url: connection.url,
         description: connection.description,
-        // A project's key holds no "/", so an everywhere server's bare name can't collide.
         instanceKey:
           connection.project === null ? connection.server : `${connection.project}/${connection.server}`,
         headers: async () =>

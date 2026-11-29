@@ -1,21 +1,23 @@
-// This deployment's own settings: the agent's name, which repos kiln works on,
-// the projects that group them, and the MCP servers their jobs get. They are
-// nobody else's business, so they live outside the public code, in
-// kiln.config.yaml (gitignored), which `pnpm run deploy` checks and sends to the
-// agent's Vercel project as KILN_CONFIG. Out of the box there are none: kiln
-// names no agent, no repos, and no servers.
-//
-// A job runs on a project: the repos it clones side by side, so one change can
-// span them. A repo in no project is a project of its own. Jobs, defaults, MCP
-// servers, and secrets are keyed by the project.
-//
-// MCP values may name the repo's secrets as ${NAME}; the worker fills them in
-// from the machine's environment, so no secret is in the file. A hosted server
-// marked `agent` is also the agent's own connection, once per project that
-// lists it (lib/agent-connections.ts); kiln fills its ${NAME}s from boat. One
-// marked `agent: { everywhere: true }` is the agent's alone: one connection in
-// every conversation, no project lists it, jobs never get it, and its ${NAME}s
-// come from the agent's Vercel project, named with AGENT_SECRET_PREFIX.
+/**
+ * This deployment's own settings: the agent's name, which repos kiln works on,
+ * the projects that group them, and the MCP servers their jobs get. They are
+ * nobody else's business, so they live outside the public code, in
+ * kiln.config.yaml (gitignored), which `pnpm run deploy` checks and sends to the
+ * agent's Vercel project as KILN_CONFIG. Out of the box there are none: kiln
+ * names no agent, no repos, and no servers.
+ *
+ * A job runs on a project: the repos it clones side by side, so one change can
+ * span them. A repo in no project is a project of its own. Jobs, defaults, MCP
+ * servers, and secrets are keyed by the project.
+ *
+ * MCP values may name the repo's secrets as ${NAME}; the worker fills them in
+ * from the machine's environment, so no secret is in the file. A hosted server
+ * marked `agent` is also the agent's own connection, once per project that
+ * lists it (lib/agent-connections.ts); kiln fills its ${NAME}s from boat. One
+ * marked `agent: { everywhere: true }` is the agent's alone: one connection in
+ * every conversation, no project lists it, jobs never get it, and its ${NAME}s
+ * come from the agent's Vercel project, named with AGENT_SECRET_PREFIX.
+ */
 
 import { z } from "zod";
 import { EFFORTS, HARNESSES, KINDS } from "./config.ts";

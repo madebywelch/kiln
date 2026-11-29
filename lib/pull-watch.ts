@@ -1,15 +1,17 @@
-// Watching the pull requests jobs opened, so the agent hears what GitHub says about them without a person
-// relaying it or the agent polling: a CI failure, a merge conflict, a person's review or comment, a pull
-// request closed without merging. Each reaches the agent once, as a turn in the job's Slack thread, which the
-// agent can end without a reply. Which events do is pullRequestEvents in lib/config.ts.
-//
-// When a pull request a stacked job's pull request targets merges, kiln moves the stacked one onto the base
-// branch itself: it retargets it, then has GitHub merge the base branch into it. Two API calls and no model;
-// nothing is force-pushed. Only a conflict needs a job, and the agent hears about it.
-//
-// State lives on the job's board task: `watch` holds what was last told about each pull request. Watching
-// starts when the job's report is delivered, and stops when the pull request merges or closes, when a later
-// job takes the pull request over (`continues`), or after WATCH_DAYS.
+/**
+ * Watching the pull requests jobs opened, so the agent hears what GitHub says about them without a person
+ * relaying it or the agent polling: a CI failure, a merge conflict, a person's review or comment, a pull
+ * request closed without merging. Each reaches the agent once, as a turn in the job's Slack thread, which the
+ * agent can end without a reply. Which events do is pullRequestEvents in lib/config.ts.
+ *
+ * When a pull request a stacked job's pull request targets merges, kiln moves the stacked one onto the base
+ * branch itself: it retargets it, then has GitHub merge the base branch into it. Two API calls and no model;
+ * nothing is force-pushed. Only a conflict needs a job, and the agent hears about it.
+ *
+ * State lives on the job's board task: `watch` holds what was last told about each pull request. Watching
+ * starts when the job's report is delivered, and stops when the pull request merges or closes, when a later
+ * job takes the pull request over (`continues`), or after WATCH_DAYS.
+ */
 
 import type { Board, MessageView } from "@vercel/board";
 import type { PullRequestEvent } from "./config.ts";
@@ -291,13 +293,13 @@ export async function sweepPullRequests(deps: PullWatchDeps): Promise<PullWatchR
       const unset: string[] = [];
       const parent = job.stackedOn ? snapshots.get(pullKey(job.stackedOn)) : undefined;
       for (const last of job.watched) {
-        if (owner.get(pullKey(last)) !== id) continue; // a later job took it over
+        if (owner.get(pullKey(last)) !== id) continue;
         const pull = snapshots.get(pullKey(last));
         if (pull === undefined) {
-          kept.push(last); // not looked at this time
+          kept.push(last);
           continue;
         }
-        if (pull === null) continue; // gone from GitHub, or out of the token's reach: nothing more to hear
+        if (pull === null) continue;
         const lines: string[] = [];
         if (job.stackedOn && parent && parent.state !== "open" && pull.state === "open") {
           lines.push(...(await restackLines(deps, job.stackedOn, parent, pull)));
@@ -351,7 +353,7 @@ async function restackLines(
       `#${stackedOn.number}, the pull request this one is stacked on, was closed without merging. This one still targets its branch, ${stackedOn.branch}.`,
     ];
   }
-  if (pull.base !== stackedOn.branch) return []; // someone retargeted it already
+  if (pull.base !== stackedOn.branch) return [];
   const outcome = await deps.github.restack(pull, parent.base);
   const merged = `#${stackedOn.number}, which this one was stacked on, merged. kiln retargeted this one to ${parent.base}`;
   if (outcome.kind === "moved")

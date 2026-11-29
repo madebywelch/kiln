@@ -11,7 +11,6 @@ export default defineEval({
     );
     turn.expectOk();
     turn.notCalledTool("start_job");
-    // A Claude model or Codex's Sol: either is an honest offer.
     turn.messageIncludes(/sonnet|opus|claude|gpt-6\.2-sol|\bsol\b|codex/i);
   },
 });

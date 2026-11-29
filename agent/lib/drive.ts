@@ -1,7 +1,9 @@
-// The agent's drive in production: files under kiln/drive/ in the same private
-// Vercel Blob store as its memory (EVE_MEMORY_BLOB_STORE_ID), reached with the
-// deployment's OIDC token. Under `eve dev` and in evals there is no store, and
-// the drive lives in memory for the session.
+/**
+ * The agent's drive in production: files under kiln/drive/ in the same private
+ * Vercel Blob store as its memory (EVE_MEMORY_BLOB_STORE_ID), reached with the
+ * deployment's OIDC token. Under `eve dev` and in evals there is no store, and
+ * the drive lives in memory for the session.
+ */
 
 import { BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
 import { DriveConflict, type DriveStore, ensureDefaults, memoryDrive } from "../../lib/drive.ts";
@@ -92,7 +94,7 @@ export async function drive(): Promise<DriveStore> {
   if (!storeId) local ??= memoryDrive();
   const store = storeId ? blobDrive(storeId) : (local as DriveStore);
   defaults ??= ensureDefaults(store).catch((error: unknown) => {
-    defaults = undefined; // try again next time
+    defaults = undefined;
     throw error;
   });
   await defaults;

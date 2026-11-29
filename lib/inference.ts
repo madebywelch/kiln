@@ -1,8 +1,10 @@
-// A deployment's own inference endpoint, Anthropic-compatible, from
-// INFERENCE_BASE_URL and INFERENCE_API_KEY on the agent's Vercel project. When
-// set, the agent's own model and every Claude Code job run on it; without it the
-// agent falls back to AI Gateway and Claude jobs can't start. The key goes as x-api-key,
-// as Anthropic's API and Claude Code send it.
+/**
+ * A deployment's own inference endpoint, Anthropic-compatible, from
+ * INFERENCE_BASE_URL and INFERENCE_API_KEY on the agent's Vercel project. When
+ * set, the agent's own model and every Claude Code job run on it; without it the
+ * agent falls back to AI Gateway and Claude jobs can't start. The key goes as x-api-key,
+ * as Anthropic's API and Claude Code send it.
+ */
 
 export interface Inference {
   readonly baseURL: string;

@@ -1,12 +1,14 @@
-// Deploys the agent and pins the worker code its machines run to the same commit.
-//
-//   pnpm run deploy
-//
-// Job machines download kiln from GitHub at the commit the agent was deployed
-// from, so the tree must be clean and the commit pushed. The commit's tarball
-// URL goes into the Vercel project's environment as KILN_WORKER_CODE. This
-// deployment's repos and MCP servers, from kiln.config.yaml (gitignored), are
-// checked and sent as KILN_CONFIG. Then `eve deploy` ships the agent.
+/**
+ * Deploys the agent and pins the worker code its machines run to the same commit.
+ *
+ *   pnpm run deploy
+ *
+ * Job machines download kiln from GitHub at the commit the agent was deployed
+ * from, so the tree must be clean and the commit pushed. The commit's tarball
+ * URL goes into the Vercel project's environment as KILN_WORKER_CODE. This
+ * deployment's repos and MCP servers, from kiln.config.yaml (gitignored), are
+ * checked and sent as KILN_CONFIG. Then `eve deploy` ships the agent.
+ */
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -64,7 +66,6 @@ async function main(): Promise<void> {
   if (!probe.ok)
     throw new Error(`${code} answered ${probe.status}; the repo must be public for machines to download it`);
 
-  // Check the config before changing anything, so a typo never half-deploys.
   const config = existsSync(CONFIG_FILE) ? configSetting(readFileSync(CONFIG_FILE, "utf8")) : undefined;
 
   process.stdout.write(`pinning job machines to ${commit.slice(0, 7)}\n`);

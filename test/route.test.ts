@@ -115,7 +115,6 @@ describe("clearlyNotForAgent", () => {
       ts: "1",
       attachments: [{ id: "F1", type: "audio", name: "audio_message.m4a", mimeType: "audio/mp4" }],
     };
-    // Resolves before any decision-model call: no network, no keys.
     await expect(clearlyNotForAgent(voiceNote as never, history)).resolves.toBe(false);
   });
 });

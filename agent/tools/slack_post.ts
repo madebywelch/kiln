@@ -15,7 +15,6 @@ export default defineTool({
       .optional()
       .describe("Post into this thread. Omit to post top-level in the channel."),
     blocks: z
-      // An open object, not a record: OpenAI models reject the propertyNames a record becomes.
       .array(z.looseObject({ type: z.string() }))
       .max(50)
       .optional()
@@ -37,7 +36,7 @@ export default defineTool({
       );
     } catch (error) {
       if (!(error instanceof SlackApiError && error.code.startsWith("invalid_blocks"))) throw error;
-      posted = await slackApi("chat.postMessage", base, here?.teamId); // Slack refused the layout; send the text
+      posted = await slackApi("chat.postMessage", base, here?.teamId);
     }
     return { channel, ts: String(posted.ts), endsTurn: final };
   },

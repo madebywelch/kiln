@@ -1,10 +1,12 @@
-// The agent's whole standing prompt is its drive's AGENTS.md: who it is, its
-// rules, and the people it works with, editable by the agent and by people.
-// kiln keeps no other prompt in code. It is read fresh each turn and sent as
-// the system prompt, so the agent always sees one current version.
-//
-// If the drive can't be read, or AGENTS.md is blank, the agent runs on the starter AGENTS.md rather
-// than on no prompt at all, and the failure is logged.
+/**
+ * The agent's whole standing prompt is its drive's AGENTS.md: who it is, its
+ * rules, and the people it works with, editable by the agent and by people.
+ * kiln keeps no other prompt in code. It is read fresh each turn and sent as
+ * the system prompt, so the agent always sees one current version.
+ *
+ * If the drive can't be read, or AGENTS.md is blank, the agent runs on the starter AGENTS.md rather
+ * than on no prompt at all, and the failure is logged.
+ */
 
 import { defineDynamic, defineInstructions } from "eve/instructions";
 import { starterAgentsMd } from "../../lib/agents-starter.ts";

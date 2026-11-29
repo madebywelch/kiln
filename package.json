@@ -12,7 +12,7 @@
     "build": "eve build",
     "deploy": "node scripts/deploy.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check .",
+    "lint": "biome check . && node scripts/check-comments.ts",
     "fmt": "biome check --write .",
     "test": "vitest run",
     "check": "pnpm lint && pnpm typecheck && pnpm test",

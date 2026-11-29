@@ -1,16 +1,18 @@
-// Collecting a repo secret in Slack without a model ever seeing it, and
-// deleting or copying one to GitHub only when a person confirms it.
-//
-// The agent posts a "Set NAME" button (request_secret). A click opens a modal;
-// its submission goes straight to boat, and what the secret is goes to kiln's
-// labels. A "Delete NAME" button (delete_secret) asks Slack to confirm, then
-// deletes. A "Copy to GitHub" button (copy_secrets_to_github) asks Slack to
-// confirm, then copies values from boat into GitHub Actions secrets, and saving
-// a secret again updates its copies. eve's Slack channel drops modal
-// payloads it didn't create, so Slack's interactivity URL points at
-// /slack/interactivity (agent/channels/slack-interactivity.ts): it handles the
-// button and the modal here and forwards every other payload, byte for byte,
-// to eve's Slack route.
+/**
+ * Collecting a repo secret in Slack without a model ever seeing it, and
+ * deleting or copying one to GitHub only when a person confirms it.
+ *
+ * The agent posts a "Set NAME" button (request_secret). A click opens a modal;
+ * its submission goes straight to boat, and what the secret is goes to kiln's
+ * labels. A "Delete NAME" button (delete_secret) asks Slack to confirm, then
+ * deletes. A "Copy to GitHub" button (copy_secrets_to_github) asks Slack to
+ * confirm, then copies values from boat into GitHub Actions secrets, and saving
+ * a secret again updates its copies. eve's Slack channel drops modal
+ * payloads it didn't create, so Slack's interactivity URL points at
+ * /slack/interactivity (agent/channels/slack-interactivity.ts): it handles the
+ * button and the modal here and forwards every other payload, byte for byte,
+ * to eve's Slack route.
+ */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { environmentName, SECRET_GROUPS, type SecretGroup, secretNameIssue } from "../../lib/secrets.ts";
@@ -306,9 +308,7 @@ function parseRequest(value: unknown, isRepo: (repo: string) => boolean): Secret
         ...(typeof parsed.job === "string" && parsed.job ? { job: parsed.job } : {}),
       };
     }
-  } catch {
-    // not ours
-  }
+  } catch {}
   return null;
 }
 
@@ -322,9 +322,7 @@ function parseDeletion(value: unknown, isRepo: (repo: string) => boolean): Secre
       isRepo(parsed.repo)
     )
       return { repo: parsed.repo, group: parsed.group, name: parsed.name };
-  } catch {
-    // not ours
-  }
+  } catch {}
   return null;
 }
 
@@ -349,9 +347,7 @@ function parseCopy(value: unknown, isRepo: (repo: string) => boolean): GitHubCop
           : {}),
         secrets: parsed.secrets.map(({ name, as }) => ({ name, as })),
       };
-  } catch {
-    // not ours
-  }
+  } catch {}
   return null;
 }
 
@@ -394,14 +390,13 @@ export async function handleInteractivity(request: Request, deps: InteractivityD
   try {
     payload = JSON.parse(new URLSearchParams(body).get("payload") ?? "") as SlackPayload;
   } catch {
-    return deps.forward(body, request.headers); // a slash command or something else eve understands
+    return deps.forward(body, request.headers);
   }
   const userId = payload.user?.id ?? "";
 
   const open =
     payload.type === "block_actions" && payload.actions?.find((a) => a.action_id === OPEN_ACTION_ID);
   if (open && payload.trigger_id) {
-    // Slack takes the trigger for about three seconds, so open the modal before anything else.
     const secret = parseRequest(open.value, deps.isRepo);
     const channel = payload.channel?.id ?? payload.container?.channel_id;
     let view: Record<string, unknown>;
@@ -425,7 +420,6 @@ export async function handleInteractivity(request: Request, deps: InteractivityD
   const remove =
     payload.type === "block_actions" && payload.actions?.find((a) => a.action_id === DELETE_ACTION_ID);
   if (remove) {
-    // Slack asked the person to confirm before sending this.
     const deletion = parseDeletion(remove.value, deps.isRepo);
     const channel = payload.channel?.id ?? payload.container?.channel_id;
     const thread = payload.message?.thread_ts ?? payload.container?.thread_ts ?? payload.message?.ts;
@@ -454,7 +448,6 @@ export async function handleInteractivity(request: Request, deps: InteractivityD
   const copy =
     payload.type === "block_actions" && payload.actions?.find((a) => a.action_id === COPY_ACTION_ID);
   if (copy) {
-    // Slack asked the person to confirm before sending this.
     const request = parseCopy(copy.value, deps.isRepo);
     const channel = payload.channel?.id ?? payload.container?.channel_id;
     const thread = payload.message?.thread_ts ?? payload.container?.thread_ts ?? payload.message?.ts;

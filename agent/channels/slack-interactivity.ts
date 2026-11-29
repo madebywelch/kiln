@@ -1,7 +1,9 @@
-// Slack's interactivity webhook. Set the Slack app's Interactivity Request URL
-// to https://<your agent>/slack/interactivity. kiln's secret button and modal
-// are handled here (agent/lib/secret-prompt.ts); every other payload goes on,
-// unchanged and still signed, to eve's Slack route.
+/**
+ * Slack's interactivity webhook. Set the Slack app's Interactivity Request URL
+ * to https://<your agent>/slack/interactivity. kiln's secret button and modal
+ * are handled here (agent/lib/secret-prompt.ts); every other payload goes on,
+ * unchanged and still signed, to eve's Slack route.
+ */
 
 import { defineChannel, POST } from "eve/channels";
 import { resumeAfterSecrets } from "../../lib/board-jobs.ts";

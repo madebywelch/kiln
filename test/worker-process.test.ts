@@ -1,6 +1,8 @@
-// The worker as it runs in production: `node worker/main.ts` against a board
-// over HTTP (`vb serve`), with real git. Only the coding CLI and gh are fakes,
-// found first on PATH; github.com is rewritten to a local bare repo.
+/**
+ * The worker as it runs in production: `node worker/main.ts` against a board
+ * over HTTP (`vb serve`), with real git. Only the coding CLI and gh are fakes,
+ * found first on PATH; github.com is rewritten to a local bare repo.
+ */
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -73,8 +75,10 @@ beforeAll(async () => {
     { cwd: root, stdio: "ignore" },
   );
   process.env.BOARD_URL = boardUrl;
-  // A new client each try: one that asked before vb serve wrote its token file keeps
-  // the credential it fell back to, which on CI (no Vercel login) is none.
+  /*
+   * A new client each try: one that asked before vb serve wrote its token file keeps
+   * the credential it fell back to, which on CI (no Vercel login) is none.
+   */
   team = await until("the board to answer", async () => {
     const fresh = board();
     return (await fresh.me()).actor ? fresh : undefined;
@@ -156,14 +160,12 @@ it("claims its job, opens a PR, settles it for the agent's report, and exits", a
   });
   expect(settled.task?.result).toBe("Draft PR: https://github.com/acme/web/pull/1");
   expect(settled.labels[REPORT_LABEL]).toBe("pending");
-  // Named for the token's owner, as the worker found it from GitHub.
   expect(settled.labels[BRANCH_LABEL]).toMatch(/^octo\//);
   const branch = settled.labels[BRANCH_LABEL] ?? "";
   expect(git(["--git-dir", remote, "ls-tree", "-r", "--name-only", branch])).toContain("theme.css");
 
   const seen = JSON.parse(await readFile(record, "utf8")).env;
-  expect(seen.GH_TOKEN).toBeNull(); // the worker held GH_TOKEN=test; the coding CLI must not
-  // The token's owner authored the work, not the agent.
+  expect(seen.GH_TOKEN).toBeNull();
   expect(git(["--git-dir", remote, "log", "-1", "--format=%an <%ae>", branch])).toBe(
     "octo <42+octo@users.noreply.github.com>",
   );
@@ -218,7 +220,6 @@ it("hands a running job back to the queue when stopped", async () => {
     const { message } = await team.thread(job.id, { limit: 1 });
     return message.task?.state === "claimed" ? true : undefined;
   });
-  // Let the harness start before stopping.
   await until("the harness to start", async () => (worker.logs().includes("job.harness") ? true : undefined));
 
   worker.child.kill("SIGTERM");

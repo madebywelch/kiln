@@ -1,7 +1,9 @@
-// Installs the repo's worker skills into each coding CLI's skill folder when
-// the worker starts. The home directory persists, so this runs every start:
-// skills added or changed in the repo arrive, removed ones go, and skills a
-// person installed by hand are left alone.
+/**
+ * Installs the repo's worker skills into each coding CLI's skill folder when
+ * the worker starts. The home directory persists, so this runs every start:
+ * skills added or changed in the repo arrive, removed ones go, and skills a
+ * person installed by hand are left alone.
+ */
 
 import { cp, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";

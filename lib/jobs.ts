@@ -1,6 +1,8 @@
-// The job contract between the agent (who posts jobs) and workers (who claim
-// them). A job is a Vercel Board task in JOBS_CHANNEL: its root text is the
-// brief, and its labels carry everything a worker routes and runs on.
+/**
+ * The job contract between the agent (who posts jobs) and workers (who claim
+ * them). A job is a Vercel Board task in JOBS_CHANNEL: its root text is the
+ * brief, and its labels carry everything a worker routes and runs on.
+ */
 
 import {
   defaultModels,
@@ -170,7 +172,7 @@ function decodeAsker(value: string | undefined): Asker | undefined {
     if (typeof parsed.principalId !== "string") return undefined;
     return parsed as Asker;
   } catch {
-    return undefined; // a bad asker costs the report its person, not the report
+    return undefined;
   }
 }
 
@@ -244,13 +246,11 @@ export function resolveSelection(
   }
   const repoDefaults = repo.defaults?.[kind] ?? {};
   const global = defaultSelection[kind];
-  // Asked for, then the repo's, then the harness's own for this kind, then the global default.
   const effortFor = (harness: Harness) =>
     request.effort ??
     repoDefaults.effort ??
     (harness === global.harness ? undefined : harnessEfforts[harness]?.[kind]) ??
     global.effort;
-  // The model a harness gets by default here: the repo's, then the global one for this kind, then the harness's own.
   const defaultModelFor = (harness: Harness) =>
     repoDefaults.harness === harness && repoDefaults.model !== undefined
       ? repoDefaults.model
@@ -289,7 +289,6 @@ export function resolveSelection(
 const LABEL_VALUE_BYTES = 256;
 
 function labelValue(name: string, value: string): string {
-  // Vercel's board refuses control characters and values over 256 bytes.
   if (/[\p{Cc}]/u.test(value)) throw new JobError(`${name} must be one line`);
   if (Buffer.byteLength(value) > LABEL_VALUE_BYTES) throw new JobError(`${name} is too long for a label`);
   return value;
@@ -437,7 +436,6 @@ export function jobBranch(owner: string, title: string): string {
     if (next.length > BRANCH_WORDS_MAX) break;
     slug = next;
   }
-  // A first word longer than the limit is cut rather than dropped.
   slug ||= (words[0] ?? "").slice(0, BRANCH_WORDS_MAX);
   return `${owner}/${slug || "job"}`;
 }

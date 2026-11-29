@@ -4,7 +4,6 @@ import { MAX_JOB_FILE_BYTES, MAX_JOB_FILES } from "../lib/jobs.ts";
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 
-// A sandbox and a drive holding a few files, recording every read.
 function sources(sandbox: Record<string, Uint8Array> = {}, drive: Record<string, Uint8Array> = {}) {
   const reads: string[] = [];
   const from: FileSources = {

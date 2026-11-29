@@ -1,9 +1,11 @@
-// Copies a kiln secret into GitHub Actions, for a repo's deploy workflows,
-// without a model or a sandbox seeing it. The agent's function reads the value
-// from boat (or has it in hand from the Slack form that just saved it), seals
-// it with the target's public key as GitHub requires, and PUTs it. The agent
-// does everything else on GitHub with `gh` in its sandbox: environments and
-// their protection rules, workflows, listing and deleting GitHub secrets.
+/**
+ * Copies a kiln secret into GitHub Actions, for a repo's deploy workflows,
+ * without a model or a sandbox seeing it. The agent's function reads the value
+ * from boat (or has it in hand from the Slack form that just saved it), seals
+ * it with the target's public key as GitHub requires, and PUTs it. The agent
+ * does everything else on GitHub with `gh` in its sandbox: environments and
+ * their protection rules, workflows, listing and deleting GitHub secrets.
+ */
 
 import sodium from "libsodium-wrappers";
 import type { Boat, Fetch } from "./boat.ts";
@@ -98,9 +100,7 @@ export async function putGitHubSecret(
     let message = "";
     try {
       message = String(((await response.json()) as { message?: unknown }).message ?? "");
-    } catch {
-      // no JSON body
-    }
+    } catch {}
     throw new GitHubSecretError(failure(response.status, copy, message));
   };
   const { key_id, key } = (await call("GET", `${base}/public-key`)) as { key_id: string; key: string };

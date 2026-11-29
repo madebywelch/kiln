@@ -11,7 +11,6 @@ import slackPost from "../agent/tools/slack_post.ts";
 import slackReact from "../agent/tools/slack_react.ts";
 import slackUpload from "../agent/tools/slack_upload.ts";
 
-// A fake Slack Web API behind global fetch: records each call and answers from `replies`.
 interface Call {
   method: string;
   body: Record<string, string>;
@@ -55,7 +54,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// The tool context eve hands a tool in a Slack thread session.
 const ctx = {
   channel: { kind: "slack", metadata: { channelId: "C0123", threadTs: "1700000000.000100", teamId: "T1" } },
 } as never;
@@ -134,7 +132,6 @@ describe("slack_upload", () => {
       channel_id: "C0123",
       thread_ts: "1700000000.000100",
     });
-    // Markdown, as the agent writes everywhere, in a block Slack renders.
     expect(JSON.parse(String(calls[2]?.body.blocks))).toEqual([{ type: "markdown", text: "Here it is" }]);
     expect(calls[2]?.body).not.toHaveProperty("initial_comment");
     expect(JSON.parse(String(calls[2]?.body.files))).toEqual([{ id: "F1", title: "plan.md" }]);

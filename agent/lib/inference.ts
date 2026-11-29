@@ -1,5 +1,3 @@
-// The agent's own model on the deployment's inference endpoint (lib/inference.ts).
-
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { type Inference, messagesRoot } from "../../lib/inference.ts";
 import { searchSafeFetch } from "./search-history.ts";

@@ -1,5 +1,7 @@
-// One job, from a held claim to a settled task: clone, branch, run the
-// harness, push and open a draft PR (for changes), report, settle.
+/**
+ * One job, from a held claim to a settled task: clone, branch, run the
+ * harness, push and open a draft PR (for changes), report, settle.
+ */
 
 import { access, appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
@@ -113,7 +115,7 @@ export interface JobDeps {
 
 /** Credentials only the worker holds: its push token and its board login. */
 const WORKER_SECRETS = [
-  "INFERENCE_API_KEY", // the CLI gets it as ANTHROPIC_API_KEY, for a Claude job on the endpoint
+  "INFERENCE_API_KEY",
   "GH_TOKEN",
   "GITHUB_TOKEN",
   "HARNESS_GH_TOKEN",
@@ -149,8 +151,8 @@ export type Outcome =
     }
   | { readonly kind: "abandoned"; readonly why: string };
 
-const MAX_SETTLE_CHARS = 900; // the local board caps results and reasons at 1,000
-const MAX_REPLY_CHARS = 9_500; // a message holds 10,000
+const MAX_SETTLE_CHARS = 900;
+const MAX_REPLY_CHARS = 9_500;
 const LOG_TAIL_CHARS = 3_000;
 const QUESTION = /^QUESTION:\s*/i;
 /** A final message naming credentials the CLI needs: `SECRET: NAME, OTHER_NAME: what for`. */
@@ -315,7 +317,6 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
     }
   }
 
-  // However the run ended, so a kept machine never holds a secret in a log or the CLI's session.
   await maskFiles(deps.mask ?? noMask, [dirname(logFile), ...(deps.sessionLogs ?? [])]);
   const keep = keepFor(outcome, progress);
   const collected =
@@ -330,7 +331,6 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
     kept: keep !== undefined,
   });
   await settle(deps, outcome, collected, keep);
-  // Kept work stays where the next run finds it: the agent stops this machine and resumes it for the job.
   if (keep === undefined) await rm(jobDir, { recursive: true, force: true });
   else await rm(join(jobDir, ARTIFACTS_DIR), { recursive: true, force: true });
   return outcome;
@@ -345,9 +345,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   const repos: readonly JobRepo[] =
     "repos" in entry ? entry.repos : [{ key: spec.repo, github: entry.github, baseBranch: entry.baseBranch }];
   if (repos.length === 0) throw new Error(`project "${spec.repo}" has no repos`);
-  // One repo is cloned into the job's folder itself; a project's repos into subfolders named by key.
   const single = repos.length === 1;
-  // Chosen on the job's first run and labeled on it; every later run uses the same one.
   let branch = claim.task.labels[BRANCH_LABEL];
 
   await board.reply(
@@ -361,7 +359,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     mcp = resolveMcp(servers, Object.keys(servers), process.env);
   } catch (error) {
     if (!(error instanceof MissingSecrets)) throw error;
-    // Nothing has run yet: wait for the secrets instead of failing.
     return {
       kind: "blocked",
       question: `Set ${error.names.join(", ")} for ${spec.repo}; its MCP servers need ${error.names.length > 1 ? "them" : "it"}.`,
@@ -370,7 +367,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     };
   }
 
-  // An earlier run of this job kept its work on this machine's disk: continue from it, without cloning.
   const kept = claim.task.labels[RESUME_LABEL];
   progress.continued =
     kept !== undefined && (await exists(join(single ? jobDir : join(jobDir, repos[0]?.key ?? ""), ".git")));
@@ -390,9 +386,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     const git: Git = (args) => run(exec, "git", args, { cwd: dir, signal });
     const base = stacked?.repo === repo.key ? stacked.branch : (repo.baseBranch ?? "main");
     if (progress.continued) {
-      // Work kept from before branches were labeled is on the branch it was checked out on.
       branch ??= await git(["branch", "--show-current"]);
-      // The clone is as the last run left it; its origin refs are from when it was cloned.
       const pushed =
         (await exec("git", ["rev-parse", "--verify", "--quiet", `origin/${branch}`], { cwd: dir })).code ===
         0;
@@ -407,27 +401,22 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
       url,
       signal,
     );
-    // Objects come from the local mirror; only what changed since its fetch crosses the network.
     await run(exec, "git", ["clone", "--quiet", "--reference", mirror, url, dir], { signal });
     await git(["config", "user.name", identity.name]);
     await git(["config", "user.email", identity.email]);
-    // .kiln holds the job's files both ways: inputs from the agent, artifacts for the report. Never committed.
     await appendFile(join(dir, ".git", "info", "exclude"), `\n${ARTIFACTS_DIR.split("/")[0]}/\n`);
     cloned.push({ repo, base, dir, git });
   }
   const onRemote = async (dir: string, name: string) =>
     (await exec("git", ["ls-remote", "--exit-code", "--heads", "origin", name], { cwd: dir })).code === 0;
   if (branch === undefined) {
-    // The worker force-pushes its branch, so it must not be anyone else's: a taken name gets the job's reference.
     const name = jobBranch(deps.branchOwner ?? "kiln", spec.title);
     const taken = (await Promise.all(cloned.map(({ dir }) => onRemote(dir, name)))).some(Boolean);
     branch = taken ? jobBranchTaken(name, id) : name;
   }
   if (claim.task.labels[BRANCH_LABEL] !== branch) await board.label(id, { set: { [BRANCH_LABEL]: branch } });
   for (const { repo, base, dir, git } of cloned) {
-    // An earlier run of this job pushed this branch; continue from it.
     const resumed = await onRemote(dir, branch);
-    // Starting a continued pull request's branch over from the base would drop everything it held.
     if (!resumed && spec.continues?.repo === repo.key) {
       throw new Error(
         `${branch}, the branch of pull request #${spec.continues.number}, is no longer on GitHub; start a new job instead`,
@@ -443,7 +432,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   }
   progress.cloned = true;
   const resumed = progress.continued || checkouts.some((checkout) => checkout.resumed);
-  // A change job adding to an open pull request: its repo's checkout is on the pull request's branch.
   const continued = spec.continues
     ? { ...spec.continues, github: repos.find((repo) => repo.key === spec.continues?.repo)?.github ?? "" }
     : undefined;
@@ -462,7 +450,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         signal,
       };
       const guard = deps.mask ?? noMask;
-      // A continued pull request's branch is shared with people and the pull request: never force-push over it.
       const shared = continued !== undefined;
       if (await pushWork(checkout.git, spec.title, checkout.startSha, branch, retry, guard, shared))
         pushed.push(checkout);
@@ -472,7 +459,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
 
   const thread = await board.thread(id, { limit: 100 });
   const earlier = thread.replies.filter((reply) => !reply.text.startsWith(STARTED));
-  // A session kept from an earlier run continues with what happened since; anything else starts with the whole job.
   const session = progress.continued && kept !== RESUME_DISK ? kept : undefined;
   const prompt = session
     ? resumePrompt(sinceLastRun(thread.replies))
@@ -495,7 +481,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         deps.secrets,
       );
   const reportFile = join(deps.workDir, "logs", `${id}.report.md`);
-  // Claude Code's own settings for the deployment's Anthropic-compatible endpoint: the host without /v1, and the key.
   const endpointEnv =
     spec.harness === "claude" && deps.inference
       ? {
@@ -526,8 +511,10 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   progress.harnessMs = Date.now() - started;
   progress.session = invocation.sessionOf(result.stdout) ?? session;
   if (signal.aborted) throw new Error(String(signal.reason));
-  // The endpoint is rate limited: the job waits for it on this machine rather than failing. Claude Code
-  // only: a rate-limited Codex job fails, and retry_job starts it again (docs/open-questions.md).
+  /*
+   * The endpoint is rate limited: the job waits for it on this machine rather than failing. Claude Code
+   * only: a rate-limited Codex job fails, and retry_job starts it again (docs/open-questions.md).
+   */
   const limited = spec.harness === "claude" ? harnessRateLimit(result.stdout) : null;
   if (limited) {
     deps.log("job.rate_limited", {
@@ -552,7 +539,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   const report = await invocation.readReport(result.stdout);
 
   const secret = SECRET.exec(report.trim());
-  // A paused job's work stays on this machine, uncommitted and unpushed, until the job resumes on it.
   if (secret?.[1]) {
     const names = secret[1].split(",").map((name) => name.trim());
     const why = secret[2]?.trim();
@@ -573,9 +559,11 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   }
 
   const pushed = await pushAll();
-  // A repo gets a pull request when this run pushed to it, or an earlier run of the job did. A continued pull
-  // request's branch was on GitHub before the job, so there it counts only when the job added commits: those
-  // after the head it was started from, or, when the branch was rewritten since and that head is gone, this run's.
+  /*
+   * A repo gets a pull request when this run pushed to it, or an earlier run of the job did. A continued pull
+   * request's branch was on GitHub before the job, so there it counts only when the job added commits: those
+   * after the head it was started from, or, when the branch was rewritten since and that head is gone, this run's.
+   */
   const changed: Checkout[] = [];
   for (const checkout of checkouts) {
     if (continued && checkout.key === continued.repo) {
@@ -601,7 +589,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
       }),
     );
   }
-  // A continued pull request keeps its own state, draft or ready.
   const noun = continued ? "PR" : "Draft PR";
   return {
     kind: "completed",
@@ -652,15 +639,16 @@ async function pushWork(
   }
   const ahead = Number(await git(["rev-list", "--count", `${startSha}..HEAD`]));
   if (ahead === 0) return false;
-  // A pushed secret is public to everyone who can read the repo, for good: never push one.
   const leaked = mask.find(await git(["log", "-p", "--format=%B", `${startSha}..HEAD`]));
   if (leaked.length > 0) {
     throw new Error(
       `the job's commits hold the value of ${leaked.join(", ")}, so nothing was pushed; remove it from the commits and retry`,
     );
   }
-  // The job's own branch belongs to it, so overwriting it is safe. A shared one (a continued pull request's)
-  // only fast-forwards: if someone pushed to it during the job, the push fails rather than dropping their commits.
+  /*
+   * The job's own branch belongs to it, so overwriting it is safe. A shared one (a continued pull request's)
+   * only fast-forwards: if someone pushed to it during the job, the push fails rather than dropping their commits.
+   */
   const push = shared
     ? ["push", "--quiet", "-u", "origin", branch]
     : ["push", "--quiet", "--force", "-u", "origin", branch];
@@ -829,7 +817,6 @@ export function resumePrompt(since: readonly { readonly text: string }[]): strin
 /** The thread's replies since the last run started, without the worker's own start lines. */
 export function sinceLastRun<T extends { readonly text: string }>(replies: readonly T[]): T[] {
   const starts = replies.flatMap((reply, index) => (reply.text.startsWith(STARTED) ? [index] : []));
-  // The newest start is this run's; what matters is everything after the one before it.
   const from = starts.length >= 2 ? (starts.at(-2) ?? 0) + 1 : 0;
   return replies.slice(from).filter((reply) => !reply.text.startsWith(STARTED));
 }
@@ -930,11 +917,9 @@ async function settle(
       if (outcome.why === SHUTDOWN) await claim.release();
       return;
     }
-    // Before the state changes, so the agent never sees the job settled without knowing its machine holds work.
     if (keep !== undefined) await board.label(id, { set: { [RESUME_LABEL]: keep } });
     else if (claim.task.labels[RESUME_LABEL] !== undefined) await board.label(id, { unset: [RESUME_LABEL] });
     if (outcome.kind === "paused") {
-      // No report: the agent tells the asker once for every job waiting, and the job carries on by itself.
       const until = new Date(outcome.until).toISOString();
       await board.reply(
         id,
@@ -950,7 +935,6 @@ async function settle(
       await claim.block(`Waiting for inference: rate limited until about ${until}`, { kind: INFERENCE_KIND });
       return;
     }
-    // A report too long for the job update travels whole as a file, ahead of the CLI's own.
     const report = outcome.kind === "blocked" ? "" : outcome.report;
     const all = (
       report.length > REPORT_INLINE_CHARS
@@ -983,7 +967,6 @@ async function settle(
         MAX_SETTLE_CHARS,
       ),
     );
-    // Every mask has run by now, the logs' included: say which secrets showed up, so they can be judged.
     const hidden = [...mask.hidden].sort();
     if (hidden.length) log("secrets.hidden", { task: id, names: hidden });
     const hiddenNote = hidden.length
@@ -1005,7 +988,6 @@ async function settle(
       });
     }
   } catch (error) {
-    // Most often claim_lost: the lease ran out or the job was canceled while it ran.
     log("job.settle_failed", { task: id, outcome: outcome.kind, error: String(error) });
   }
 }
@@ -1015,11 +997,9 @@ function replyText(
   kept: boolean,
   skipped: readonly string[] = [],
 ): string {
-  // Ahead of the report, so clipping a long report never drops it.
   const notAttached = skipped.length ? `\n\n**Files not attached:** ${skipped.join(", ")}.` : "";
   switch (outcome.kind) {
     case "completed": {
-      // An investigation's result is its report's first line; don't say it twice.
       const lead = outcome.report.includes(outcome.result) ? "**Done.**" : `**Done.** ${outcome.result}`;
       return clip(`${lead}${notAttached}\n\n${outcome.report}`, MAX_REPLY_CHARS);
     }

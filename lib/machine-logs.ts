@@ -1,8 +1,10 @@
-// What the agent and the operator can see of the job machines on boat: each machine with its job, and a
-// running machine's worker log. Reading only: lib/machines.ts launches, stops, and deletes them.
-//
-// The worker's log (~/.kiln/worker.log: setup output and the worker's own events) is already masked for the
-// job's repo secrets by the worker. The coding CLI's log isn't masked until its run ends, so it is never read.
+/**
+ * What the agent and the operator can see of the job machines on boat: each machine with its job, and a
+ * running machine's worker log. Reading only: lib/machines.ts launches, stops, and deletes them.
+ *
+ * The worker's log (~/.kiln/worker.log: setup output and the worker's own events) is already masked for the
+ * job's repo secrets by the worker. The coding CLI's log isn't masked until its run ends, so it is never read.
+ */
 
 import { type Boat, type Machine, STOPPED } from "./boat.ts";
 import { MACHINE_LABEL, WORKER_LOG_PATH } from "./machines.ts";

@@ -1,7 +1,9 @@
-// kiln's own settings, the same for everyone who runs it: the harnesses, the
-// default models, and the limits. Which repos a deployment works on, and their
-// MCP servers, are its own business: they live in kiln.config.yaml (see
-// lib/deployment.ts), never here.
+/**
+ * kiln's own settings, the same for everyone who runs it: the harnesses, the
+ * default models, and the limits. Which repos a deployment works on, and their
+ * MCP servers, are its own business: they live in kiln.config.yaml (see
+ * lib/deployment.ts), never here.
+ */
 
 /** claude and codex run on the deployment's inference endpoint; opencode runs AI Gateway models. */
 export const HARNESSES = ["claude", "codex", "opencode"] as const;
@@ -13,8 +15,10 @@ export type Harness = (typeof HARNESSES)[number];
  */
 export const endpointHarnesses: readonly Harness[] = ["claude", "codex"];
 
-// The union of effort levels the harnesses accept. Codex and OpenCode have no
-// `max`; their adapters send `xhigh` instead (see worker/harness.ts).
+/**
+ * The union of effort levels the harnesses accept. Codex and OpenCode have no
+ * `max`; their adapters send `xhigh` instead (see worker/harness.ts).
+ */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 

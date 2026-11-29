@@ -1,5 +1,7 @@
-// An in-memory boat API for tests: machines and environments, as fetch.
-// Honors idempotency keys the way boat does: a repeated key returns the first machine.
+/**
+ * An in-memory boat API for tests: machines and environments, as fetch.
+ * Honors idempotency keys the way boat does: a repeated key returns the first machine.
+ */
 
 import type { Fetch } from "../../lib/boat.ts";
 
@@ -150,7 +152,6 @@ export class FakeBoat {
         environments: this.environments.map(({ vars, ...rest }) => ({
           ...rest,
           envContents: Object.entries(vars)
-            // boat double-quotes a value with spaces or shell symbols, escaping quotes and backslashes.
             .map(([k, v]) => `${k}=${/[\s#?&;$'`"\\]/.test(v) ? `"${v.replace(/["\\]/g, "\\$&")}"` : v}`)
             .join("\n"),
         })),

@@ -30,8 +30,10 @@ import { drive } from "../lib/drive.ts";
 import { launchNow } from "../lib/machines.ts";
 import { reportsTo, reportThread, slackHere } from "../lib/slack.ts";
 
-// Built per model call from kiln.config.yaml (KILN_CONFIG), so the public code names no repos.
-// With none configured, the tool isn't offered.
+/**
+ * Built per model call from kiln.config.yaml (KILN_CONFIG), so the public code names no repos.
+ * With none configured, the tool isn't offered.
+ */
 export default defineDynamic(() => {
   const repos = configuredProjects();
   if (!repos) return null;
@@ -189,7 +191,6 @@ export default defineDynamic(() => {
         sandbox: async (path) => (await ctx.getSandbox()).readBinaryFile({ path }),
         drive: async (path) => (await (await drive()).read(drivePath(path)))?.bytes ?? null,
       });
-      // After the files check, so a refused job leaves no opener behind.
       const thread = await reportThread(
         { channelId: input.channel_id, threadTs: input.thread_ts },
         here,

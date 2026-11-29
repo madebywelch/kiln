@@ -1,7 +1,9 @@
-// A small client for the boat.dev API: the machines jobs run on, and the
-// per-repo environments that hold each repo's secrets. Shared by the agent
-// (which launches and deletes machines, and writes secrets) and the operator
-// scripts. Takes `fetch` so tests run without the network.
+/**
+ * A small client for the boat.dev API: the machines jobs run on, and the
+ * per-repo environments that hold each repo's secrets. Shared by the agent
+ * (which launches and deletes machines, and writes secrets) and the operator
+ * scripts. Takes `fetch` so tests run without the network.
+ */
 
 const API = "https://boat.dev/api/v1";
 
@@ -89,9 +91,7 @@ export class Boat {
     let data: Record<string, unknown> = {};
     try {
       data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    } catch {
-      // not JSON; the status says enough
-    }
+    } catch {}
     if (!response.ok || data.ok === false) {
       throw new BoatError(
         `${method} ${path.split("?")[0]}`,

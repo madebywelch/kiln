@@ -1,7 +1,9 @@
-// Tasks people schedule in conversation: "in 5 hours, check the deploy", "every
-// weekday at 9am Eastern, summarize open PRs". eve stores them in Vercel
-// Schedules and fires them; each firing hands the task to the agent in the
-// thread or channel where it was set. Experimental eve API.
+/**
+ * Tasks people schedule in conversation: "in 5 hours, check the deploy", "every
+ * weekday at 9am Eastern, summarize open PRs". eve stores them in Vercel
+ * Schedules and fires them; each firing hands the task to the agent in the
+ * thread or channel where it was set. Experimental eve API.
+ */
 
 import { defineDynamicSchedules } from "eve/experimental/schedules";
 import { never } from "eve/tools/approval";
@@ -31,9 +33,7 @@ export default defineDynamicSchedules({
     })
     .strict(),
   preparePayload: (input, context) => prepareTask(input, context),
-  // One set of schedules for the whole agent, as it has one memory: anyone it talks to can list or cancel them.
   scope: () => ["shared"],
-  // A reminder shouldn't need a button press; the agent confirms in words.
   approval: {
     create: never(),
     update: never(),
@@ -42,7 +42,6 @@ export default defineDynamicSchedules({
     disable: never(),
     invoke: never(),
   },
-  // The workspace is trusted as a whole (see README, Trust), so every creator may still run their schedules.
   auth: () => ({ attributes: {} }),
   async run({ payload, occurrence, to }) {
     await to(slack, {

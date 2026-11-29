@@ -1,8 +1,10 @@
-// The wish list: limitations the agent ran into in kiln or eve itself, for the people who build
-// kiln to review. Each wish is a task in the board's `wishes` channel, labeled kiln=wish; open
-// until someone completes it (built) or fails it (won't build), with a note saying which. When the
-// agent runs into the same limitation again, it adds to the open wish instead of filing another.
-// Not for a deployment's own business (its workflows, repos, or people): those live in its drive.
+/**
+ * The wish list: limitations the agent ran into in kiln or eve itself, for the people who build
+ * kiln to review. Each wish is a task in the board's `wishes` channel, labeled kiln=wish; open
+ * until someone completes it (built) or fails it (won't build), with a note saying which. When the
+ * agent runs into the same limitation again, it adds to the open wish instead of filing another.
+ * Not for a deployment's own business (its workflows, repos, or people): those live in its drive.
+ */
 
 import type { Board, MessageView } from "@vercel/board";
 import { jobRef } from "./jobs.ts";

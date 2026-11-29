@@ -120,7 +120,6 @@ describe("editFile", () => {
   });
 
   it("compares Blob's strong ETag, which a compressed read reports in its weak form", () => {
-    // AGENTS.md read back as W/"..." and no conditional write of it ever matched.
     expect(versionOf('W/"6e5f7070b94d75faf1ba46a2eacfa518"')).toBe('"6e5f7070b94d75faf1ba46a2eacfa518"');
     expect(versionOf('"deed54b823522e0525693b090363f9df"')).toBe('"deed54b823522e0525693b090363f9df"');
   });
@@ -202,7 +201,6 @@ describe("everything else", () => {
 });
 
 describe("reading a long text file", () => {
-  // A 118 KB append-only log, newest entries at the end, like the one the agent couldn't finish reading.
   const entries = Array.from({ length: 1_200 }, (_, i) => `- entry ${i}: ${"x".repeat(90)}`);
   const log = `${entries.join("\n")}\n- PLAN: merge after review`;
 

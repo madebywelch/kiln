@@ -61,7 +61,6 @@ const env = {
   }),
 };
 const config = launchConfig(env) as LaunchConfig;
-// Most tests here cover the per-token harness too, so they run with every harness on.
 const everyHarness: LaunchConfig = { ...config, enabled: ["claude", "codex", "opencode"] };
 
 const spec: JobSpec = {
@@ -357,7 +356,6 @@ describe("launchMachine", () => {
 
   it("fails a job whose harness can't run, so the thread hears why", async () => {
     const job = await postJob(team, { ...spec, harness: "opencode", model: "openai/gpt-6-luna-fast" });
-    // As shipped, opencode is off.
     const { failed } = await launchMachine({ ...deps, config }, job.message);
     expect(failed).toMatch(/opencode is off/);
     const settled = await message(job.id);
@@ -408,7 +406,6 @@ describe("reconcileMachines", () => {
     expect(first.launched).toHaveLength(limit);
     expect(first.waiting).toEqual(queued.slice(limit - 1).map((job) => job.id));
 
-    // The newest of the waiting jobs is moved up: it takes the next free slot, not the oldest waiting job.
     const moved = queued.at(-1);
     await prioritizeJob(team, moved?.id ?? "");
     const done = fake.machines.find((machine) => machine.labels.job === urgent.id);
@@ -629,7 +626,6 @@ describe("keeping a job's work on its stopped machine", () => {
     ]);
     expect(paused.deleted).toEqual([]);
     expect(machine?.state).toBe("archived");
-    // While it waits, nothing touches it.
     expect(await reconcileMachines(deps)).toMatchObject({
       stopped: [],
       deleted: [],
@@ -646,12 +642,11 @@ describe("keeping a job's work on its stopped machine", () => {
     expect(fake.upgrades).toEqual([{ environment: expect.any(String), machine: machine?.id }]);
     expect((await message(job.id)).labels[RESUMED_AT_LABEL]).toBe(iso(now));
 
-    // Up: the agent writes the worker's settings and starts it, once per resume.
     if (machine) machine.state = "ready";
     await reconcileMachines(deps);
     await reconcileMachines(deps);
     const settings = machine?.files.filter((file) => file.path === WORKER_SETTINGS_PATH) ?? [];
-    expect(settings).toHaveLength(2); // one at launch, one at resume
+    expect(settings).toHaveLength(2);
     expect(JSON.parse(settings[1]?.content ?? "{}")).toMatchObject({
       KILN_JOB_ID: job.id,
       GH_TOKEN: "ghp_push",
@@ -934,12 +929,11 @@ describe("waiting for inference", () => {
     expect(held.inferenceHeld).toBe(true);
     expect(held.waiting).toEqual([queued.id]);
     expect(held.stopped.map((s) => s.job).sort()).toEqual([first.id, second.id].sort());
-    expect(probes).toEqual([]); // nothing is due yet
+    expect(probes).toEqual([]);
     expect(said).toEqual([{ kind: "paused", to: "U1", at: now + 60 * 60_000 }]);
     expect((await message(first.id)).labels[NOTICE_LABEL]).toBe("D1:1");
     expect((await message(second.id)).labels[NOTICE_LABEL]).toBe("D1:1");
 
-    // Due, and still limited: check again when the endpoint says, telling no one again.
     now += 60 * 60_000;
     answers.push({ ok: false, limit: { resetMs: 30 * 60_000 }, why: "429" });
     expect((await reconcileMachines(deps)).inferenceHeld).toBe(true);

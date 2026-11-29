@@ -91,7 +91,6 @@ describe("rate limits", () => {
       key: "sk-endpoint",
       body: { model: "claude-opus-5-5", max_tokens: 1, messages: [{ role: "user", content: "ping" }] },
     });
-    // Any other answer means it serves requests, even one it refuses for another reason.
     expect(await probeInference(endpoint, "nope", answering(400, "model not found"))).toEqual({ ok: true });
     expect(
       await probeInference(endpoint, "claude-opus-5-5", answering(429, "cooling down (reset after 20m)")),

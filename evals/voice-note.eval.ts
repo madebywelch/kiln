@@ -2,7 +2,6 @@ import { resolve } from "node:path";
 import { defineEval } from "eve/evals";
 import { stubs } from "./stubs.ts";
 
-// Evals are bundled before they run, so resolve from the repo root, where `pnpm eval` runs.
 const CLIP = resolve("evals/fixtures/voice-note.m4a");
 
 export default defineEval({
@@ -24,7 +23,6 @@ export default defineEval({
         },
       ],
     });
-    // A Slack voice clip has no text; the eval channel needs some, so it carries none of the meaning.
     const turn = await session.sendFile("[voice clip]", CLIP, "audio/mp4");
     turn.expectOk();
     turn.calledTool("transcribe_audio", { count: 1 });

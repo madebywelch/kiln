@@ -82,7 +82,6 @@ describe("ghPullRequest", () => {
       const ok = (stdout: string) => ({ code: 0, stdout, stderr: "", timedOut: false, aborted: false });
       const arg = (flag: string) => args[args.indexOf(flag) + 1];
       if (args[1] === "view") {
-        // `gh pr view <branch>` finds the branch's latest pull request, in any state.
         const pr = prs.findLast((candidate) => candidate.head === args[2]);
         return pr ? ok(`${pr.url}\n`) : { ...ok(""), code: 1 };
       }

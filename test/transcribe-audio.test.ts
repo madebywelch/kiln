@@ -8,7 +8,6 @@ const { default: transcribeAudio } = await import("../agent/tools/transcribe_aud
 const CLIP = "/workspace/.eve/attachments/abc123/audio_message.m4a";
 const bytes = new Uint8Array([1, 2, 3, 4]);
 
-// A sandbox holding one file, recording what was read.
 function context(files: Record<string, Uint8Array> = { [CLIP]: bytes }) {
   const reads: string[] = [];
   const ctx = {

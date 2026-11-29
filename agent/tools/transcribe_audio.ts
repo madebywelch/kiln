@@ -3,10 +3,11 @@ import { transcribe } from "ai";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-// An AI Gateway transcription model. Transcription always goes through AI
-// Gateway, even when INFERENCE_BASE_URL points the agent's own model elsewhere.
+/**
+ * An AI Gateway transcription model. Transcription always goes through AI
+ * Gateway, even when INFERENCE_BASE_URL points the agent's own model elsewhere.
+ */
 const DEFAULT_MODEL = "openai/gpt-4o-mini-transcribe";
-// Where eve saves inbound files. The tool reads nothing else.
 const ATTACHMENTS_DIR = "/workspace/.eve/attachments/";
 
 export default defineTool({
@@ -31,7 +32,6 @@ export default defineTool({
     try {
       const { text } = await transcribe({ model, audio, abortSignal: ctx.abortSignal });
       const transcript = text.trim();
-      // Size and timing only, never the words.
       console.info(
         JSON.stringify({
           event: "audio.transcribed",

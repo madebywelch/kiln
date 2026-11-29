@@ -1,5 +1,7 @@
-// How each coding CLI is invoked headless, how it gets the job's MCP servers,
-// and how its final message is read.
+/**
+ * How each coding CLI is invoked headless, how it gets the job's MCP servers,
+ * and how its final message is read.
+ */
 
 import { readFile } from "node:fs/promises";
 import type { Effort, Harness, Selection } from "../lib/config.ts";
@@ -96,7 +98,7 @@ export function resolveMcp(
   return resolved;
 }
 
-const toml = (value: unknown) => JSON.stringify(value); // a JSON string or array is a valid TOML value
+const toml = (value: unknown) => JSON.stringify(value);
 const tomlTable = (record: Readonly<Record<string, string>>) =>
   `{ ${Object.entries(record)
     .map(([key, value]) => `${toml(key)} = ${toml(value)}`)
@@ -120,8 +122,10 @@ export function harnessInvocation(
   const servers = Object.entries(mcp);
   switch (selection.harness) {
     case "claude": {
-      // The machine is the sandbox: there is no person to answer a permission prompt. stream-json puts
-      // each event in the log as it happens, so a failed run's log shows how far it got.
+      /*
+       * The machine is the sandbox: there is no person to answer a permission prompt. stream-json puts
+       * each event in the log as it happens, so a failed run's log shows how far it got.
+       */
       const args = [
         "-p",
         "--output-format",
@@ -130,7 +134,6 @@ export function harnessInvocation(
         "--permission-mode",
         "bypassPermissions",
       ];
-      // Commits and PRs are the token owner's work: no Co-Authored-By trailer, no "Generated with" line.
       args.push("--settings", JSON.stringify(CLAUDE_SETTINGS));
       args.push("--effort", selection.effort);
       if (selection.model) args.push("--model", selection.model);
@@ -232,8 +235,10 @@ export function claudeReport(stdout: string): string {
   if (!last) throw new Error(`claude printed no JSON result: ${stdout.trim().slice(-200)}`);
   if (last.is_error === true)
     throw new Error(`claude reported an error: ${String(last.result).slice(0, 500)}`);
-  // One result per turn. A background command that finishes after the final message starts another
-  // turn, whose short reply ("the report above stands") must not replace the report: keep them all.
+  /*
+   * One result per turn. A background command that finishes after the final message starts another
+   * turn, whose short reply ("the report above stands") must not replace the report: keep them all.
+   */
   const texts = results
     .filter((event) => event.is_error !== true && typeof event.result === "string")
     .map((event) => (event.result as string).trim())

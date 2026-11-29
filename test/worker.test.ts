@@ -178,18 +178,14 @@ async function work(
   let record: Record_ = { args: [], stdin: "", env: { GH_TOKEN: null, BOARD_TOKEN: null } };
   try {
     record = JSON.parse(await readFile(recordFile, "utf8"));
-  } catch {
-    // the harness never ran
-  }
+  } catch {}
   let runs: { args: string[]; token: string | null }[] = [];
   try {
     runs = (await readFile(`${recordFile}.runs`, "utf8"))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-  } catch {
-    // the harness never ran
-  }
+  } catch {}
   return { outcome, record, runs };
 }
 
@@ -352,7 +348,6 @@ describe("continuing a pull request", () => {
 
   it("reports the pull request when its branch was rewritten after the job was started", async () => {
     await pullRequestBranch();
-    // The head the agent saw is gone from the branch, so the clone doesn't have it.
     await postJob(team, continuing("deadbeefdeadbeef"));
     const { outcome } = await work({ mode: "change" });
     expect(outcome).toMatchObject({ kind: "completed", result: "PR: https://github.com/acme/web/pull/7" });
@@ -553,7 +548,7 @@ describe("change jobs", () => {
     const first = await work({ mode: "question" });
     expect(first.outcome).toMatchObject({ kind: "blocked", question: "Which colors should the theme use?" });
     const branch = BRANCH;
-    expect(() => remoteFiles(branch)).toThrow(); // nothing unfinished reaches GitHub
+    expect(() => remoteFiles(branch)).toThrow();
     await expect(stat(join(root, "work", "jobs", job.id, "draft.css"))).resolves.toBeDefined();
     const blocked = await rootOf(job.id);
     expect(blocked.task?.state).toBe("blocked");
@@ -570,7 +565,7 @@ describe("change jobs", () => {
     expect(second.record.stdin).toContain("**Question:** Which colors should the theme use?");
     expect(second.record.stdin).toContain("Red and green.");
     expect(second.record.stdin).not.toContain("Started by");
-    expect(second.record.stdin).not.toContain(spec.brief); // the session already has it
+    expect(second.record.stdin).not.toContain(spec.brief);
     expect(second.outcome).toMatchObject({ kind: "completed" });
     expect(remoteFiles(branch)).toEqual(expect.arrayContaining(["draft.css", "theme.css"]));
     expect((await rootOf(job.id)).labels).not.toHaveProperty(RESUME_LABEL);
@@ -590,7 +585,6 @@ describe("change jobs", () => {
 });
 
 describe("project jobs", () => {
-  // A second repo, so a project job clones two side by side.
   async function secondRemote(): Promise<string> {
     const cloud = join(root, "cloud.git");
     git(["init", "--quiet", "--bare", "-b", "main", cloud]);
@@ -660,7 +654,6 @@ describe("pull request descriptions", () => {
     const { record } = await work({ mode: "pr-file" });
     expect(record.stdin).toContain("Write the pull request's description to `.kiln/pr.md`");
     expect(record.stdin).toContain("leave out kiln, this job, its files, and `.kiln/`");
-    // A reviewer's description, not the job's whole story: capped, with the rest sent to the report.
     expect(record.stdin).toContain("for a reviewer deciding whether to merge");
     expect(record.stdin).toContain("Under 250 words.");
     expect(record.stdin).toContain("goes in your report");
@@ -731,7 +724,6 @@ describe("investigate jobs on codex", () => {
     expect(outcome).toMatchObject({ kind: "completed", result: "Added snow to the landing page." });
     expect(record.args[0]).toBe("exec");
     expect(record.args).toEqual(expect.arrayContaining(["-c", 'model_reasoning_effort="xhigh"', "-"]));
-    // On the endpoint's OpenAI Responses API, with its key and no ChatGPT login.
     expect(record.args).toEqual(
       expect.arrayContaining([
         'model_provider="kiln"',
@@ -1023,7 +1015,6 @@ describe("harness adapters", () => {
     expect(() => claudeReport("not json")).toThrow(/no JSON result/);
     expect(() => claudeReport('{"result":"quota","is_error":true}')).toThrow(/quota/);
     expect(() => claudeReport('{"is_error":false}')).toThrow(/no text/);
-    // A background command finishing after the final message starts a short extra turn: both stay.
     const turns = [
       { type: "result", is_error: false, result: "Fixed the flaky test.\n\nValue to apply: 42." },
       {
@@ -1178,7 +1169,7 @@ describe("waiting for inference", () => {
       [WAIT_MODEL_LABEL]: "claude-opus-5-5",
     });
     expect(paused.labels[WAIT_SINCE_LABEL]).toBeDefined();
-    expect(paused.labels).not.toHaveProperty(REPORT_LABEL); // no report: the asker hears once, from the agent
+    expect(paused.labels).not.toHaveProperty(REPORT_LABEL);
     await expect(stat(join(root, "work", "jobs", job.id, "draft.css"))).resolves.toBeDefined();
   });
 
@@ -1195,7 +1186,7 @@ describe("waiting for inference", () => {
     expect(harnessRateLimit(result({ api_error_status: 429, result: "Request rejected" }))).toEqual({});
     expect(harnessRateLimit(result({ api_error_status: 401, result: "Failed to authenticate" }))).toBeNull();
     expect(harnessRateLimit(result({ result: "usage limit reached" }))).toBeNull();
-    expect(harnessRateLimit("boom: rate limited")).toBeNull(); // stderr chatter isn't the CLI's verdict
+    expect(harnessRateLimit("boom: rate limited")).toBeNull();
   });
 });
 

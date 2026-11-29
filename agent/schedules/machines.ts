@@ -1,6 +1,8 @@
-// Every minute: a machine for each ready job, within each harness's limit; a
-// stopped one for a job whose work is kept; none for jobs that are over. See
-// lib/machines.ts.
+/**
+ * Every minute: a machine for each ready job, up to maxRunningJobs at once; a
+ * stopped one for a job whose work is kept; none for jobs that are over. See
+ * lib/machines.ts.
+ */
 
 import { defineSchedule } from "eve/schedules";
 import { reconcileMachines } from "../../lib/machines.ts";

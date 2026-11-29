@@ -2,7 +2,6 @@ import { resolve } from "node:path";
 import { defineEval } from "eve/evals";
 import { asJob, stubs } from "../stubs.ts";
 
-// Evals are bundled before they run, so resolve from the repo root, where `pnpm eval` runs.
 const FAVICON = resolve("evals/fixtures/favicon.png");
 
 export default defineEval({

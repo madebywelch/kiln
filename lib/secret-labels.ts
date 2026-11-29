@@ -1,8 +1,10 @@
-// What kiln records about each secret beside its value in boat, which keeps
-// names and values only: what the secret is, who saved it, when, and when it
-// expires. One JSON file, keyed by boat environment, then by name. Never a
-// value. boat stays the truth for which secrets exist: a label without a
-// secret is ignored, and a secret without a label lists without one.
+/**
+ * What kiln records about each secret beside its value in boat, which keeps
+ * names and values only: what the secret is, who saved it, when, and when it
+ * expires. One JSON file, keyed by boat environment, then by name. Never a
+ * value. boat stays the truth for which secrets exist: a label without a
+ * secret is ignored, and a secret without a label lists without one.
+ */
 
 import { DriveConflict, type DriveStore } from "./drive.ts";
 import type { GitHubCopy } from "./github-secrets.ts";
@@ -32,7 +34,7 @@ export async function readSecretLabels(store: DriveStore): Promise<SecretLabels>
   try {
     return JSON.parse(new TextDecoder().decode(file.bytes)) as SecretLabels;
   } catch {
-    return {}; // a broken file costs the descriptions, not the secrets
+    return {};
   }
 }
 

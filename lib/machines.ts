@@ -1,10 +1,12 @@
-// One boat machine per job. The agent launches a machine when it starts a job
-// and, every minute, reconciles: a machine for each ready job, within each
-// harness's limit, and no running machine for a job that isn't running. A job
-// that pauses (for an answer, for secrets, for inference) or fails after real
-// work keeps its work on its machine: the agent stops the machine, which saves
-// its disk and costs nothing, and resumes it when the job is ready again. Every
-// other machine is deleted once its job settles.
+/**
+ * One boat machine per job. The agent launches a machine when it starts a job
+ * and, every minute, reconciles: a machine for each ready job, within each
+ * harness's limit, and no running machine for a job that isn't running. A job
+ * that pauses (for an answer, for secrets, for inference) or fails after real
+ * work keeps its work on its machine: the agent stops the machine, which saves
+ * its disk and costs nothing, and resumes it when the job is ready again. Every
+ * other machine is deleted once its job settles.
+ */
 
 import { type Board, BoardError, board, type MessageView } from "@vercel/board";
 import { type Boat, BoatError, type Machine, STOPPED, variableNames } from "./boat.ts";
@@ -194,7 +196,7 @@ async function jobSecrets(deps: MachineDeps, spec: JobSpec): Promise<JobSecretsS
   try {
     labels = (await deps.secretLabels?.()) ?? {};
   } catch (error) {
-    deps.log("machines.secret_labels_unreadable", { error: String(error) }); // the job runs without descriptions
+    deps.log("machines.secret_labels_unreadable", { error: String(error) });
   }
   const about = labels[environment.name] ?? {};
   const secrets = Object.fromEntries(
@@ -248,7 +250,6 @@ export function workerSettings(
         }
       : {}),
     KILN_AGENT_NAME: config.deployment.name ?? DEFAULT_AGENT_NAME,
-    // Names only: the worker hides these secrets' values in everything the job posts and keeps.
     ...(Object.keys(secrets.secrets).length > 0 ? { KILN_SECRETS: JSON.stringify(secrets) } : {}),
     ...(Object.keys(servers).length > 0 ? { KILN_MCP_SERVERS: JSON.stringify(servers) } : {}),
     BOARD_PROFILE: harness,
@@ -270,7 +271,6 @@ export function setupScript(code: string): string {
     "set -euo pipefail",
     `exec >> ~/${WORKER_LOG_PATH} 2>&1`,
     `chmod 700 ~/.kiln && chmod 600 ~/${WORKER_SETTINGS_PATH}`,
-    // A resumed machine runs this again: the agent's current commit replaces the code it started with.
     "rm -rf ~/kiln && mkdir -p ~/kiln ~/work",
     `curl -fsSL ${shellQuote(code)} | tar xz --strip-components=1 -C ~/kiln`,
     "cd ~/kiln",
@@ -396,7 +396,6 @@ export async function launchMachine(
     return { failed: reason };
   }
   const launches = Number(job.labels[LAUNCHES_LABEL] ?? 0);
-  // Before the machine exists, so a second pass at once reuses its idempotency key rather than launching another.
   await team.label(job.id, { set: { [LAUNCHES_LABEL]: String(launches + 1) } });
   const secrets = await jobSecrets(deps, spec);
   const environment = jobEnvironmentName(spec.repo, secrets.group);
@@ -419,7 +418,6 @@ export async function launchMachine(
         },
       ],
       setupScript: setupScript(config.code),
-      // Snapshots keep a stopped machine's disk, so a paused or failed job continues on it.
       snapshots,
       idempotencyKey: `kiln:${job.id}:${launches}${snapshots ? "" : ":no-snapshots"}`,
     });
@@ -428,7 +426,6 @@ export async function launchMachine(
     machine = await create(true);
   } catch (error) {
     if (!(error instanceof BoatError && error.code === "snapshots_off_for_account")) throw error;
-    // The job still runs; only its work can't be kept if it pauses or fails. The account setting turns them on.
     log("machines.snapshots_off", {
       job: job.id,
       fix: "turn snapshots on in boat's dashboard, Account tab, so paused and failed jobs keep their work",
@@ -476,9 +473,7 @@ async function openJobs(team: Board): Promise<Map<string, MessageView>> {
     try {
       decodeJob(message);
       jobs.set(message.id, message);
-    } catch {
-      // not a job this agent can read
-    }
+    } catch {}
   }
   return jobs;
 }
@@ -548,10 +543,8 @@ function disposition(
   if (!job) return { act: "delete", why: "its job is over" };
   const state = job.task?.state;
   const stopped = machine.state === STOPPED;
-  // Without snapshots a stop erases the machine, so there is no keeping its work.
   const keepable = machine.labels?.snapshots !== SNAPSHOTS_OFF_LABEL.snapshots;
   const holdsWork = job.labels[RESUME_LABEL] !== undefined && keepable;
-  // A stop in progress: act once boat has saved the disk.
   if (machine.state === "archiving") return { act: "keep" };
   if (state === "failed") {
     const until = since(job, KEPT_UNTIL_LABEL);
@@ -572,7 +565,6 @@ function disposition(
     if (state === "claimed" || state === "waiting") return { act: "keep" };
     return { act: "delete", why: "its job is over" };
   }
-  // A ready job: a stopped machine is resumed for it below, within the limits.
   if (stopped) return { act: "keep" };
   if (tokenHeld) return holdsWork ? { act: "keep" } : { act: "delete", why: TOKEN_REFUSED_WHY };
   if (machine.setupStatus === "failed") {
@@ -622,10 +614,8 @@ async function resumeMachine(deps: MachineDeps, config: LaunchConfig, machine: M
   try {
     await deps.boat.upgradeEnvironment(environment.id, machine.id);
   } catch (error) {
-    // Most often nothing to upgrade. A job paused for secrets that resumes without them asks again.
     deps.log("machines.upgrade_skipped", { job: job.id, machine: machine.id, error: String(error) });
   }
-  // Before the resume, so the next pass knows to start its worker and when its startup grace began.
   await deps.team.label(job.id, {
     set: { [RESUMED_AT_LABEL]: new Date((deps.now ?? Date.now)()).toISOString() },
     unset: [KEPT_UNTIL_LABEL],
@@ -779,7 +769,6 @@ async function holdForInference(
   const model = oldest?.labels[WAIT_MODEL_LABEL] ?? deps.probeModel;
   if (!config.inference) return false;
   const probe = deps.probe ?? ((name: string) => probeInference(config.inference as Inference, name));
-  // With no model to ask about, the reset time the endpoint gave is all there is to go on.
   const answer: ProbeResult = model ? await probe(model) : { ok: true };
   if (!answer.ok) {
     const next = new Date(now + (answer.limit?.resetMs ?? INFERENCE_RECHECK_MS)).toISOString();
@@ -787,7 +776,6 @@ async function holdForInference(
     log("inference.still_limited", { model, next, why: answer.why, waiting: waiting.length });
     return true;
   }
-  // Fresh labels for the notices: tellAskers may have just set them.
   const current = await Promise.all(waiting.map(async (job) => (await jobRoot(team, job.id)) ?? job));
   const firstWait = Math.min(...current.map((job) => since(job, WAIT_SINCE_LABEL) ?? now));
   for (const job of current) {
@@ -833,7 +821,6 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
     const job = jobs.get(jobId) ?? (await jobRoot(team, jobId));
     const action = disposition(machine, job, now, tokenHeld);
     try {
-      // A failed job's work is kept for a while, whether this pass stops its machine or found it stopped.
       if (
         job?.task?.state === "failed" &&
         job.labels[RESUME_LABEL] !== undefined &&
@@ -856,7 +843,6 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
         await boat.deleteMachine(machine.id);
         result.deleted.push({ machine: machine.id, job: jobId, why: action.why });
         if (job && job.labels[RESUME_LABEL] !== undefined) {
-          // Its work went with it: a later run starts over.
           await team.label(jobId, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL] });
         }
         if (action.failedStart && job) {
@@ -878,7 +864,6 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
         }
       }
     } catch (error) {
-      // Already gone, or not this key's: it no longer counts. Anything else is tried again next minute.
       if (!(error instanceof BoatError && error.status === 404)) {
         log("machines.action_failed", { machine: machine.id, act: action.act, error: String(error) });
         if (machine.state === STOPPED) stopped.set(jobId, machine);
@@ -888,7 +873,6 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
   }
 
   const covered = new Set(live.map((machine) => machine.labels?.job));
-  // Jobs that have work to continue go first, then priority jobs, then the queue, oldest first.
   const urgent = (job: MessageView) => Number(job.labels[PRIORITY_LABEL] === PRIORITY_HIGH);
   const ready = [...jobs.values()]
     .filter((job) => job.task?.state === "ready" && !covered.has(job.id))
@@ -913,7 +897,6 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
           result.resumed.push(job.id);
         } catch (error) {
           if (!(error instanceof BoatError && error.status === 409)) throw error;
-          // Its saved disk is gone or won't come back: start the job over on a fresh machine next minute.
           log("machines.resume_failed", { job: job.id, machine: kept.id, error: String(error) });
           await boat.deleteMachine(kept.id).catch(() => {});
           await team.label(job.id, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL, RESUMED_AT_LABEL] });

@@ -191,7 +191,6 @@ describe("Codex's own efforts", () => {
     expect(
       resolveSelection("web", "investigate", { harness: "codex", effort: "xhigh" }, registry).effort,
     ).toBe("xhigh");
-    // The repo's own effort wins over the harness's.
     expect(resolveSelection("api", "change", {}, registry).effort).toBe("xhigh");
   });
 
@@ -319,7 +318,6 @@ describe("naming", () => {
 
   it("makes a readable, safe branch name", () => {
     expect(jobBranch("octo", "Add a Christmas theme!")).toBe("octo/add-a-christmas-theme");
-    // Cut at a word, never mid-word, at 40 characters.
     expect(jobBranch("octo", "Stop a stray noise or okay from derailing the voice turn")).toBe(
       "octo/stop-a-stray-noise-or-okay-from",
     );

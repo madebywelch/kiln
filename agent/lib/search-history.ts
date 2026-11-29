@@ -1,17 +1,19 @@
-// Keeps a conversation going when its earlier web searches can't be sent back.
-//
-// Anthropic's web search returns each result encrypted for the account that
-// ran it, and every later turn sends those results back. When the turn lands on
-// another account, such as when the inference router moves to its next
-// credential because the first ran out, or after the agent moved off AI
-// Gateway, the endpoint refuses the whole request on every try, and eve gives
-// up on the thread. Two parts are tied to the account: the results themselves
-// ("Invalid `encrypted_content` in `search_result` block") and the citations of
-// them in the model's replies ("Invalid `encrypted_index` in `text` block").
-// Either refusal is answered by sending the request again with each earlier
-// search as plain text (what was searched, and each result's title and link)
-// and the replies' search citations dropped, their text kept. The model loses
-// the pages' text from those old searches, not the thread.
+/**
+ * Keeps a conversation going when its earlier web searches can't be sent back.
+ *
+ * Anthropic's web search returns each result encrypted for the account that
+ * ran it, and every later turn sends those results back. When the turn lands on
+ * another account, such as when the inference router moves to its next
+ * credential because the first ran out, or after the agent moved off AI
+ * Gateway, the endpoint refuses the whole request on every try, and eve gives
+ * up on the thread. Two parts are tied to the account: the results themselves
+ * ("Invalid `encrypted_content` in `search_result` block") and the citations of
+ * them in the model's replies ("Invalid `encrypted_index` in `text` block").
+ * Either refusal is answered by sending the request again with each earlier
+ * search as plain text (what was searched, and each result's title and link)
+ * and the replies' search citations dropped, their text kept. The model loses
+ * the pages' text from those old searches, not the thread.
+ */
 
 /** The endpoint's refusal of a search result, or a citation of one, encrypted for another account. */
 const FOREIGN_SEARCH =

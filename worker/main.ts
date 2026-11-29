@@ -1,8 +1,10 @@
-// A kiln worker: runs one job on its own boat machine. The agent launches the
-// machine with the job's ID and this worker's settings; the worker claims that
-// job, runs the coding CLI on it, settles it, and exits. The agent then deletes
-// the machine, or stops it when the job paused or failed with work worth
-// keeping, and resumes it, starting a worker again, when the job is ready.
+/**
+ * A kiln worker: runs one job on its own boat machine. The agent launches the
+ * machine with the job's ID and this worker's settings; the worker claims that
+ * job, runs the coding CLI on it, settles it, and exits. The agent then deletes
+ * the machine, or stops it when the job paused or failed with work worth
+ * keeping, and resumes it, starting a worker again, when the job is ready.
+ */
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -113,7 +115,7 @@ const Config = z
   });
 type Config = z.infer<typeof Config>;
 
-const LEASE_SECONDS = 300; // Vercel's board caps a lease at 5 minutes
+const LEASE_SECONDS = 300;
 
 /** What to do when the board refuses the worker's token, in its log, where the agent and operator read it. */
 export const CLAIM_REFUSED_FIX = `the board refused this worker's token: ${BOARD_TOKEN_FIX}`;
@@ -126,8 +128,10 @@ const log: Logger = (event, fields = {}) => {
 
 export function ghPullRequest(execFn: Exec): OpenPullRequest {
   return async ({ cwd, github, base, head, title, body }) => {
-    // Only an open pull request is this job's: a closed or merged one on a branch of the same name is
-    // earlier work, whose branch was deleted and whose name the job then took.
+    /*
+     * Only an open pull request is this job's: a closed or merged one on a branch of the same name is
+     * earlier work, whose branch was deleted and whose name the job then took.
+     */
     const existing = await execFn(
       "gh",
       [
@@ -206,7 +210,6 @@ async function work(config: Config, team: Board, shutdown: AbortSignal, guidance
       process.exitCode = 1;
       return;
     }
-    // Another machine has it, or it was canceled or settled before this one came up: nothing to do.
     if (error instanceof BoardError) {
       log("job.unavailable", { task: config.KILN_JOB_ID, code: error.code, error: error.message });
       return;
@@ -214,8 +217,10 @@ async function work(config: Config, team: Board, shutdown: AbortSignal, guidance
     throw error;
   }
 
-  // The agent writes settings only while the job is unclaimed: a copy that raced the first read is gone
-  // before the coding CLI runs.
+  /*
+   * The agent writes settings only while the job is unclaimed: a copy that raced the first read is gone
+   * before the coding CLI runs.
+   */
   rmSync(join(homedir(), WORKER_SETTINGS_PATH), { force: true });
   const job = new AbortController();
   const onShutdown = () => job.abort(SHUTDOWN);
@@ -247,7 +252,6 @@ async function work(config: Config, team: Board, shutdown: AbortSignal, guidance
       gitIdentity: commitIdentity(config, owner),
       mask: logMask,
       secrets: config.KILN_SECRETS,
-      // Claude Code's sessions and logs, OpenCode's, and Codex's: whichever this job's CLI keeps.
       sessionLogs: [".claude/projects", ".local/share/opencode", ".codex/sessions"].map((dir) =>
         join(homedir(), dir),
       ),
@@ -327,7 +331,6 @@ async function main(): Promise<void> {
     group: config.KILN_SECRETS.group,
     names: Object.keys(config.KILN_SECRETS.secrets),
   });
-  // git over https authenticates through gh, which reads GH_TOKEN.
   await run(exec, "gh", ["auth", "setup-git"]);
   const skills = await installSkills(
     fileURLToPath(new URL("../skills/workers", import.meta.url)),

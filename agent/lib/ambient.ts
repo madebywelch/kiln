@@ -1,7 +1,9 @@
-// How the agent hears a channel without being addressed: it reads the recent
-// conversation when a new thread of talk starts, and a cheap decision model
-// screens out messages that clearly need nothing from it. The agent itself
-// makes the final call, with `no_reply`.
+/**
+ * How the agent hears a channel without being addressed: it reads the recent
+ * conversation when a new thread of talk starts, and a cheap decision model
+ * screens out messages that clearly need nothing from it. The agent itself
+ * makes the final call, with `no_reply`.
+ */
 
 import { decide } from "eve/ai";
 import type { SessionHistoryMessage } from "eve/channels";
@@ -13,7 +15,6 @@ const HISTORY_MESSAGES = 15;
 const MAX_HISTORY_CHARS = 1_500;
 const SCREEN_MESSAGES = 8;
 const SCREEN_TIMEOUT_MS = 5_000;
-// Below this, the screen is confident the message is not for the agent.
 const SKIP_BELOW = 0.2;
 
 /** Matches a name in text, spaced or not: "evebot" also matches "Eve bot". */
@@ -68,7 +69,6 @@ export async function clearlyNotForAgent(
 ): Promise<boolean> {
   const name = agentName();
   if (nameMatcher(name).test(message.text)) return false;
-  // The screen reads text only, and a voice note's words are in its audio: the agent hears it first.
   if (message.attachments.some((file) => file.type === "audio")) return false;
   const transcript = history.slice(-SCREEN_MESSAGES).map((entry) => {
     const text =

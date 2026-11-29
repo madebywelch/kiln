@@ -1,7 +1,9 @@
-// Every minute, look at the pull requests jobs opened and tell each job's thread what GitHub said since: a CI
-// failure, a merge conflict, a person's review or comment, a close without merging (pullRequestEvents in
-// lib/config.ts). The agent hears it as a turn, as the job's asker, and may end it without a reply. A stacked
-// job's pull request is moved onto the base branch once the one it targeted merges. See lib/pull-watch.ts.
+/**
+ * Every minute, look at the pull requests jobs opened and tell each job's thread what GitHub said since: a CI
+ * failure, a merge conflict, a person's review or comment, a close without merging (pullRequestEvents in
+ * lib/config.ts). The agent hears it as a turn, as the job's asker, and may end it without a reply. A stacked
+ * job's pull request is moved onto the base branch once the one it targeted merges. See lib/pull-watch.ts.
+ */
 
 import { defineSchedule } from "eve/schedules";
 import { agentGitHubToken, pullRequestEvents } from "../../lib/config.ts";
@@ -16,7 +18,7 @@ export default defineSchedule({
   cron: "* * * * *",
   async run({ to, waitUntil, appAuth }) {
     const token = agentGitHubToken(process.env);
-    if (!token) return; // no GitHub token, no pull requests to watch: start_job refuses them too
+    if (!token) return;
     const config = deployment();
     waitUntil(
       sweepPullRequests({

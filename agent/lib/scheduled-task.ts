@@ -1,5 +1,7 @@
-// What a scheduled task saves and what it sends when it fires. Kept apart from
-// the schedule definition so tests can check it without eve's runtime.
+/**
+ * What a scheduled task saves and what it sends when it fires. Kept apart from
+ * the schedule definition so tests can check it without eve's runtime.
+ */
 
 import { slackHere } from "./slack.ts";
 
@@ -55,7 +57,6 @@ export function instantOf(at: string, timezone = "UTC"): number {
   if (!match) return Number.NaN;
   const [, y, mo, d, h, mi] = match.map(Number) as number[];
   const wall = Date.UTC(y as number, (mo as number) - 1, d, h, mi);
-  // The zone's offset at a moment: its wall clock then, read as UTC, minus the moment.
   const offsetAt = (moment: number) => {
     const parts = Object.fromEntries(
       new Intl.DateTimeFormat("en-US", {
@@ -80,7 +81,6 @@ export function instantOf(at: string, timezone = "UTC"): number {
       ) - moment
     );
   };
-  // Twice, so a time on the other side of a daylight-saving change gets that side's offset.
   const first = wall - offsetAt(wall);
   return wall - offsetAt(first);
 }

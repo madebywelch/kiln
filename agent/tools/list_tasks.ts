@@ -1,8 +1,10 @@
-// The scheduled tasks still to come. eve's generated schedule__tasks__list
-// keeps every one-time task that already fired, as "active", sorted by name, so
-// a pending one hides among hundreds. This lists only what is still to come,
-// soonest first, and deletes the spent one-time tasks it finds, which would
-// never fire again.
+/**
+ * The scheduled tasks still to come. eve's generated schedule__tasks__list
+ * keeps every one-time task that already fired, as "active", sorted by name, so
+ * a pending one hides among hundreds. This lists only what is still to come,
+ * soonest first, and deletes the spent one-time tasks it finds, which would
+ * never fire again.
+ */
 
 import { schedules } from "eve/experimental/schedules";
 import { defineTool } from "eve/tools";

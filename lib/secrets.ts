@@ -1,8 +1,10 @@
-// A repo's or project's secrets live in boat environments, one per group: how
-// far its secrets reach. A job names the group it needs (`none` by default)
-// and its machine starts in that group's environment, so it sees that group's
-// secrets and no other group's or project's. Values go from a person, through
-// code, into boat; they never pass through a model, a log, or the board.
+/**
+ * A repo's or project's secrets live in boat environments, one per group: how
+ * far its secrets reach. A job names the group it needs (`none` by default)
+ * and its machine starts in that group's environment, so it sees that group's
+ * secrets and no other group's or project's. Values go from a person, through
+ * code, into boat; they never pass through a model, a log, or the board.
+ */
 
 import { type Boat, type Environment, type EnvironmentFlags, variableNames, variableValue } from "./boat.ts";
 
@@ -129,7 +131,6 @@ export function secretNameIssue(name: string, group: SecretGroup): string | null
   const prefix = GROUP_PREFIX[group];
   const named = SECRET_GROUPS.find((other) => GROUP_PREFIX[other] && name.startsWith(GROUP_PREFIX[other]));
   const what = named ? name.slice(GROUP_PREFIX[named].length) : name;
-  // READ and WRITE say what a token does (GRAFANA_READ_TOKEN); only the environment words are refused there.
   const where = what
     .split("_")
     .filter((word) => WHERE_WORDS.has(word) && word !== "READ" && word !== "WRITE");

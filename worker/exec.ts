@@ -20,7 +20,6 @@ export interface ExecResult {
 
 export type Exec = (command: string, args: readonly string[], options?: ExecOptions) => Promise<ExecResult>;
 
-// A harness can print a lot. Keep the tail in memory; the full stream goes to onOutput.
 const MAX_CAPTURE = 2 * 1024 * 1024;
 const KILL_GRACE_MS = 10_000;
 
@@ -89,7 +88,7 @@ export const exec: Exec = (command, args, options = {}) =>
       stderr = append(stderr, chunk);
       options.onOutput?.(chunk);
     });
-    child.stdin.on("error", () => {}); // a command that exits without reading stdin closes the pipe early
+    child.stdin.on("error", () => {});
     child.stdin.end(options.input ?? "");
 
     child.on("error", (error) => {

@@ -44,7 +44,7 @@ describe("firingMessage", () => {
 });
 
 describe("pending tasks", () => {
-  const now = Date.parse("2026-11-26T15:00:00Z"); // 10:00 in New York
+  const now = Date.parse("2026-11-26T15:00:00Z");
   const once = (name: string, at: string, timezone?: string): TaskRecord => ({
     name,
     state: "active",

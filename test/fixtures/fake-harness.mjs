@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Stands in for `claude -p` and `codex exec` in worker tests. FAKE_MODE picks
-// what it does; FAKE_RECORD names a file where it writes its argv and stdin.
+/**
+ * Stands in for `claude -p` and `codex exec` in worker tests. FAKE_MODE picks
+ * what it does; FAKE_RECORD names a file where it writes its argv and stdin.
+ */
 
 import { execFileSync } from "node:child_process";
 import {
@@ -22,9 +24,7 @@ const cwd = isCodex
   : isOpencode
     ? args[args.indexOf("--dir") + 1]
     : process.cwd();
-// OpenCode takes the prompt as its last argument; the others read it from stdin.
 const stdin = isOpencode ? args.at(-1) : readFileSync(0, "utf8");
-// A project job runs above its repos, where there is no HEAD.
 let head = null;
 try {
   head = execFileSync("git", ["rev-parse", "HEAD"], {
@@ -45,7 +45,6 @@ const seen = {
 };
 if (process.env.FAKE_RECORD) {
   writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ args, stdin, cwd, head, env: seen }));
-  // One line per run, for jobs that run the harness more than once.
   appendFileSync(
     `${process.env.FAKE_RECORD}.runs`,
     `${JSON.stringify({ args, token: seen.CLAUDE_CODE_OAUTH_TOKEN })}\n`,
@@ -58,7 +57,6 @@ if (!isCodex && !isOpencode) line({ type: "system", subtype: "init", session_id:
 
 function finish(report) {
   if (isOpencode) {
-    // Two messages: a working note, then the final one, split across text parts.
     const event = (messageID, text) =>
       `${JSON.stringify({ type: "text", sessionID: "ses_1", part: { type: "text", messageID, text } })}\n`;
     const [first, ...rest] = report.split(" ");
@@ -102,14 +100,12 @@ switch (mode) {
     finish("Added snow. Screenshot attached.");
     break;
   case "nested-artifacts":
-    // An investigation that saves its results in a subfolder, an archive among them.
     mkdirSync(join(cwd, ".kiln", "artifacts", "trial"), { recursive: true });
     writeFileSync(join(cwd, ".kiln", "artifacts", "trial", "report.md"), "# Trial\n");
     writeFileSync(join(cwd, ".kiln", "artifacts", "trial", "data.tar.gz"), Buffer.from([0x1f, 0x8b]));
     finish("Ran the trial. Results are in .kiln/artifacts/trial/.");
     break;
   case "place-input": {
-    // Does what a brief asks of an attached file: put it in the repo, at public/.
     const name = readdirSync(join(cwd, ".kiln", "inputs"))[0];
     mkdirSync(join(cwd, "public"), { recursive: true });
     copyFileSync(join(cwd, ".kiln", "inputs", name), join(cwd, "public", name));
@@ -118,7 +114,6 @@ switch (mode) {
   }
   case "project":
   case "project-one": {
-    // A project job runs above its repos: change each one, or only the last.
     const repos = readdirSync(cwd)
       .filter((name) => existsSync(join(cwd, name, ".git")))
       .sort();
@@ -135,11 +130,9 @@ switch (mode) {
     finish("Nothing needed changing.");
     break;
   case "long-report":
-    // An investigation whose final message is the whole deliverable, longer than a job update carries.
     finish(`Findings.\n\n${"A finding worth reading. ".repeat(600)}\n\nThe proposal is at the end.`);
     break;
   case "print-secret":
-    // Echoes a secret, as a script that reports a parse error with the whole URL does, and saves it in a file.
     mkdirSync(join(cwd, ".kiln", "artifacts"), { recursive: true });
     writeFileSync(join(cwd, ".kiln", "artifacts", "notes.txt"), `url was ${process.env.DB_URL}\n`);
     finish(`Could not parse ${process.env.DB_URL}.`);
@@ -151,7 +144,6 @@ switch (mode) {
     finish("Added the config.");
     break;
   case "long-report-many-files":
-    // Ten files of its own, and a report long enough to travel as an eleventh.
     mkdirSync(join(cwd, ".kiln", "artifacts"), { recursive: true });
     for (let index = 0; index < 10; index++)
       writeFileSync(join(cwd, ".kiln", "artifacts", `x${String(index).padStart(2, "0")}.txt`), "x");
@@ -172,7 +164,6 @@ switch (mode) {
     process.exit(0);
     break;
   case "noisy-fail": {
-    // What OpenCode printed when a model rejected an MCP tool's schema: noise on stderr, the cause on stdout.
     for (let i = 0; i < 500; i++)
       process.stderr.write(`unknown format "uint32" ignored in schema at path "#/x/${i}"\n`);
     const rejected = {
@@ -188,7 +179,6 @@ switch (mode) {
     break;
   }
   case "rate-limited":
-    // What Claude Code printed when the endpoint's account ran out: an error result, then exit 1.
     writeFileSync(join(cwd, "draft.css"), "/* half done */\n");
     line({
       type: "result",

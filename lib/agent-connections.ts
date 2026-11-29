@@ -1,19 +1,21 @@
-// The agent's own MCP connections, so it can look things up itself (an error in
-// Sentry, a metric in Grafana) instead of starting a job for every question.
-//
-// A hosted server in kiln.config.yaml marked `agent` becomes one connection per
-// project that lists it, named `<server>-<project>`, because each project has
-// its own secrets. The ${NAME}s in its headers are filled from the project's
-// secrets in boat when a call is made, by the agent's function: the model never
-// sees a value, and eve keeps only names. Each secret's name says its group
-// (lib/secrets.ts), so a server whose secrets can change production
-// (PROD_WRITE_) asks a person before every call. A connection whose secrets
-// aren't all set yet isn't offered.
-//
-// A server marked `agent: { everywhere: true }` is one connection, named for
-// the server, in every conversation: the agent's own tool, such as a memory
-// service, rather than a project's. Its ${NAME}s come from the agent's own
-// environment (AGENT_SECRET_PREFIX), and jobs never get it.
+/**
+ * The agent's own MCP connections, so it can look things up itself (an error in
+ * Sentry, a metric in Grafana) instead of starting a job for every question.
+ *
+ * A hosted server in kiln.config.yaml marked `agent` becomes one connection per
+ * project that lists it, named `<server>-<project>`, because each project has
+ * its own secrets. The ${NAME}s in its headers are filled from the project's
+ * secrets in boat when a call is made, by the agent's function: the model never
+ * sees a value, and eve keeps only names. Each secret's name says its group
+ * (lib/secrets.ts), so a server whose secrets can change production
+ * (PROD_WRITE_) asks a person before every call. A connection whose secrets
+ * aren't all set yet isn't offered.
+ *
+ * A server marked `agent: { everywhere: true }` is one connection, named for
+ * the server, in every conversation: the agent's own tool, such as a memory
+ * service, rather than a project's. Its ${NAME}s come from the agent's own
+ * environment (AGENT_SECRET_PREFIX), and jobs never get it.
+ */
 
 import { variableValue } from "./boat.ts";
 import {
@@ -62,7 +64,6 @@ function describedConnections(config: Deployment): PlannedConnection[] {
   const connection = (server: string, definition: McpServer, project: string | null, about?: string) => {
     if (!("url" in definition) || !definition.agent) return [];
     const secrets = secretsNamedBy({ [server]: { url: definition.url, headers: definition.headers } });
-    // An everywhere server's names carry AGENT_SECRET_PREFIX before the group's prefix.
     const group = (secret: string) =>
       groupOfSecret(project === null ? secret.slice(AGENT_SECRET_PREFIX.length) : secret);
     const described = definition.description ?? server;
@@ -94,7 +95,6 @@ function describedConnections(config: Deployment): PlannedConnection[] {
 
 /** Every connection the agent gets from this deployment, whether or not its secrets are set. */
 export function plannedConnections(config: Deployment): PlannedConnection[] {
-  // Names eve can't take are refused by `pnpm run deploy` (connectionNameIssues), so never live.
   return describedConnections(config).filter((connection) => connection.name.length <= MAX_NAME);
 }
 

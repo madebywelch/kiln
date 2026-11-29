@@ -1,7 +1,9 @@
-// The AGENTS.md a brand-new drive starts with: the agent's whole standing
-// prompt. Production reads AGENTS.md from the drive, never this; it is written
-// once, when the drive has none, and used by tests and evals. Change the live
-// prompt in the drive, not here.
+/**
+ * The AGENTS.md a brand-new drive starts with: the agent's whole standing
+ * prompt. Production reads AGENTS.md from the drive, never this; it is written
+ * once, when the drive has none, and used by tests and evals. Change the live
+ * prompt in the drive, not here.
+ */
 import { agentName } from "./deployment.ts";
 
 /** The starter AGENTS.md, introducing the agent by its configured name. */

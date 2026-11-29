@@ -1,7 +1,9 @@
-// An open pull request a change job builds on. Continuing one, the worker adds its commits to the pull
-// request's branch, so the same pull request stays open, with its CI history, review, labels, and draft or
-// ready state, instead of a new one replacing it. Stacking on one, the worker starts its own branch from the
-// pull request's and opens its pull request against it, so it shows only the job's own commits.
+/**
+ * An open pull request a change job builds on. Continuing one, the worker adds its commits to the pull
+ * request's branch, so the same pull request stays open, with its CI history, review, labels, and draft or
+ * ready state, instead of a new one replacing it. Stacking on one, the worker starts its own branch from the
+ * pull request's and opens its pull request against it, so it shows only the job's own commits.
+ */
 
 import type { ProjectRepo } from "./deployment.ts";
 import {
@@ -109,8 +111,10 @@ export function pullRequestRepo(
   return only;
 }
 
-// What the pull request watcher (lib/pull-watch.ts) asks GitHub: every watched pull request in one GraphQL
-// request per batch, and, to restack one, a retarget and GitHub's own "update branch".
+/**
+ * What the pull request watcher (lib/pull-watch.ts) asks GitHub: every watched pull request in one GraphQL
+ * request per batch, and, to restack one, a retarget and GitHub's own "update branch".
+ */
 
 const PULL_FIELDS = `
   state merged isDraft mergeable headRefName headRefOid baseRefName

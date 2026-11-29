@@ -1,8 +1,10 @@
-// Hides the values of a job's secrets in everything that leaves its machine or
-// outlives its run: the board replies, the pull request description, returned
-// files, the worker's log, and the coding CLI's own logs and session. A CLI
-// that prints a secret, as one did a database URL while reporting a parse
-// error, leaves `[NAME hidden]` in its place, and the job update says so.
+/**
+ * Hides the values of a job's secrets in everything that leaves its machine or
+ * outlives its run: the board replies, the pull request description, returned
+ * files, the worker's log, and the coding CLI's own logs and session. A CLI
+ * that prints a secret, as one did a database URL while reporting a parse
+ * error, leaves `[NAME hidden]` in its place, and the job update says so.
+ */
 
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -43,17 +45,12 @@ export function secretForms(value: string): string[] {
       add(url.password);
       add(decodeURIComponent(url.password));
     }
-  } catch {
-    // not a URL
-  }
+  } catch {}
   if (/^[A-Za-z0-9+/=_-]+$/.test(value)) {
     try {
-      // A base64 value, such as a kubeconfig, holds tokens a CLI can print on their own.
       const decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(value, "base64"));
       if (/^[\t\n\r\x20-\x7e]+$/.test(decoded)) addWithRuns(decoded);
-    } catch {
-      // not text
-    }
+    } catch {}
   }
   return [...forms];
 }
@@ -65,7 +62,6 @@ export function secretMask(env: NodeJS.ProcessEnv, names: readonly string[]): Ma
     const value = env[name];
     if (value) for (const form of secretForms(value)) forms.push({ form, name });
   }
-  // Longest first, so a whole value is hidden before a part of it can be.
   forms.sort((a, b) => b.form.length - a.form.length);
   const hidden = new Set<string>();
   const mask = ((text: string) => {
@@ -105,7 +101,7 @@ export async function maskFiles(mask: Mask, paths: readonly string[]): Promise<v
       try {
         bytes = new Uint8Array(await readFile(file));
       } catch {
-        continue; // gone, or not readable
+        continue;
       }
       const masked = maskBytes(mask, bytes);
       if (masked !== bytes) await writeFile(file, masked);

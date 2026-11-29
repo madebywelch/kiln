@@ -1,10 +1,12 @@
-// Looks at the job machines on boat.dev. The agent launches and deletes them
-// (lib/machines.ts); these commands only read.
-//
-//   node scripts/boat-workers.ts status       every job machine: its job, harness, state, and setup
-//   node scripts/boat-workers.ts logs <id>    a machine's worker log, by job ID or machine ID
-//
-// Reads BOAT_API_KEY from .env.
+/**
+ * Looks at the job machines on boat.dev. The agent launches and deletes them
+ * (lib/machines.ts); these commands only read.
+ *
+ *   node scripts/boat-workers.ts status       every job machine: its job, harness, state, and setup
+ *   node scripts/boat-workers.ts logs <id>    a machine's worker log, by job ID or machine ID
+ *
+ * Reads BOAT_API_KEY from .env.
+ */
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

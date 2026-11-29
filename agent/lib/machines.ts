@@ -1,6 +1,8 @@
-// The agent's handle on boat: launching job machines and writing repo secrets.
-// Reads BOAT_API_KEY, KILN_WORKER_CODE, the WORKER_* settings, and the inference
-// endpoint (INFERENCE_*) from the Vercel project's environment.
+/**
+ * The agent's handle on boat: launching job machines and writing repo secrets.
+ * Reads BOAT_API_KEY, KILN_WORKER_CODE, the WORKER_* settings, and the inference
+ * endpoint (INFERENCE_*) from the Vercel project's environment.
+ */
 
 import { Boat } from "../../lib/boat.ts";
 import { BOARD_TOKEN_FIX, keptMachineDays } from "../../lib/config.ts";

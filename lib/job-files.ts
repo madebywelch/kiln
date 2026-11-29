@@ -1,6 +1,8 @@
-// The files the agent hands a job: drive files, or files in its sandbox such as
-// a Slack attachment. They ride on the job's Board task as attachments, and the
-// worker downloads them into .kiln/inputs/ before the coding CLI starts.
+/**
+ * The files the agent hands a job: drive files, or files in its sandbox such as
+ * a Slack attachment. They ride on the job's Board task as attachments, and the
+ * worker downloads them into .kiln/inputs/ before the coding CLI starts.
+ */
 
 import { posix } from "node:path";
 import { MAX_JOB_FILE_BYTES, MAX_JOB_FILES } from "./jobs.ts";
