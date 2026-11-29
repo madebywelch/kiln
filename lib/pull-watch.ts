@@ -166,7 +166,6 @@ export function observe(
     ci = "passed";
     if (tell("ci_passed")) lines.push(`CI passed on ${head}.`);
   } else if (pull.ci === "pending" || pull.ci === "none") {
-    // Nothing to tell yet; a new head's checks start over.
     if (newHead || last.ci === "none") ci = pull.ci;
   }
 
@@ -272,7 +271,6 @@ export async function sweepPullRequests(deps: PullWatchDeps): Promise<PullWatchR
     }
   }
 
-  // The newest job watching a pull request owns it: an older one's turn about it would go to the wrong thread.
   const owner = new Map<string, string>();
   for (const job of [...jobs].sort((a, b) => a.message.createdAt.localeCompare(b.message.createdAt)))
     for (const w of job.watched) owner.set(pullKey(w), job.message.id);
@@ -312,7 +310,6 @@ export async function sweepPullRequests(deps: PullWatchDeps): Promise<PullWatchR
         if (lines.length)
           told.push(`${pullKey(pull)}${pull.draft ? " (draft)" : ""}:`, ...lines.map((l) => `- ${l}`));
       }
-      // The pull request it was stacked on is over: whatever it led to was just told, so stacking is too.
       if (job.stackedOn && parent && parent.state !== "open") unset.push(STACKED_ON_LABEL);
       if (job.stackedOn && parent === null) unset.push(STACKED_ON_LABEL);
 

@@ -527,7 +527,6 @@ describe("reconcileMachines", () => {
       now += STARTUP_GRACE_MS + 1;
       result = await reconcileMachines(deps);
     }
-    // Three machines, never a fourth, and the reason names what the third one said.
     expect(result?.failed).toEqual([job.id]);
     expect(fake.machines).toHaveLength(0);
     const settled = await message(job.id);
@@ -547,7 +546,6 @@ describe("reconcileMachines", () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
     const [machine] = fake.machines;
-    // A worker that exits without claiming leaves its machine idle, as boat calls it.
     if (machine) machine.state = "idle";
     if (machine)
       machine.log = [

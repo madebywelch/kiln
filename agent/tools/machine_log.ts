@@ -6,7 +6,6 @@ import { agentCredentials, hideValues, MAX_LOG_LINES, workerLog } from "../../li
 import { team } from "../lib/board.ts";
 import { boatClient } from "../lib/machines.ts";
 
-// Offered only when boat is configured (BOAT_API_KEY): without it there are no machines to read.
 export default defineDynamic(() => {
   const boat = boatClient();
   if (typeof boat === "string") return null;

@@ -370,7 +370,6 @@ export async function sweepReports(
           id,
         );
       }
-      // From here on its pull requests are watched, and what GitHub says about them comes to the same thread.
       const watch =
         job.origin && job.kind === "change" && job.state === "completed"
           ? startWatching(job.result, now)

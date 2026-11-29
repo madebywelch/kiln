@@ -742,7 +742,6 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
         await boat.stopMachine(machine.id);
         result.stopped.push({ machine: machine.id, job: jobId, why: action.why });
       } else {
-        // Before the delete, while its log can still be read.
         const said = action.failedStart && job ? await failedStartError(boat, machine) : undefined;
         await boat.deleteMachine(machine.id);
         result.deleted.push({ machine: machine.id, job: jobId, why: action.why });
@@ -764,8 +763,6 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
             },
             ...(said ? {} : { unset: [START_ERROR_LABEL] }),
           });
-          // This pass launches from `jobs`: it must see the count and error just set, or it launches one
-          // machine too many and gives up citing the error before last.
           if (jobs.has(jobId)) jobs.set(jobId, { ...job, labels });
           log("machines.start_failed", { job: jobId, machine: machine.id, error: said ?? null });
         }

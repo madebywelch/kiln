@@ -197,7 +197,6 @@ async function work(config: Config, team: Board, shutdown: AbortSignal, guidance
   try {
     claim = await team.tasks.claim(config.KILN_JOB_ID, { lease: LEASE_SECONDS });
   } catch (error) {
-    // The board refused this worker's own token: no machine can claim any job until it is replaced.
     if (error instanceof BoardError && (error.status === 401 || error.status === 403)) {
       log("job.claim_refused", {
         task: config.KILN_JOB_ID,

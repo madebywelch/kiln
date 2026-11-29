@@ -265,10 +265,7 @@ export function githubForWatch(token: string, fetchFn: typeof fetch = fetch): Pu
         };
         const said = (list: typeof errors) =>
           [...new Set(list.map((e) => e.message ?? e.type ?? "?"))].join("; ");
-        // No data at all means the request failed as a whole: tell no one anything this time.
         if (!data) throw new PullRequestError(`GitHub's GraphQL API answered without data: ${said(errors)}`);
-        // A pull request or repo GitHub no longer has reads as gone. Anything else it refused, such as checks a
-        // token can't read, would look like a pull request with no checks: fail the look rather than miss CI.
         const refused = errors.filter((error) => error.type !== "NOT_FOUND");
         if (refused.length)
           throw new PullRequestError(`GitHub's GraphQL API refused part of the look: ${said(refused)}`);
@@ -286,7 +283,6 @@ export function githubForWatch(token: string, fetchFn: typeof fetch = fetch): Pu
         throw new PullRequestError(
           `GitHub answered ${retarget.status} retargeting ${pullKey(pull)} to ${base}`,
         );
-      // GitHub merges the base into the branch on its side: no clone, and nothing force-pushed.
       const update = await fetchFn(`${url}/update-branch`, {
         method: "PUT",
         headers,
@@ -295,7 +291,6 @@ export function githubForWatch(token: string, fetchFn: typeof fetch = fetch): Pu
       if (update.ok) return { kind: "moved" };
       const { message } = (await update.json().catch(() => ({}))) as { message?: string };
       if (update.status === 422 && /conflict/i.test(message ?? "")) return { kind: "conflict" };
-      // Retargeted already, so this must be told now: the next look sees the new base and won't try again.
       return { kind: "refused", why: `GitHub answered ${update.status}${message ? `: ${message}` : ""}` };
     },
   };

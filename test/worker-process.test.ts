@@ -230,7 +230,6 @@ it("hands a running job back to the queue when stopped", async () => {
 
 it("says the board refused its token, rather than that the job was someone else's, and exits 1", async () => {
   const job = await postJob(team, { ...spec, title: "Snow with a bad token" });
-  // A worker as the agent launches one, with a token the board doesn't know.
   let output = "";
   const child = spawn(process.execPath, [join(repoRoot, "worker", "main.ts")], {
     cwd: repoRoot,

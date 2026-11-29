@@ -384,7 +384,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   };
   const checkouts: Checkout[] = [];
   const cloned: { repo: JobRepo; base: string; dir: string; git: Git }[] = [];
-  // A stacked job's repo starts from the pull request's branch it stacks on, and its pull request targets it.
   const stacked = spec.stackedOn;
   for (const repo of repos) {
     const dir = single ? jobDir : join(jobDir, repo.key);
@@ -434,8 +433,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         `${branch}, the branch of pull request #${spec.continues.number}, is no longer on GitHub; start a new job instead`,
       );
     }
-    // The pull request it stacks on merged or closed and its branch went with it: starting from main instead
-    // would drop work the job was told it has.
     if (!resumed && stacked?.repo === repo.key && !(await onRemote(dir, base))) {
       throw new Error(
         `${base}, the branch of pull request #${stacked.number} this job stacks on, is no longer on GitHub: it merged or closed. Start the job again without stack_on`,

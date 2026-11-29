@@ -278,7 +278,6 @@ describe("encodeJob and decodeJob", () => {
     const stackedOn = { repo: "web", number: 12, branch: "octo/add-the-table", head: "a1b2c3d4e5f6" };
     const encoded = encodeJob({ ...spec, stackedOn });
     expect(encoded.labels).toMatchObject({ "stacked-on": "web#12@a1b2c3d4e5f6:octo/add-the-table" });
-    // The job's own branch is chosen when it runs, not taken from the pull request.
     expect(encoded.labels.branch).toBeUndefined();
     expect(decodeJob(encoded).stackedOn).toEqual(stackedOn);
     expect(decodeJob(encodeJob(spec)).stackedOn).toBeUndefined();

@@ -404,10 +404,8 @@ describe("stacking on a pull request", () => {
       kind: "completed",
       result: "Draft PR: https://github.com/acme/web/pull/7",
     });
-    // Its own branch, holding the parent's commit and its own on top.
     expect(remoteFiles(BRANCH)).toEqual(expect.arrayContaining(["table.sql", "theme.css"]));
     expect(git(["--git-dir", remote, "rev-parse", `${BRANCH}~1`])).toBe(head);
-    // The parent's branch is untouched.
     expect(git(["--git-dir", remote, "rev-parse", PARENT])).toBe(head);
     expect(pullRequests).toEqual([expect.objectContaining({ head: BRANCH, base: PARENT })]);
     expect(record.stdin).toContain(`starts from ${PARENT}, the branch of pull request #12`);

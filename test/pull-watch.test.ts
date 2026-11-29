@@ -106,7 +106,6 @@ describe("observe", () => {
     expect(first.lines).toEqual(["CI failed on a1b2c3d: lint, test (unit)."]);
     expect(first.next).toMatchObject({ head: "a1b2c3d", ci: "failed" });
     expect(observe(first.next as Watched, failed, pullRequestEvents).lines).toEqual([]);
-    // A new head that fails again is a new failure.
     const again = observe(first.next as Watched, { ...failed, head: "ffffffff" }, pullRequestEvents);
     expect(again.lines).toEqual(["CI failed on fffffff: lint, test (unit)."]);
   });
@@ -133,7 +132,6 @@ describe("observe", () => {
     const first = observe(watched, conflicting, pullRequestEvents);
     expect(first.lines).toEqual(["It has merge conflicts with main."]);
     expect(observe(first.next as Watched, conflicting, pullRequestEvents).lines).toEqual([]);
-    // GitHub still working it out changes nothing.
     expect(
       observe(first.next as Watched, snapshot({ conflict: undefined }), pullRequestEvents).next,
     ).toMatchObject({
@@ -338,7 +336,6 @@ describe("githubForWatch", () => {
   });
 
   it("fails the whole look, saying why, when the token can't read part of a pull request, such as its checks", async () => {
-    // What GitHub sends a fine-grained token without Checks or Commit statuses read: data, minus those fields.
     const { fetchFn } = fakeGitHub(() =>
       Response.json({
         data: { p0: { pullRequest: { state: "OPEN", headRefOid: "abc", commits: null } } },
@@ -537,7 +534,6 @@ describe("sweepPullRequests", () => {
     expect(delivered.map((d) => d.job)).toEqual([closed.id]);
     expect(delivered[0]?.message).toContain("Closed without merging.");
     expect((await labels(closed.id))[WATCH_LABEL]).toBeUndefined();
-    // Nothing left to watch, nothing to ask GitHub.
     lookedAt = [];
     await sweep();
     expect(lookedAt).toEqual([]);
@@ -613,7 +609,6 @@ describe("sweepPullRequests", () => {
       const after = await labels(job.id);
       expect(after[STACKED_ON_LABEL]).toBeUndefined();
       expect(after[WATCH_LABEL]).toBeDefined();
-      // Done once.
       await sweep();
       expect(restacks).toHaveLength(1);
     });
