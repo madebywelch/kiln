@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectRepo } from "../lib/deployment.ts";
-import { openPullBranch, PullRequestError, pullRequestRepo } from "../lib/github-pulls.ts";
+import { openPullBranch, PullRequestError, pullRequestRepo, siblingPulls } from "../lib/github-pulls.ts";
 
 const web = { key: "web", github: "acme/web", description: "the website" } satisfies ProjectRepo;
 const api = {
@@ -118,5 +118,33 @@ describe("pullRequestRepo", () => {
       /isn't one of this project's repos \(web\)/,
     );
     expect(() => pullRequestRepo([], "change", undefined)).toThrow(PullRequestError);
+  });
+});
+
+describe("siblingPulls", () => {
+  const continued = { repo: "web", number: 12, branch: "octo/fix-ci", head: "a1b2c3d4" };
+  const members = [web, api, { key: "docs", github: "acme/docs" }];
+
+  it("finds the open pull requests from the same branch in the project's other repos", async () => {
+    const asked: string[] = [];
+    const fetchFn = (async (url: string) => {
+      asked.push(url);
+      return Response.json(url.includes("acme/api") ? [{ number: 35 }] : []);
+    }) as typeof fetch;
+    await expect(siblingPulls("tok", members, continued, fetchFn)).resolves.toEqual([
+      { repo: "api", number: 35 },
+    ]);
+    expect(asked).toEqual([
+      "https://api.github.com/repos/acme/api/pulls?state=open&head=acme%3Aocto%2Ffix-ci&per_page=1",
+      "https://api.github.com/repos/acme/docs/pulls?state=open&head=acme%3Aocto%2Ffix-ci&per_page=1",
+    ]);
+  });
+
+  it("asks nothing without a token or other repos, and says when GitHub refuses", async () => {
+    await expect(siblingPulls(undefined, members, continued, github(200, []).fetchFn)).resolves.toEqual([]);
+    await expect(siblingPulls("tok", [web], continued, github(500, {}).fetchFn)).resolves.toEqual([]);
+    await expect(siblingPulls("tok", members, continued, github(502, {}).fetchFn)).rejects.toThrow(
+      /GitHub answered 502 looking for octo\/fix-ci in acme\/api/,
+    );
   });
 });

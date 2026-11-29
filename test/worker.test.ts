@@ -661,6 +661,47 @@ describe("project jobs", () => {
     expect(outcome.kind === "completed" && outcome.result).toMatch(/^Draft PRs: /);
   });
 
+  it("continuing one pull request, adds to the other repos' pull requests from the same branch, and says so", async () => {
+    const PR_BRANCH = "octo/new-pictures";
+    const cloud = await secondRemote();
+    const heads: Record<string, string> = {};
+    for (const [key, url] of [
+      ["web", remote],
+      ["cloud", cloud],
+    ] as const) {
+      const seed = join(root, `${key}-pr-seed`);
+      git(["clone", "--quiet", url, seed]);
+      git(["switch", "--quiet", "-c", PR_BRANCH], seed);
+      await writeFile(join(seed, `${key}-earlier.md`), "earlier\n");
+      git(["add", "-A"], seed);
+      git(["commit", "--quiet", "-m", "Earlier work"], seed);
+      git(["push", "--quiet", "origin", PR_BRANCH], seed);
+      heads[key] = git(["rev-parse", "HEAD"], seed);
+    }
+    await postJob(team, {
+      ...shopSpec,
+      continues: { repo: "web", number: 12, branch: PR_BRANCH, head: heads.web ?? "" },
+      alsoContinues: [{ repo: "cloud", number: 35 }],
+    });
+    const { outcome, record } = await work({
+      mode: "project",
+      registry: project,
+      cloneUrl: (github) => (github === "acme/cloud" ? cloud : remote),
+    });
+    expect(outcome).toMatchObject({ kind: "completed" });
+    expect(record.stdin).toContain(
+      `- \`web/\`: acme/web: ${PR_BRANCH} is the branch of its open pull request #12; build on what it holds`,
+    );
+    expect(record.stdin).toContain(
+      `- \`cloud/\`: acme/cloud: ${PR_BRANCH} is the branch of its open pull request #35; build on what it holds`,
+    );
+    expect(record.stdin).toContain("there is nothing to fetch or check out");
+    expect(git(["--git-dir", cloud, "rev-parse", `${PR_BRANCH}~1`])).toBe(heads.cloud);
+    expect(git(["--git-dir", cloud, "ls-tree", "-r", "--name-only", PR_BRANCH]).split("\n")).toEqual(
+      expect.arrayContaining(["cloud-earlier.md", "theme.css"]),
+    );
+  });
+
   it("opens a PR only for the repo it changed, and leaves the other untouched", async () => {
     const cloud = await secondRemote();
     const job = await postJob(team, shopSpec);
@@ -1179,6 +1220,30 @@ describe("harness adapters", () => {
       attribution: { commit: "", pr: "" },
       includeCoAuthoredBy: false,
     });
+  });
+
+  it("says which project repos are on a branch already on GitHub, and which pull request each one adds to", () => {
+    const prompt = buildPrompt(
+      { ...spec, repo: "shop" },
+      {
+        id: "1",
+        github: "acme/web",
+        branch: "octo/x",
+        resumed: true,
+        project: "shop",
+        repos: [
+          { key: "web", github: "acme/web", existing: true, pull: 12 },
+          { key: "api", github: "acme/api", existing: true },
+          { key: "docs", github: "acme/docs", existing: false },
+        ],
+      },
+      [],
+    );
+    expect(prompt).toContain("- `web/`: acme/web: octo/x is the branch of its open pull request #12;");
+    expect(prompt).toContain(
+      "- `api/`: acme/api: octo/x is already on GitHub, with earlier commits; build on them",
+    );
+    expect(prompt).toContain("- `docs/`: acme/docs\n");
   });
 
   it("writes a prompt that says how to finish for each kind", () => {

@@ -262,6 +262,22 @@ describe("encodeJob and decodeJob", () => {
     expect(decodeJob(encodeJob(spec)).continues).toBeUndefined();
   });
 
+  it("carries the other repos' pull requests from the same branch, only with a continued one", () => {
+    const continues = { repo: "web", number: 12, branch: "octo/fix-ci", head: "a1b2c3d4e5f6" };
+    const alsoContinues = [
+      { repo: "api", number: 35 },
+      { repo: "docs", number: 4 },
+    ];
+    const encoded = encodeJob({ ...spec, continues, alsoContinues });
+    expect(encoded.labels["also-continues"]).toBe("api#35,docs#4");
+    expect(decodeJob(encoded).alsoContinues).toEqual(alsoContinues);
+    expect(encodeJob({ ...spec, alsoContinues }).labels["also-continues"]).toBeUndefined();
+    expect(encodeJob({ ...spec, continues, alsoContinues: [] }).labels["also-continues"]).toBeUndefined();
+    expect(() =>
+      decodeJob({ ...encoded, labels: { ...encoded.labels, "also-continues": "api#thirty-five" } }),
+    ).toThrow(/malformed/);
+  });
+
   it("refuses a continued pull request on an investigate job, or a malformed continues label", () => {
     const continues = { repo: "web", number: 12, branch: "octo/fix-ci", head: "a1b2c3d" };
     expect(() => encodeJob({ ...spec, kind: "investigate", continues })).toThrow(JobError);

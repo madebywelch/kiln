@@ -25,6 +25,13 @@ export interface PullBranch {
   readonly head: string;
 }
 
+/** An open pull request in another of a project's repos, from the same branch as the one a job continues. */
+export interface SiblingPull {
+  /** The repo's key in kiln.config.yaml. */
+  readonly repo: string;
+  readonly number: number;
+}
+
 /** What a job does with the pull request: adds to it, or stacks a pull request of its own on it. */
 export type PullUse = "continue" | "stack";
 
@@ -86,6 +93,36 @@ export async function openPullBranch(
     );
   }
   return { repo: repo.key, number, branch, head };
+}
+
+/**
+ * The open pull requests from `continued`'s branch in a project's other repos. A project job uses one branch
+ * name in every repo it changes, so the pull requests it opened together share it, and a job continuing one
+ * of them checks out that branch in every repo where it exists and adds to each pull request.
+ */
+export async function siblingPulls(
+  token: string | undefined,
+  members: readonly { readonly key: string; readonly github: string }[],
+  continued: PullBranch,
+  fetchFn: typeof fetch = fetch,
+): Promise<SiblingPull[]> {
+  if (!token) return [];
+  const found: SiblingPull[] = [];
+  for (const member of members) {
+    if (member.key === continued.repo) continue;
+    const owner = member.github.split("/")[0] ?? "";
+    const query = new URLSearchParams({ state: "open", head: `${owner}:${continued.branch}`, per_page: "1" });
+    const response = await fetchFn(`https://api.github.com/repos/${member.github}/pulls?${query}`, {
+      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
+    });
+    if (!response.ok)
+      throw new PullRequestError(
+        `GitHub answered ${response.status} looking for ${continued.branch} in ${member.github}`,
+      );
+    const [pull] = (await response.json()) as { number?: number }[];
+    if (typeof pull?.number === "number") found.push({ repo: member.key, number: pull.number });
+  }
+  return found;
 }
 
 /** The repo a pull request a job builds on is in: the only one, or the named one of a project's. */

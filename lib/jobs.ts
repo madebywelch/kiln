@@ -18,7 +18,7 @@ import {
   type Selection,
 } from "./config.ts";
 import type { RepoConfig } from "./deployment.ts";
-import type { PullBranch } from "./github-pulls.ts";
+import type { PullBranch, SiblingPull } from "./github-pulls.ts";
 import { JOB_SECRETS, type JobSecrets } from "./secrets.ts";
 
 export { type JobKind, KINDS };
@@ -47,6 +47,11 @@ export const BRANCH_LABEL = "branch";
 export const PRIORITY_LABEL = "priority";
 /** The open pull request a change job adds to: `<repo key>#<number>@<head sha>`; the branch is BRANCH_LABEL. */
 export const CONTINUES_LABEL = "continues";
+/**
+ * The open pull requests in a project's other repos from the continued pull request's branch, which the job
+ * adds to as well: `<repo key>#<number>`, comma-separated. Set by start_job, for the worker's prompt.
+ */
+export const ALSO_CONTINUES_LABEL = "also-continues";
 /**
  * The open pull request a change job's own pull request is stacked on: `<repo key>#<number>@<head sha>:<branch>`.
  * The job's branch starts from that branch and its pull request targets it. Git refuses `:` in a branch name,
@@ -190,6 +195,8 @@ export interface JobSpec extends Selection {
   readonly secrets?: JobSecrets | undefined;
   /** A change job that adds to this open pull request, on its branch, instead of opening its own. */
   readonly continues?: PullBranch | undefined;
+  /** Open pull requests in the project's other repos from the same branch, which the job adds to as well. */
+  readonly alsoContinues?: readonly SiblingPull[] | undefined;
   /** A change job whose branch starts from this open pull request's, and whose own pull request targets it. */
   readonly stackedOn?: PullBranch | undefined;
 }
@@ -328,6 +335,11 @@ export function encodeJob(spec: JobSpec): EncodedJob {
     const { repo, number, head, branch } = spec.continues;
     labels[CONTINUES_LABEL] = labelValue("continued pull request", `${repo}#${number}@${head}`);
     labels[BRANCH_LABEL] = labelValue("branch", branch);
+    if (spec.alsoContinues?.length)
+      labels[ALSO_CONTINUES_LABEL] = labelValue(
+        "also-continued pull requests",
+        spec.alsoContinues.map((pull) => `${pull.repo}#${pull.number}`).join(","),
+      );
   }
   if (spec.stackedOn) {
     if (spec.kind !== "change") throw new JobError("only a change job stacks on a pull request");
@@ -371,6 +383,7 @@ export function decodeJob(root: {
       throw new JobError(`label ${CONTINUES_LABEL}=${labels[CONTINUES_LABEL]} is malformed`);
     continues = { repo: match[1] as string, number: Number(match[2]), head: match[3] as string, branch };
   }
+  const alsoContinues = continues ? decodeAlsoContinues(labels[ALSO_CONTINUES_LABEL]) : [];
 
   const stackedOn = labels[STACKED_ON_LABEL] ? decodeStackedOn(labels[STACKED_ON_LABEL]) : undefined;
 
@@ -389,8 +402,19 @@ export function decodeJob(root: {
     secrets:
       labels[SECRETS_LABEL] === undefined ? "none" : oneOf(SECRETS_LABEL, labels[SECRETS_LABEL], JOB_SECRETS),
     ...(continues ? { continues } : {}),
+    ...(alsoContinues.length ? { alsoContinues } : {}),
     ...(stackedOn ? { stackedOn } : {}),
   };
+}
+
+/** Reads an `also-continues` label back. Throws JobError when it is malformed. */
+function decodeAlsoContinues(value: string | undefined): SiblingPull[] {
+  if (!value) return [];
+  return value.split(",").map((part) => {
+    const match = /^([\w.-]+)#(\d+)$/.exec(part);
+    if (!match) throw new JobError(`label ${ALSO_CONTINUES_LABEL}=${value} is malformed`);
+    return { repo: match[1] as string, number: Number(match[2]) };
+  });
 }
 
 export function encodeStackedOn(pull: PullBranch): string {

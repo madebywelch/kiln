@@ -12,7 +12,7 @@ import {
 } from "../../lib/config.ts";
 import { configuredProjects } from "../../lib/deployment.ts";
 import { drivePath } from "../../lib/drive.ts";
-import { openPullBranch, PullRequestError, pullRequestRepo } from "../../lib/github-pulls.ts";
+import { openPullBranch, PullRequestError, pullRequestRepo, siblingPulls } from "../../lib/github-pulls.ts";
 import { collectJobFiles } from "../../lib/job-files.ts";
 import {
   askerOfSession,
@@ -146,7 +146,10 @@ export default defineDynamic(() => {
         .optional()
         .describe(
           "Change jobs only: the number of an open pull request on one of this repo's or project's repos to add to. " +
-            "The job checks out its branch, builds on it, and pushes there; it never force-pushes it.",
+            "The job checks out its branch, builds on it, and pushes there; it never force-pushes it. In a project, " +
+            "every repo whose branch has the same name is checked out on it too, so the pull requests one project job " +
+            "opened together are continued together: `alsoContinues` names the others, and the job can change and " +
+            "prove them all at once.",
         ),
       stack_on: z
         .number()
@@ -184,6 +187,9 @@ export default defineDynamic(() => {
             )
           : undefined;
       const continues = await pull(input.pull_request, "continue");
+      const alsoContinues = continues
+        ? await siblingPulls(agentGitHubToken(process.env), repos[input.repo]?.repos ?? [], continues)
+        : [];
       const stackedOn = await pull(input.stack_on, "stack");
       const here = slackHere(ctx);
       const asker = askerOfSession(ctx.session.auth);
@@ -207,7 +213,7 @@ export default defineDynamic(() => {
           origin: thread ? { ...thread, ...(asker ? { asker } : {}) } : undefined,
           priority: input.priority,
           secrets: input.secrets,
-          ...(continues ? { continues } : {}),
+          ...(continues ? { continues, alsoContinues } : {}),
           ...(stackedOn ? { stackedOn } : {}),
         },
         files,
@@ -220,6 +226,9 @@ export default defineDynamic(() => {
         secrets: job.secrets,
         reportsTo: reportsTo(job.origin, here),
         ...(continues ? { continues: `#${continues.number} (${continues.branch})` } : {}),
+        ...(alsoContinues.length
+          ? { alsoContinues: alsoContinues.map((sibling) => `${sibling.repo}#${sibling.number}`) }
+          : {}),
         ...(stackedOn ? { stackedOn: `#${stackedOn.number} (${stackedOn.branch})` } : {}),
         ...(files.length ? { files: files.map((file) => file.name) } : {}),
       };

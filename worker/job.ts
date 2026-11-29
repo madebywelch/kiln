@@ -486,7 +486,18 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
           github: repos[0]?.github ?? "",
           branch,
           resumed,
-          ...(single ? {} : { project: spec.repo, repos: repos.map(({ key, github }) => ({ key, github })) }),
+          ...(single
+            ? {}
+            : {
+                project: spec.repo,
+                repos: checkouts.map(({ key, github, resumed }) => {
+                  const pull =
+                    spec.continues?.repo === key
+                      ? spec.continues.number
+                      : spec.alsoContinues?.find((sibling) => sibling.repo === key)?.number;
+                  return { key, github, existing: resumed, ...(pull !== undefined ? { pull } : {}) };
+                }),
+              }),
           ...(continued ? { continues: { number: continued.number, github: continued.github } } : {}),
           ...(stacked
             ? { stacks: { number: stacked.number, branch: stacked.branch, repo: stacked.repo } }
@@ -706,6 +717,14 @@ async function pushWork(
   }
 }
 
+/** What a project repo's clone holds, for its line in the prompt. */
+function repoState(repo: { readonly existing?: boolean; readonly pull?: number }, branch: string): string {
+  if (repo.pull !== undefined)
+    return `: ${branch} is the branch of its open pull request #${repo.pull}; build on what it holds, and your commits there are added to that pull request`;
+  if (repo.existing) return `: ${branch} is already on GitHub, with earlier commits; build on them`;
+  return "";
+}
+
 export function buildPrompt(
   spec: JobSpec,
   where: {
@@ -715,7 +734,14 @@ export function buildPrompt(
     readonly resumed: boolean;
     /** For a project: its key and its repos, cloned side by side in subfolders named by key. */
     readonly project?: string;
-    readonly repos?: readonly { readonly key: string; readonly github: string }[];
+    readonly repos?: readonly {
+      readonly key: string;
+      readonly github: string;
+      /** Its clone is on a branch already on GitHub, rather than fresh from the base branch. */
+      readonly existing?: boolean;
+      /** The open pull request from that branch, which the job adds to. */
+      readonly pull?: number;
+    }[];
     /** The open pull request whose branch this is: the job adds to it. */
     readonly continues?: { readonly number: number; readonly github: string };
     /** The open pull request whose branch this one starts from, in this repo or project repo: the job's pull request targets it. */
@@ -736,9 +762,10 @@ export function buildPrompt(
     ? [
         `You are working on job #${where.id} from ${agentName()}, on project ${where.project}: fresh clones of its repos side by side, each on branch ${where.branch}:`,
         "",
-        ...repos.map((repo) => `- \`${repo.key}/\`: ${repo.github}`),
+        ...repos.map((repo) => `- \`${repo.key}/\`: ${repo.github}${repoState(repo, where.branch)}`),
         "",
         "The job may need one of them or several; change only what it needs. Each repo may have its own CLAUDE.md or AGENTS.md: read it before changing that repo.",
+        "Each clone is already on the branch above, with what this job needs from GitHub: there is nothing to fetch or check out, and the worker pushes, never you.",
         where.continues
           ? `${where.branch} is the branch of pull request #${where.continues.number} on ${where.continues.github}: build on what it holds; your commits are added to that pull request.`
           : where.resumed

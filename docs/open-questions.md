@@ -20,6 +20,10 @@ Cheap fixes, independent of the cause:
 
 A scheduled task's firing and a job's report for the same news ran at the same time in one Slack thread: each read Slack history and the drive, found nothing done, and both posted the same message 19 seconds apart, edited the same files, and made the same schedule. eve runs one turn at a time per session, but a dynamic schedule's firing always starts a new session, even in a thread that has one ([field-notes.md](field-notes.md), eve), and separate sessions run independently. So a firing and anything else in its thread can overlap. `once` keys on `slack_post` stop the duplicate post; duplicate schedules and drive edits are not covered. Serializing them needs eve to deliver a firing into the thread's existing session, or to queue sessions that share an address.
 
+## Continuing pull requests with different branches
+
+A job continues one pull request, and in a project also every other repo's open pull request from the same branch name (`also-continues`). Pull requests that belong together but have different branch names, because separate jobs opened them, can't be continued by one job: that needs a branch per repo instead of one per job, through the labels, the worker, and pull request watching. Worth building once the agent hits it; until then it runs a job per pull request.
+
 ## Codex jobs and rate limits, and resuming their sessions
 
 Codex runs on the same endpoint as Claude, but only Claude Code's output is read for a rate limit (`harnessRateLimit`), and the wait, the probe, and the hold on new jobs are built for Claude (`waiting for inference` in AGENTS.md). A rate-limited Codex job fails instead; `retry_job` starts it again. Worth building once it happens: whether the endpoint's OpenAI side is limited separately from its Anthropic side decides whether a Codex limit should hold Claude jobs, and the probe would need a Codex model.
