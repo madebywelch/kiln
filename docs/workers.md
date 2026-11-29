@@ -24,7 +24,7 @@ The minute's check also does the following:
 
 | It finds | It does |
 |---|---|
-| A ready job with no machine | Launches one, up to `machineLimits` per harness (4 for Claude, 3 for OpenCode if enabled). Jobs over a limit wait their turn: kept work first, then priority jobs (`priority=high`, from `start_job`'s `priority` or `prioritize_job`), then oldest first. |
+| A ready job with no machine | Launches one, up to `maxRunningJobs` (3) running at once across every harness. Jobs over the limit wait their turn: kept work first, then priority jobs (`priority=high`, from `start_job`'s `priority` or `prioritize_job`), then oldest first. |
 | A ready job whose machine is stopped | Moves the machine to the latest version of its repo's secrets, resumes it, and, once it is up, writes the worker's settings file and starts the worker, once per resume. A machine whose saved disk is gone is deleted, and the job starts over. |
 | A paused or failed job whose machine is running | Stops it, when the job's work is kept; otherwise deletes it. A failed job's stopped machine is deleted after 3 days. |
 | A job waiting for inference | See "Waiting for inference". |
@@ -82,7 +82,7 @@ Machines are deleted with their jobs, so the logs of a finished job are gone; it
 
 ## Inference
 
-Claude jobs run Claude Code against the deployment's inference endpoint, `INFERENCE_BASE_URL` and `INFERENCE_API_KEY` on the agent's Vercel project. The agent puts both in a Claude machine's settings file; the worker hands them to Claude Code as `ANTHROPIC_BASE_URL` (the host without `/v1`) and `ANTHROPIC_API_KEY`, and the machine's log records the endpoint's host at `job.harness`. `machineLimits.claude` caps how many run at once. Without both settings, Claude jobs fail at once with the reason, and a worker refuses to start (`config.invalid`). A job's model never changes after it starts.
+Claude jobs run Claude Code against the deployment's inference endpoint, `INFERENCE_BASE_URL` and `INFERENCE_API_KEY` on the agent's Vercel project. The agent puts both in a Claude machine's settings file; the worker hands them to Claude Code as `ANTHROPIC_BASE_URL` (the host without `/v1`) and `ANTHROPIC_API_KEY`, and the machine's log records the endpoint's host at `job.harness`. `maxRunningJobs` caps how many jobs run at once, Claude and Codex together. Without both settings, Claude jobs fail at once with the reason, and a worker refuses to start (`config.invalid`). A job's model never changes after it starts.
 
 ## Repo secrets
 

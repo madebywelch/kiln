@@ -3,7 +3,7 @@ import { local } from "@vercel/board/backend-local";
 import { beforeEach, describe, expect, it } from "vitest";
 import { postJob, prioritizeJob } from "../lib/board-jobs.ts";
 import { Boat } from "../lib/boat.ts";
-import { machineLimits } from "../lib/config.ts";
+import { maxRunningJobs } from "../lib/config.ts";
 import type { ProbeResult } from "../lib/inference.ts";
 import {
   INFERENCE_KIND,
@@ -399,7 +399,7 @@ describe("launchMachine", () => {
 
 describe("reconcileMachines", () => {
   it("starts a priority job before older queued jobs, and a job moved up later the same way", async () => {
-    const limit = machineLimits.claude ?? 0;
+    const limit = maxRunningJobs;
     const queued = [];
     for (let i = 0; i < limit + 2; i++) queued.push(await postJob(team, { ...spec, title: `Snow ${i}` }));
     const urgent = await postJob(team, { ...spec, title: "Fix the email going out at 1pm", priority: true });
@@ -426,26 +426,26 @@ describe("reconcileMachines", () => {
     await expect(prioritizeJob(team, job.id)).rejects.toThrow(/only a queued job can move up/);
   });
 
-  it("launches a machine for each ready job, up to each harness's limit", async () => {
-    const limit = machineLimits.claude ?? 0;
+  it("launches a machine for each ready job, up to one limit shared by every harness", async () => {
     const claude = [];
-    for (let i = 0; i <= limit; i++) claude.push(await postJob(team, { ...spec, title: `Snow ${i}` }));
+    for (let i = 0; i < maxRunningJobs - 1; i++)
+      claude.push(await postJob(team, { ...spec, title: `Snow ${i}` }));
     const research = await postJob(team, {
       ...spec,
       kind: "investigate",
       harness: "opencode",
       model: "openai/gpt-6-luna-fast",
     });
-    const over = claude.pop();
+    const overClaude = await postJob(team, { ...spec, title: "One too many" });
+    const overOther = await postJob(team, { ...spec, harness: "opencode", model: "openai/gpt-6-luna-fast" });
     const result = await reconcileMachines(deps);
     expect(result.launched.sort()).toEqual([...claude, research].map((job) => job.id).sort());
-    expect(result.waiting).toEqual([over?.id]); // claude runs machineLimits.claude at a time
-    expect(fake.machines).toHaveLength(limit + 1);
+    expect(result.waiting).toEqual([overClaude.id, overOther.id]);
+    expect(fake.machines).toHaveLength(maxRunningJobs);
 
-    // Nothing changes on the next pass while those run.
     const again = await reconcileMachines(deps);
     expect(again.launched).toEqual([]);
-    expect(fake.machines).toHaveLength(limit + 1);
+    expect(fake.machines).toHaveLength(maxRunningJobs);
   });
 
   it("launches nothing for a job someone other than the agent posted", async () => {
@@ -466,8 +466,7 @@ describe("reconcileMachines", () => {
 
   it("deletes the machine once its job is over, and starts the next job", async () => {
     const first = await postJob(team, spec);
-    for (let i = 1; i < (machineLimits.claude ?? 0); i++)
-      await postJob(team, { ...spec, title: `Snow ${i}` });
+    for (let i = 1; i < maxRunningJobs; i++) await postJob(team, { ...spec, title: `Snow ${i}` });
     const next = await postJob(team, { ...spec, title: "Most snow" });
     await reconcileMachines(deps);
     const machine = fake.machines.find((m) => m.labels.job === first.id)?.id;

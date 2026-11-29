@@ -14,8 +14,8 @@ import {
   endpointHarnesses,
   type Harness,
   keptMachineDays,
-  machineLimits,
   machineType,
+  maxRunningJobs,
 } from "./config.ts";
 import {
   DEFAULT_AGENT_NAME,
@@ -156,16 +156,12 @@ export function harnessIssue(harness: Harness, config: LaunchConfig): string | n
     if (!config.inference) {
       return `${harness} jobs need INFERENCE_BASE_URL and INFERENCE_API_KEY on the agent's Vercel project`;
     }
-    return (machineLimits[harness] ?? 0) < 1
-      ? `${harness} jobs are switched off in lib/config.ts (machineLimits)`
-      : null;
+    return null;
   }
   const credential = KEY_CREDENTIAL[harness];
   if (!credential) return `kiln can't run ${harness} jobs on per-job machines yet`;
   if (!config.settings[credential])
     return `${harness} jobs need ${ENV_PREFIX}${credential} on the agent's Vercel project`;
-  if ((machineLimits[harness] ?? 0) < 1)
-    return `${harness} jobs are switched off in lib/config.ts (machineLimits)`;
   return null;
 }
 
@@ -892,7 +888,6 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
   }
 
   const covered = new Set(live.map((machine) => machine.labels?.job));
-  const running = (harness: string) => live.filter((machine) => machine.labels?.harness === harness).length;
   // Jobs that have work to continue go first, then priority jobs, then the queue, oldest first.
   const urgent = (job: MessageView) => Number(job.labels[PRIORITY_LABEL] === PRIORITY_HIGH);
   const ready = [...jobs.values()]
@@ -906,12 +901,7 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
   for (const job of ready) {
     const spec = decodeJob(job);
     try {
-      const limit = machineLimits[spec.harness] ?? 0;
-      if (
-        tokenHeld ||
-        (spec.harness === "claude" && inferenceHeld) ||
-        (limit > 0 && running(spec.harness) >= limit)
-      ) {
+      if (tokenHeld || (spec.harness === "claude" && inferenceHeld) || live.length >= maxRunningJobs) {
         result.waiting.push(job.id);
         continue;
       }

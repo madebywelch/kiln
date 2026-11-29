@@ -69,7 +69,7 @@ What you ask for wins over the repo's defaults for that kind of job, which win o
 | The agent's name | `name` in `kiln.config.yaml` (default `eve`), its Slack app, and the first line of its `AGENTS.md` | `pnpm run deploy`, then update `AGENTS.md`; the drive keeps its files |
 | Repos, projects, their default models, and their MCP servers | `kiln.config.yaml`, gitignored; copy [kiln.config.example.yaml](kiln.config.example.yaml) | `pnpm run deploy` |
 | Global default models | `defaultSelection` in [lib/config.ts](lib/config.ts) | `pnpm run deploy` |
-| How many jobs run at once per harness, and machine size | `machineLimits` and `machineType` in [lib/config.ts](lib/config.ts) | `pnpm run deploy` |
+| How many jobs run at once, across every harness, and machine size | `maxRunningJobs` and `machineType` in [lib/config.ts](lib/config.ts) | `pnpm run deploy` |
 | The agent's identity, rules, and what it knows about people | `AGENTS.md` in its drive (Blob, `kiln/drive/`); the starter for a new drive is [lib/agents-starter.ts](lib/agents-starter.ts) | nothing: read fresh every turn |
 | The agent's skills | [agent/skills/](agent/skills) | `pnpm run deploy` |
 | The workers' house rules | [worker/instructions.md](worker/instructions.md) | `pnpm run deploy` |
@@ -94,7 +94,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 | Agent setting | Default | |
 |---|---|---|
 | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | required | The Slack app's credentials, or `SLACK_CONNECTOR` for a Vercel Connect connector. |
-| `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | unset | Your Anthropic-compatible endpoint, with or without `/v1`: the agent's model and every Claude Code job run on it, up to `machineLimits.claude` jobs at once. The key goes as `x-api-key`. Required for jobs; set both or neither. |
+| `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | unset | Your Anthropic-compatible endpoint, with or without `/v1`: the agent's model and every Claude Code and Codex job run on it, up to `maxRunningJobs` jobs at once. The key goes as `x-api-key`. Required for jobs; set both or neither. |
 | `KILN_MODEL` | `anthropic/claude-fable-5.2` | The agent's own model: an AI Gateway ID, or on your inference endpoint its model ID (default `claude-fable-5-2`). No key is needed on Vercel for AI Gateway. |
 | `KILN_REASONING` | `high` | Its reasoning level: `low`, `medium`, `high`, or `xhigh`. |
 | `KILN_GH_TOKEN` | `WORKER_GH_TOKEN` | The agent's GitHub token, for `gh` in its sandbox (PRs, CI, merging; added at the sandbox firewall, it never enters the sandbox) and for watching job pull requests. See [docs/workers.md](docs/workers.md#github-credentials) for its permissions. |
@@ -147,7 +147,7 @@ pnpm eval         # the agent's real model on scripted conversations, on the inf
 - Board is experimental; its API and limits may change.
 - A job's result reaches Slack within a minute of settling.
 - A job waits about 20 seconds for its machine before it starts.
-- Four Claude jobs run at a time (`machineLimits`). Codex and OpenCode are off (`enabledHarnesses`).
+- Three jobs run at a time, Claude and Codex together (`maxRunningJobs`). OpenCode is off (`enabledHarnesses`).
 - A job's model never changes after it starts.
 - Reactions on the agent's messages don't reach it.
 - One repo or project per job. A project's repos are cloned side by side; each one the job changes gets its own draft PR.
