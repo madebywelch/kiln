@@ -115,6 +115,10 @@ type Config = z.infer<typeof Config>;
 
 const LEASE_SECONDS = 300; // Vercel's board caps a lease at 5 minutes
 
+/** What to do when the board refuses the worker's token, in its log, where the agent and operator read it. */
+export const CLAIM_REFUSED_FIX =
+  "the board refused this worker's token: set WORKER_BOARD_TOKEN on the agent's Vercel project to a Vercel token with access to the team, then pnpm run deploy";
+
 /** Hides the job's secrets in the worker's own log too, once the settings name them. */
 let logMask: Mask = noMask;
 const log: Logger = (event, fields = {}) => {
@@ -193,6 +197,17 @@ async function work(config: Config, team: Board, shutdown: AbortSignal, guidance
   try {
     claim = await team.tasks.claim(config.KILN_JOB_ID, { lease: LEASE_SECONDS });
   } catch (error) {
+    // The board refused this worker's own token: no machine can claim any job until it is replaced.
+    if (error instanceof BoardError && (error.status === 401 || error.status === 403)) {
+      log("job.claim_refused", {
+        task: config.KILN_JOB_ID,
+        code: error.code,
+        error: error.message,
+        fix: CLAIM_REFUSED_FIX,
+      });
+      process.exitCode = 1;
+      return;
+    }
     // Another machine has it, or it was canceled or settled before this one came up: nothing to do.
     if (error instanceof BoardError) {
       log("job.unavailable", { task: config.KILN_JOB_ID, code: error.code, error: error.message });

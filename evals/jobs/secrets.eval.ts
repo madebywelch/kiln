@@ -24,6 +24,7 @@ const failed = reportMessage(
     keptUntil: null,
     priority: false,
     secrets: "staging",
+    startError: null,
   },
   "",
 );

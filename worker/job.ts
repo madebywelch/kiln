@@ -384,10 +384,12 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   };
   const checkouts: Checkout[] = [];
   const cloned: { repo: JobRepo; base: string; dir: string; git: Git }[] = [];
+  // A stacked job's repo starts from the pull request's branch it stacks on, and its pull request targets it.
+  const stacked = spec.stackedOn;
   for (const repo of repos) {
     const dir = single ? jobDir : join(jobDir, repo.key);
     const git: Git = (args) => run(exec, "git", args, { cwd: dir, signal });
-    const base = repo.baseBranch ?? "main";
+    const base = stacked?.repo === repo.key ? stacked.branch : (repo.baseBranch ?? "main");
     if (progress.continued) {
       // Work kept from before branches were labeled is on the branch it was checked out on.
       branch ??= await git(["branch", "--show-current"]);
@@ -430,6 +432,13 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     if (!resumed && spec.continues?.repo === repo.key) {
       throw new Error(
         `${branch}, the branch of pull request #${spec.continues.number}, is no longer on GitHub; start a new job instead`,
+      );
+    }
+    // The pull request it stacks on merged or closed and its branch went with it: starting from main instead
+    // would drop work the job was told it has.
+    if (!resumed && stacked?.repo === repo.key && !(await onRemote(dir, base))) {
+      throw new Error(
+        `${base}, the branch of pull request #${stacked.number} this job stacks on, is no longer on GitHub: it merged or closed. Start the job again without stack_on`,
       );
     }
     await git(["switch", "--quiet", "-c", branch, resumed ? `origin/${branch}` : `origin/${base}`]);
@@ -479,6 +488,9 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
           resumed,
           ...(single ? {} : { project: spec.repo, repos: repos.map(({ key, github }) => ({ key, github })) }),
           ...(continued ? { continues: { number: continued.number, github: continued.github } } : {}),
+          ...(stacked
+            ? { stacks: { number: stacked.number, branch: stacked.branch, repo: stacked.repo } }
+            : {}),
         },
         earlier,
         deps.guidance,
@@ -690,6 +702,8 @@ export function buildPrompt(
     readonly repos?: readonly { readonly key: string; readonly github: string }[];
     /** The open pull request whose branch this is: the job adds to it. */
     readonly continues?: { readonly number: number; readonly github: string };
+    /** The open pull request whose branch this one starts from, in this repo or project repo: the job's pull request targets it. */
+    readonly stacks?: { readonly number: number; readonly branch: string; readonly repo: string };
   },
   earlier: readonly { readonly text: string }[],
   guidance?: string,
@@ -699,6 +713,9 @@ export function buildPrompt(
   const repos = where.repos ?? [];
   const project = repos.length > 1;
   const root = project ? "the workspace root, the folder that holds the repos" : "the repo root";
+  const stacks = where.stacks
+    ? `${project ? `In \`${where.stacks.repo}/\`, ${where.branch}` : "It"} starts from ${where.stacks.branch}, the branch of pull request #${where.stacks.number}, which isn't merged yet: build on what it holds. Your pull request targets that branch, so it shows only your commits.`
+    : "";
   const lines = project
     ? [
         `You are working on job #${where.id} from ${agentName()}, on project ${where.project}: fresh clones of its repos side by side, each on branch ${where.branch}:`,
@@ -711,6 +728,7 @@ export function buildPrompt(
           : where.resumed
             ? "These branches hold work from an earlier run of this job; continue from it."
             : "",
+        ...(stacks ? [stacks] : []),
         "",
       ]
     : [
@@ -720,6 +738,7 @@ export function buildPrompt(
           : where.resumed
             ? "This branch holds work from an earlier run of this job; continue from it."
             : "",
+        ...(stacks ? [stacks] : []),
         "",
       ];
   lines.push("# The job", "", `## ${spec.title}`, "", spec.brief, "");

@@ -23,6 +23,7 @@ const update = reportMessage(
     keptUntil: null,
     priority: false,
     secrets: "none",
+    startError: null,
   },
   "**Done.** Draft PR: https://github.com/acme/web/pull/42\n\nAdded a snowfall layer to the landing page behind a seasonal flag. Lighthouse unchanged.",
 );

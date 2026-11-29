@@ -15,6 +15,7 @@ Slack ──> agent (eve on Vercel) ──start_job──> Vercel Board "jobs" <
 - **Workers** run on [boat.dev](https://boat.dev) machines, one per job, launched by the agent when it starts the job and deleted when the job settles, or stopped with the work on them while it is paused. A stopped machine costs nothing; with no jobs running, nothing is billed. A worker claims its job, runs the coding CLI headless in a fresh clone, pushes a branch and opens a draft PR for a change, attaches any files the CLI saved, and settles the job.
 - **Repo secrets** live in three groups per repo or project, by how far they reach: staging, production-read, production-write, each a boat environment. A job gets one group's secrets, or none by default. People set them through a Slack form the agent never sees, and the agent can copy them into GitHub Actions secrets for deploy workflows, on a confirmed click.
 - **Reports** come back through the board. Within a minute of a job settling, the agent's schedule saves the worker's files in its drive and hands the result to the agent in the Slack thread that asked, as the person who asked, so the agent can schedule a check-back from it. The agent relays the result and shares a file only when someone needs to see it.
+- **Pull request updates** come back too. Another schedule watches the pull requests jobs opened and tells the job's thread, once, when CI fails, a merge conflict appears, a person reviews or comments, or the pull request closes without merging. The agent decides whether anyone needs to hear it. Passing CI and merges stay quiet (`pullRequestEvents` in `lib/config.ts`): each update costs the agent a turn.
 - **The wish list** is where the agent reports limitations it runs into in kiln or eve itself: a task per wish in the board's `wishes` channel, for whoever builds kiln to review (`vb read wishes`). Complete a wish when it is built, or fail it with the reason it won't be.
 
 ## What the agent does in Slack
@@ -24,7 +25,7 @@ Slack ──> agent (eve on Vercel) ──start_job──> Vercel Board "jobs" <
 | Hears | DMs, @mentions, its name, replies in threads it is part of, and other messages in channels it is in. A cheap decision model screens out what clearly needs nothing from it; the agent judges the rest and usually stays quiet. |
 | Sees | The channel's name, the channel's recent messages when a new thread starts, each thread's earlier replies, sender names, attached files, and its drive's `AGENTS.md`. |
 | Says | Thread replies, top-level posts, new threads, Block Kit, emoji reactions, and files. Approvals and questions appear as buttons. |
-| Does | Starts, lists, inspects, cancels, and answers jobs. Schedules tasks for later or on a repeat ("every weekday at 9am Eastern", "merge it once CI is green"), which come back to it in the thread. Reports limitations to the wish list. Asks for repo secrets with a button and a private form. Searches the web. Runs code in its own sandbox. Explains how kiln works, from its `kiln` skill. |
+| Does | Starts, lists, inspects, cancels, and answers jobs. Looks at the job machines on boat and reads their worker logs, to see why a job isn't starting. Schedules tasks for later or on a repeat ("every weekday at 9am Eastern", "merge it once CI is green"), which come back to it in the thread. Reports limitations to the wish list. Asks for repo secrets with a button and a private form. Searches the web. Runs code in its own sandbox. Explains how kiln works, from its `kiln` skill. |
 
 ## The drive
 
@@ -36,7 +37,7 @@ The drive is kiln's memory for the agent: a folder of files it organizes however
 
 ## Jobs and models
 
-- **change** jobs commit to a branch named for the GitHub account that pushes it and a few words of the job's title, such as `octocat/add-a-christmas-theme`, push it, and open a draft PR. Given an open pull request, a change job adds its commits to that pull request's branch instead, so the same pull request stays open. Workers never merge; the agent can, with `gh`, when you ask it to.
+- **change** jobs commit to a branch named for the GitHub account that pushes it and a few words of the job's title, such as `octocat/add-a-christmas-theme`, push it, and open a draft PR. Given an open pull request, a change job adds its commits to that pull request's branch instead, so the same pull request stays open. Or it stacks on one: its branch starts from that pull request's branch and its own draft PR targets it, showing only its own commits, for work that needs changes still in review. When the pull request below merges, kiln retargets the stacked one to the base branch and has GitHub merge the base branch into it: two API calls, no model, nothing force-pushed. Only a conflict needs a job. Workers never merge; the agent can, with `gh`, when you ask it to.
 - **Projects** group repos that change together, such as an app and its hosted service. A job on a project clones all of its repos side by side, works across them, and opens a draft PR in each repo it changed. Projects, like repos, have their own defaults, MCP servers, and secrets.
 - **Connections:** a hosted MCP server marked `agent` in `kiln.config.yaml` is also the agent's own, for each project that lists it, so it can look things up (an error in Sentry, say) without starting a job. kiln adds the project's secrets to each call; the model never sees them. A server whose secrets can change production (`PROD_WRITE_`) asks a person in Slack before every call ([lib/agent-connections.ts](lib/agent-connections.ts)). One marked `agent: { everywhere: true }` is the agent's alone, such as a memory service: one connection named for the server in every conversation, never a job's, listed on no project. Its secrets are variables on the agent's Vercel project, named `MCP_...` so a config can't send kiln's own credentials anywhere; a production-write one is `MCP_PROD_WRITE_...`.
 - **investigate** jobs report findings and change nothing.
@@ -96,7 +97,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 | `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | unset | Your Anthropic-compatible endpoint, with or without `/v1`: the agent's model and every Claude Code job run on it, up to `machineLimits.claude` jobs at once. The key goes as `x-api-key`. Required for jobs; set both or neither. |
 | `KILN_MODEL` | `anthropic/claude-fable-5.2` | The agent's own model: an AI Gateway ID, or on your inference endpoint its model ID (default `claude-fable-5-2`). No key is needed on Vercel for AI Gateway. |
 | `KILN_REASONING` | `high` | Its reasoning level: `low`, `medium`, `high`, or `xhigh`. |
-| `KILN_GH_TOKEN` | `WORKER_GH_TOKEN` | The agent's GitHub token, for `gh` in its sandbox: PRs, CI, merging. Added at the sandbox firewall; it never enters the sandbox. |
+| `KILN_GH_TOKEN` | `WORKER_GH_TOKEN` | The agent's GitHub token, for `gh` in its sandbox (PRs, CI, merging; added at the sandbox firewall, it never enters the sandbox) and for watching job pull requests. See [docs/workers.md](docs/workers.md#github-credentials) for its permissions. |
 | `KILN_TRANSCRIPTION_MODEL` | `openai/gpt-4o-mini-transcribe` | The AI Gateway model that transcribes voice notes. Always AI Gateway, even with `INFERENCE_BASE_URL`. |
 | `BOAT_API_KEY` | required for jobs | Launches, stops, resumes, and deletes job machines and writes repo secrets. Actions: see [docs/workers.md](docs/workers.md#set-up). |
 | `WORKER_*` | required for jobs | The workers' credentials, passed to each machine without the prefix. See [docs/workers.md](docs/workers.md). |
@@ -137,7 +138,7 @@ pnpm eval         # the agent's real model on scripted conversations, on the inf
 | `worker/` | The worker: claim loop, one job's run, harness adapters, skill sync, house rules |
 | `skills/workers/` | Skills installed into every worker's coding CLIs |
 | `scripts/deploy.ts` | Deploys the agent and pins the job machines' code to the same commit |
-| `scripts/boat-workers.ts` | Shows the job machines and their logs |
+| `scripts/boat-workers.ts` | Shows the job machines and their logs (the agent has the same view: `list_machines`, `machine_log`) |
 | `evals/`, `test/` | Model evals and the test suite |
 | `docs/` | Slack and worker setup; the [decisions](docs/decisions.md) kiln rests on, [field notes](docs/field-notes.md) on the services it runs on, and [open questions](docs/open-questions.md) |
 

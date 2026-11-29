@@ -9,7 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Boat } from "../lib/boat.ts";
-import { MACHINE_LABEL, WORKER_LOG_PATH } from "../lib/machines.ts";
+import { jobMachines, workerLog } from "../lib/machine-logs.ts";
 
 /** Reads a dotenv file without interpreting it beyond KEY=value lines. */
 export function readEnvFile(path: string): Record<string, string> {
@@ -25,21 +25,22 @@ export function readEnvFile(path: string): Record<string, string> {
 }
 
 async function status(boat: Boat): Promise<void> {
-  const machines = await boat.machines(MACHINE_LABEL);
+  const machines = await jobMachines(boat);
   if (machines.length === 0) process.stdout.write("no job machines: nothing is running\n");
-  for (const machine of machines) {
-    const minutes = Math.round((Date.now() - Date.parse(machine.createdAt)) / 60_000);
+  for (const m of machines) {
     process.stdout.write(
-      `${machine.id}  ${(machine.labels?.harness ?? "?").padEnd(8)} ${machine.state.padEnd(8)} setup=${machine.setupStatus ?? "?"}  ${minutes}m  job ${machine.labels?.job ?? "?"}${machine.setupError ? `  ${machine.setupError}` : ""}\n`,
+      `${m.machine}  ${m.harness.padEnd(8)} ${m.state.padEnd(8)} setup=${m.setup}  ${m.minutes}m  job ${m.job || "?"}${m.setupError ? `  ${m.setupError}` : ""}\n`,
     );
   }
 }
 
 async function logs(boat: Boat, id: string | undefined): Promise<void> {
   if (!id) throw new Error("usage: node scripts/boat-workers.ts logs <job id | machine id>");
-  const machine = (await boat.machines(MACHINE_LABEL)).find((m) => m.id === id || m.labels?.job === id);
-  if (!machine) throw new Error(`no job machine for ${id}; it may have finished and been deleted`);
-  process.stdout.write(`${await boat.run(machine.id, `tail -n 100 ~/${WORKER_LOG_PATH}`)}\n`);
+  const found = await workerLog(boat, id);
+  if ("missing" in found) throw new Error(found.missing);
+  if ("stopped" in found)
+    throw new Error(`${found.machine} is stopped: its log is on its saved disk until it runs again`);
+  process.stdout.write(`${found.log}\n`);
 }
 
 async function main(): Promise<void> {

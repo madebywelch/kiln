@@ -24,7 +24,8 @@ import {
   RESUME_LABEL,
   type SlackOrigin,
 } from "./jobs.ts";
-import { FAILED_STARTS_LABEL } from "./machines.ts";
+import { FAILED_STARTS_LABEL, START_ERROR_LABEL } from "./machines.ts";
+import { startWatching, WATCH_LABEL } from "./pull-watch.ts";
 import type { JobSecrets } from "./secrets.ts";
 
 export interface JobView {
@@ -55,6 +56,8 @@ export interface JobView {
   readonly priority: boolean;
   /** The secret group its machine gets. */
   readonly secrets: JobSecrets;
+  /** What the last machine that failed to start its worker said, while it waits for another. */
+  readonly startError: string | null;
 }
 
 export function viewJob(root: MessageView): JobView {
@@ -80,6 +83,7 @@ export function viewJob(root: MessageView): JobView {
     keptUntil: root.labels[KEPT_UNTIL_LABEL] ?? null,
     priority: root.labels[PRIORITY_LABEL] === PRIORITY_HIGH,
     secrets: spec.secrets ?? "none",
+    startError: root.labels[START_ERROR_LABEL] ?? null,
   };
 }
 
@@ -205,7 +209,14 @@ export async function retryJob(
   }
   const thread = await reportTo?.();
   await team.label(id, {
-    unset: [REPORT_LABEL, REPORT_RETRY_LABEL, REPORT_AFTER_LABEL, FAILED_STARTS_LABEL, KEPT_UNTIL_LABEL],
+    unset: [
+      REPORT_LABEL,
+      REPORT_RETRY_LABEL,
+      REPORT_AFTER_LABEL,
+      FAILED_STARTS_LABEL,
+      START_ERROR_LABEL,
+      KEPT_UNTIL_LABEL,
+    ],
     ...(thread ? { set: { slack: `${thread.channelId}/${thread.threadTs}` } } : {}),
   });
   return viewJob(await team.tasks.reopen(id));
@@ -359,7 +370,16 @@ export async function sweepReports(
           id,
         );
       }
-      await team.label(id, { unset: [REPORT_LABEL], if: { [REPORT_LABEL]: REPORT_PENDING } });
+      // From here on its pull requests are watched, and what GitHub says about them comes to the same thread.
+      const watch =
+        job.origin && job.kind === "change" && job.state === "completed"
+          ? startWatching(job.result, now)
+          : undefined;
+      await team.label(id, {
+        unset: [REPORT_LABEL],
+        ...(watch ? { set: { [WATCH_LABEL]: watch } } : {}),
+        if: { [REPORT_LABEL]: REPORT_PENDING },
+      });
       result.delivered.push(id);
     } catch (error) {
       result.failed.push({ id, error: error instanceof Error ? error.message : String(error) });

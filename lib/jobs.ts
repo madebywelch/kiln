@@ -16,7 +16,7 @@ import {
   type Selection,
 } from "./config.ts";
 import type { RepoConfig } from "./deployment.ts";
-import type { ContinuedPull } from "./github-pulls.ts";
+import type { PullBranch } from "./github-pulls.ts";
 import { JOB_SECRETS, type JobSecrets } from "./secrets.ts";
 
 export { type JobKind, KINDS };
@@ -45,6 +45,13 @@ export const BRANCH_LABEL = "branch";
 export const PRIORITY_LABEL = "priority";
 /** The open pull request a change job adds to: `<repo key>#<number>@<head sha>`; the branch is BRANCH_LABEL. */
 export const CONTINUES_LABEL = "continues";
+/**
+ * The open pull request a change job's own pull request is stacked on: `<repo key>#<number>@<head sha>:<branch>`.
+ * The job's branch starts from that branch and its pull request targets it. Git refuses `:` in a branch name,
+ * so the first one after the head ends it. Removed once the agent restacks the job's pull request after that
+ * one merges or closes.
+ */
+export const STACKED_ON_LABEL = "stacked-on";
 export const PRIORITY_HIGH = "high";
 /** Which of its project's secret groups a job's machine gets; absent means none. */
 export const SECRETS_LABEL = "secrets";
@@ -178,7 +185,9 @@ export interface JobSpec extends Selection {
   /** The secret group its machine gets. Default: none. */
   readonly secrets?: JobSecrets | undefined;
   /** A change job that adds to this open pull request, on its branch, instead of opening its own. */
-  readonly continues?: ContinuedPull | undefined;
+  readonly continues?: PullBranch | undefined;
+  /** A change job whose branch starts from this open pull request's, and whose own pull request targets it. */
+  readonly stackedOn?: PullBranch | undefined;
 }
 
 export class JobError extends Error {
@@ -319,6 +328,11 @@ export function encodeJob(spec: JobSpec): EncodedJob {
     labels[CONTINUES_LABEL] = labelValue("continued pull request", `${repo}#${number}@${head}`);
     labels[BRANCH_LABEL] = labelValue("branch", branch);
   }
+  if (spec.stackedOn) {
+    if (spec.kind !== "change") throw new JobError("only a change job stacks on a pull request");
+    if (spec.continues) throw new JobError("a job continues a pull request or stacks on one, not both");
+    labels[STACKED_ON_LABEL] = labelValue("stacked-on pull request", encodeStackedOn(spec.stackedOn));
+  }
   return { text: `## ${title}\n\n${brief}`, labels };
 }
 
@@ -348,7 +362,7 @@ export function decodeJob(root: {
     origin = { channelId, threadTs, ...(asker ? { asker } : {}) };
   }
 
-  let continues: ContinuedPull | undefined;
+  let continues: PullBranch | undefined;
   if (labels[CONTINUES_LABEL]) {
     const match = /^([\w.-]+)#(\d+)@([0-9a-f]{7,40})$/.exec(labels[CONTINUES_LABEL]);
     const branch = labels[BRANCH_LABEL];
@@ -356,6 +370,8 @@ export function decodeJob(root: {
       throw new JobError(`label ${CONTINUES_LABEL}=${labels[CONTINUES_LABEL]} is malformed`);
     continues = { repo: match[1] as string, number: Number(match[2]), head: match[3] as string, branch };
   }
+
+  const stackedOn = labels[STACKED_ON_LABEL] ? decodeStackedOn(labels[STACKED_ON_LABEL]) : undefined;
 
   const heading = `## ${title}\n\n`;
   const brief = root.text.startsWith(heading) ? root.text.slice(heading.length) : root.text;
@@ -372,6 +388,23 @@ export function decodeJob(root: {
     secrets:
       labels[SECRETS_LABEL] === undefined ? "none" : oneOf(SECRETS_LABEL, labels[SECRETS_LABEL], JOB_SECRETS),
     ...(continues ? { continues } : {}),
+    ...(stackedOn ? { stackedOn } : {}),
+  };
+}
+
+export function encodeStackedOn(pull: PullBranch): string {
+  return `${pull.repo}#${pull.number}@${pull.head}:${pull.branch}`;
+}
+
+/** Reads a `stacked-on` label back. Throws JobError when it is malformed. */
+export function decodeStackedOn(value: string): PullBranch {
+  const match = /^([\w.-]+)#(\d+)@([0-9a-f]{7,40}):(.+)$/.exec(value);
+  if (!match) throw new JobError(`label ${STACKED_ON_LABEL}=${value} is malformed`);
+  return {
+    repo: match[1] as string,
+    number: Number(match[2]),
+    head: match[3] as string,
+    branch: match[4] as string,
   };
 }
 

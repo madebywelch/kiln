@@ -274,6 +274,29 @@ describe("encodeJob and decodeJob", () => {
     expect(() => decodeJob({ ...encoded, labels: withoutBranch })).toThrow(/malformed/);
   });
 
+  it("carries the pull request it stacks on, branch and all, in a stacked-on label", () => {
+    const stackedOn = { repo: "web", number: 12, branch: "octo/add-the-table", head: "a1b2c3d4e5f6" };
+    const encoded = encodeJob({ ...spec, stackedOn });
+    expect(encoded.labels).toMatchObject({ "stacked-on": "web#12@a1b2c3d4e5f6:octo/add-the-table" });
+    // The job's own branch is chosen when it runs, not taken from the pull request.
+    expect(encoded.labels.branch).toBeUndefined();
+    expect(decodeJob(encoded).stackedOn).toEqual(stackedOn);
+    expect(decodeJob(encodeJob(spec)).stackedOn).toBeUndefined();
+  });
+
+  it("refuses a stacked job that is an investigation, also continues, or has a malformed label", () => {
+    const stackedOn = { repo: "web", number: 12, branch: "octo/add-the-table", head: "a1b2c3d" };
+    const continues = { repo: "web", number: 13, branch: "octo/fix-ci", head: "a1b2c3d" };
+    expect(() => encodeJob({ ...spec, kind: "investigate", stackedOn })).toThrow(/only a change job stacks/);
+    expect(() => encodeJob({ ...spec, stackedOn, continues })).toThrow(/not both/);
+    const encoded = encodeJob({ ...spec, stackedOn });
+    for (const bad of ["web#12@a1b2c3d", "web#12:octo/x", "web#12@zzzzzzz:octo/x"]) {
+      expect(() => decodeJob({ ...encoded, labels: { ...encoded.labels, "stacked-on": bad } })).toThrow(
+        /malformed/,
+      );
+    }
+  });
+
   it("refuses a task that is not a kiln job", () => {
     expect(() => decodeJob({ text: "hi", labels: {} })).toThrow(/not a kiln job/);
   });

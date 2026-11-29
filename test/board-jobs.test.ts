@@ -324,6 +324,7 @@ describe("reportMessage", () => {
     keptUntil: null,
     priority: false,
     secrets: "none" as const,
+    startError: null,
   };
 
   it("tells the agent to relay a question and how to answer it", () => {

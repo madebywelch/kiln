@@ -75,3 +75,21 @@ export const machineType = "default" as const;
  */
 export const agentGitHubToken = (env: NodeJS.ProcessEnv = process.env): string | undefined =>
   env.KILN_GH_TOKEN || env.WORKER_GH_TOKEN || undefined;
+
+/** What GitHub says about a job's pull request that can reach the agent, as a turn in the job's thread. */
+export const PULL_REQUEST_EVENTS = [
+  "ci_failed",
+  "ci_passed",
+  "conflict",
+  "review",
+  "merged",
+  "closed",
+] as const;
+export type PullRequestEvent = (typeof PULL_REQUEST_EVENTS)[number];
+
+/**
+ * The events that do: those that may need someone to act. Each costs an agent turn, so passing CI and merges
+ * stay quiet; a person who wants to hear of one asks the agent for a check-back. A stacked pull request moved
+ * after the one it targeted merged is always told: kiln changed it.
+ */
+export const pullRequestEvents: readonly PullRequestEvent[] = ["ci_failed", "conflict", "review", "closed"];

@@ -32,9 +32,11 @@ import {
   MAX_INFERENCE_WAIT_MS,
   type MachineDeps,
   reconcileMachines,
+  START_ERROR_LABEL,
   STARTUP_GRACE_MS,
   serversWithSecrets,
   setupScript,
+  startError,
   WORKER_SETTINGS_PATH,
   workerCode,
   workerSettings,
@@ -361,12 +363,26 @@ describe("launchMachine", () => {
     expect(fake.machines).toHaveLength(0);
   });
 
-  it("gives up after the machine failed to start too often", async () => {
+  it("gives up after the machine failed to start too often, saying what the last one said", async () => {
+    const job = await postJob(team, spec);
+    await team.label(job.id, {
+      set: {
+        [FAILED_STARTS_LABEL]: String(MAX_FAILED_STARTS),
+        [START_ERROR_LABEL]: "job.claim_refused: replace it",
+      },
+    });
+    const { failed } = await launchMachine(deps, await message(job.id));
+    expect(failed).toBe(
+      "its worker machine failed to start 3 times; the last one said: job.claim_refused: replace it",
+    );
+    expect((await message(job.id)).task?.state).toBe("failed");
+  });
+
+  it("gives up saying no error was logged when the last machine said nothing", async () => {
     const job = await postJob(team, spec);
     await team.label(job.id, { set: { [FAILED_STARTS_LABEL]: String(MAX_FAILED_STARTS) } });
     const { failed } = await launchMachine(deps, await message(job.id));
-    expect(failed).toMatch(/failed to start 3 times/);
-    expect((await message(job.id)).task?.state).toBe("failed");
+    expect(failed).toBe("its worker machine failed to start 3 times, and the last one logged no error");
   });
 
   it("launches nothing and fails nothing while the agent's project lacks settings", async () => {
@@ -494,6 +510,36 @@ describe("reconcileMachines", () => {
     expect((await message(job.id)).labels).toMatchObject({
       [LAUNCHES_LABEL]: "2",
       [FAILED_STARTS_LABEL]: "1",
+    });
+    expect((await message(job.id)).labels[START_ERROR_LABEL]).toBeUndefined();
+  });
+
+  it("records the worker's last error from its log before deleting a machine that never claimed the job", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    const [machine] = fake.machines;
+    // A worker that exits without claiming leaves its machine idle, as boat calls it.
+    if (machine) machine.state = "idle";
+    if (machine)
+      machine.log = [
+        "npm warn install-scripts 1 package has install scripts",
+        JSON.stringify({ at: "t", event: "worker.ready", task: job.id }),
+        JSON.stringify({
+          at: "t",
+          event: "job.claim_refused",
+          error: "Not authorized",
+          fix: "replace WORKER_BOARD_TOKEN",
+        }),
+        JSON.stringify({ at: "t", event: "worker.done", task: job.id }),
+      ].join("\n");
+    now += STARTUP_GRACE_MS + 1;
+    await reconcileMachines(deps);
+    expect((await message(job.id)).labels[START_ERROR_LABEL]).toBe(
+      "job.claim_refused: replace WORKER_BOARD_TOKEN",
+    );
+    expect(events).toContainEqual({
+      event: "machines.start_failed",
+      fields: { job: job.id, machine: "bx_2", error: "job.claim_refused: replace WORKER_BOARD_TOKEN" },
     });
   });
 
@@ -786,5 +832,22 @@ describe("waiting for inference", () => {
     await rateLimited(["first"], 60 * 60_000);
     const gateway = await postJob(team, { ...asked, harness: "opencode", model: "openai/gpt-6-luna-fast" });
     expect((await reconcileMachines(deps)).launched).toEqual([gateway.id]);
+  });
+});
+
+describe("startError", () => {
+  it("finds the worker's last event with a fix or an error, skipping setup output", () => {
+    const log = [
+      JSON.stringify({ event: "job.unavailable", error: "older" }),
+      "npm warn something",
+      JSON.stringify({ event: "worker.crashed", error: "boom\n  at main" }),
+      JSON.stringify({ event: "worker.done" }),
+      "",
+    ].join("\n");
+    expect(startError(log)).toBe("worker.crashed: boom\n  at main");
+    expect(startError(JSON.stringify({ event: "job.claim_refused", error: "no", fix: "do this" }))).toBe(
+      "job.claim_refused: do this",
+    );
+    expect(startError("npm warn\n{}\n")).toBeUndefined();
   });
 });

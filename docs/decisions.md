@@ -12,6 +12,7 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 ## Capabilities, not workflows
 
 - kiln gives the agent capabilities: tools, CLIs, credentials. How it uses them (when to merge, what to check after a job) is workflow, and lives in its drive's `AGENTS.md`, agreed between the agent and its people. Workflows are not frozen in code: no state machines, watchers, or guards unless asked for.
+- The pull request watcher was asked for, and it watches without deciding: it tells the job's thread what GitHub said and leaves what to do to the agent and its drive's `AGENTS.md`. The only thing it does on its own is restacking, which is mechanical and has one right answer.
 - No per-person permissions or allowlists. The workspace is trusted as a whole.
 - The drive is kiln's memory. A memory service the operator adds is a connection like any other, and what goes in it versus the drive is the drive's `AGENTS.md`, not code.
 
@@ -30,6 +31,10 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 - Unfinished work never reaches GitHub. Paused or failed work is kept on the stopped machine instead (`kept work`).
 - A job reuses its branch's pull request only when that pull request is open. A closed or merged one on a branch of the same name is earlier work whose deleted branch the job's title happened to match.
 - A job can continue an open pull request (`continues` label) rather than open one that replaces it, so its checks, review, labels, and schedules survive a fix round. Its branch is shared with people, so the worker never force-pushes it: a branch that moved during the job fails the job, and a branch deleted before it fails it too, instead of starting over from main. The agent checks the pull request when it starts the job (open, same repo, not the base branch) and records its head, so only commits after it count as the job's work.
+- A job can stack on an open pull request (`stacked-on` label): its branch starts from that pull request's branch and its pull request targets it, so review sees only its commits. When the pull request below merges, the watcher retargets the stacked one and asks GitHub to merge the base into it (update-branch): no clone, no tokens, nothing force-pushed, and it works the same when the merge squashed. A rebase would rewrite a branch people may have pulled. Only a conflict costs a job.
+- Pull requests are watched by polling, once a minute, in one GraphQL request for all of them, not by GitHub webhooks: a webhook needs a public endpoint per repo or a GitHub App, set up on every repo a deployment adds, and a missed delivery is lost. A minute's delay doesn't matter to a pull request.
+- The watcher tells only what may need someone to act (CI failed, a conflict, a person's review or comment, closed unmerged), each once. Every update is an agent turn, billed; passing CI and merges are what people expect, and a deployment that wants them turns them on in `pullRequestEvents`. Bots' comments are left out, since a CI bot on every push would cost a turn each.
+- The agent sees boat only through two read-only tools: the job machines and the end of a machine's worker log. It can't start, stop, or delete machines (the schedule owns their life), and it never reads the coding CLI's log, which holds unmasked secret values until the run ends. A worker that can't claim its job says why in its log and labels the job (`start-error`), so a stuck queue explains itself in Slack instead of needing an operator's terminal.
 
 ## Secrets
 

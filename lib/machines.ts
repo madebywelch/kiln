@@ -57,6 +57,9 @@ export const SNAPSHOTS_OFF_LABEL = { snapshots: "off" } as const;
 export const LAUNCHES_LABEL = "launches";
 /** Board label counting the machines that never got a job's worker running. */
 export const FAILED_STARTS_LABEL = "failed_starts";
+/** What the last machine that failed to start a job's worker said: its setup error, or its worker's last error. */
+export const START_ERROR_LABEL = "start-error";
+const START_ERROR_CHARS = 240;
 export const MAX_FAILED_STARTS = 3;
 /** A machine whose job is still unclaimed after this long never got its worker running. */
 export const STARTUP_GRACE_MS = 10 * 60_000;
@@ -338,7 +341,11 @@ export async function launchMachine(
       : `${spec.repo} is no longer a repo or project in kiln.config.yaml`) ??
     harnessIssue(spec.harness, config) ??
     (failedStarts >= MAX_FAILED_STARTS
-      ? `its worker machine failed to start ${failedStarts} times; see the agent's logs for machines.reconciled`
+      ? `its worker machine failed to start ${failedStarts} times${
+          job.labels[START_ERROR_LABEL]
+            ? `; the last one said: ${job.labels[START_ERROR_LABEL]}`
+            : ", and the last one logged no error"
+        }`
       : null);
   if (reason) {
     await failJob(team, job.id, reason);
@@ -442,6 +449,39 @@ async function jobRoot(team: Board, id: string): Promise<MessageView | undefined
 }
 
 const isRunning = (machine: Machine) => ["ready", "idle", "running"].includes(machine.state);
+
+/**
+ * Why a machine never got its job's worker running, from the end of its worker log: the worker's last event
+ * that names a fix or an error. Undefined when it logged none. Lines that aren't the worker's JSON (setup
+ * output) are skipped; a failed setup says why in boat's setupError instead.
+ */
+export function startError(log: string): string | undefined {
+  for (const line of log.split("\n").reverse()) {
+    let event: { event?: unknown; error?: unknown; fix?: unknown; message?: unknown };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof event.event !== "string") continue;
+    const said = [event.fix, event.error, event.message].find((field) => typeof field === "string");
+    if (typeof said === "string") return `${event.event}: ${said}`;
+  }
+  return undefined;
+}
+
+/** A failed start's error, one line and short enough for a label. Undefined when the machine said nothing. */
+async function failedStartError(boat: Boat, machine: Machine): Promise<string | undefined> {
+  let said = machine.setupError ?? undefined;
+  if (!said && isRunning(machine)) {
+    said = await boat
+      .run(machine.id, `tail -n 50 ~/${WORKER_LOG_PATH} 2>/dev/null || true`)
+      .then(startError, () => undefined);
+  }
+  if (!said) return undefined;
+  const line = said.replace(/[\p{Cc}]+/gu, " ").trim();
+  return line.length > START_ERROR_CHARS ? `${line.slice(0, START_ERROR_CHARS - 1)}…` : line;
+}
 const since = (job: MessageView, label: string) => Date.parse(job.labels[label] ?? "") || undefined;
 const waitsForInference = (job: MessageView) =>
   job.task?.state === "blocked" && job.task.blocked?.kind === INFERENCE_KIND;
@@ -702,6 +742,8 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
         await boat.stopMachine(machine.id);
         result.stopped.push({ machine: machine.id, job: jobId, why: action.why });
       } else {
+        // Before the delete, while its log can still be read.
+        const said = action.failedStart && job ? await failedStartError(boat, machine) : undefined;
         await boat.deleteMachine(machine.id);
         result.deleted.push({ machine: machine.id, job: jobId, why: action.why });
         if (job && job.labels[RESUME_LABEL] !== undefined) {
@@ -710,8 +752,13 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
         }
         if (action.failedStart && job) {
           await team.label(jobId, {
-            set: { [FAILED_STARTS_LABEL]: String(Number(job.labels[FAILED_STARTS_LABEL] ?? 0) + 1) },
+            set: {
+              [FAILED_STARTS_LABEL]: String(Number(job.labels[FAILED_STARTS_LABEL] ?? 0) + 1),
+              ...(said ? { [START_ERROR_LABEL]: said } : {}),
+            },
+            ...(said ? {} : { unset: [START_ERROR_LABEL] }),
           });
+          log("machines.start_failed", { job: jobId, machine: machine.id, error: said ?? null });
         }
       }
     } catch (error) {

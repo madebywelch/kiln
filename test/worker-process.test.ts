@@ -227,3 +227,39 @@ it("hands a running job back to the queue when stopped", async () => {
   expect(message.task?.state).toBe("ready");
   expect(message.labels[REPORT_LABEL]).toBeUndefined();
 }, 60_000);
+
+it("says the board refused its token, rather than that the job was someone else's, and exits 1", async () => {
+  const job = await postJob(team, { ...spec, title: "Snow with a bad token" });
+  // A worker as the agent launches one, with a token the board doesn't know.
+  let output = "";
+  const child = spawn(process.execPath, [join(repoRoot, "worker", "main.ts")], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      BOARD_URL: boardUrl,
+      BOARD_TOKEN: "not-a-token-the-board-issued",
+      BOARD_PROFILE: "claude",
+      WORKER_HARNESS: "claude",
+      KILN_JOB_ID: job.id,
+      KILN_REPO: JSON.stringify({ key: "web", repos: [{ key: "web", github: "acme/web" }] }),
+      GH_TOKEN: "test",
+      INFERENCE_BASE_URL: "https://llm.example.com",
+      INFERENCE_API_KEY: "sk-endpoint",
+      WORK_DIR: join(root, "work-refused"),
+      PATH: `${join(root, "bin")}:${process.env.PATH}`,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout?.on("data", (chunk) => {
+    output += chunk;
+  });
+  child.stderr?.on("data", (chunk) => {
+    output += chunk;
+  });
+  expect(await exited(child)).toBe(1);
+  expect(output).toContain('"event":"job.claim_refused"');
+  expect(output).toContain("WORKER_BOARD_TOKEN");
+  expect(output).not.toContain('"event":"job.unavailable"');
+  const { message } = await team.thread(job.id, { limit: 1 });
+  expect(message.task?.state).toBe("ready");
+}, 60_000);

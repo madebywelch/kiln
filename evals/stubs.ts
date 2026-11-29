@@ -31,6 +31,39 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
     tool: "prioritize_job",
     outcome: { response: { job: "#b799fe5c", state: "ready", priority: true } },
   },
+  {
+    id: "list-machines",
+    tool: "list_machines",
+    outcome: {
+      response: {
+        machines: [
+          {
+            machine: "bx_uz66699h",
+            job: "#b799fe5c",
+            jobState: "ready",
+            harness: "claude",
+            state: "idle",
+            setup: "done",
+            minutes: 7,
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: "machine-log",
+    tool: "machine_log",
+    outcome: {
+      response: {
+        machine: "bx_uz66699h",
+        job: "#b799fe5c",
+        log: [
+          '{"event":"worker.ready","task":"msg_b799fe5c-0000-4000-8000-000000000000_1"}',
+          '{"event":"job.claim_refused","code":"forbidden","error":"Not authorized","fix":"the board refused this worker\'s token: set WORKER_BOARD_TOKEN on the agent\'s Vercel project to a Vercel token with access to the team, then pnpm run deploy"}',
+        ].join("\n"),
+      },
+    },
+  },
   { id: "wish", tool: "wish", outcome: { response: { wish: "#1a2b3c4d", summary: "x", state: "ready" } } },
   { id: "list-wishes", tool: "list_wishes", outcome: { response: { wishes: [] } } },
   { id: "history", tool: "slack_history", outcome: { response: { channel: "C0123", messages: [] } } },
@@ -103,6 +136,7 @@ export type JobInput = {
   effort?: string;
   files?: string[];
   pull_request?: number;
+  stack_on?: number;
 };
 
 export const asJob = (input: unknown) => (input ?? {}) as JobInput;

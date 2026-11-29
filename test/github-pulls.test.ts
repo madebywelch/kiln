@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectRepo } from "../lib/deployment.ts";
-import { PullRequestError, pullRequestRepo, pullToContinue } from "../lib/github-pulls.ts";
+import { openPullBranch, PullRequestError, pullRequestRepo } from "../lib/github-pulls.ts";
 
 const web = { key: "web", github: "acme/web", description: "the website" } satisfies ProjectRepo;
 const api = {
@@ -27,10 +27,10 @@ function github(status: number, body: unknown) {
   return { calls, fetchFn };
 }
 
-describe("pullToContinue", () => {
+describe("openPullBranch", () => {
   it("returns an open pull request's branch and head, asked with the agent's token", async () => {
     const { calls, fetchFn } = github(200, open);
-    await expect(pullToContinue("tok", web, 12, fetchFn)).resolves.toEqual({
+    await expect(openPullBranch("tok", web, 12, "continue", fetchFn)).resolves.toEqual({
       repo: "web",
       number: 12,
       branch: "octo/fix-ci",
@@ -46,7 +46,7 @@ describe("pullToContinue", () => {
 
   it("refuses without a token, before asking GitHub", async () => {
     const { calls, fetchFn } = github(200, open);
-    await expect(pullToContinue(undefined, web, 12, fetchFn)).rejects.toThrow(/no GitHub token/);
+    await expect(openPullBranch(undefined, web, 12, "continue", fetchFn)).rejects.toThrow(/no GitHub token/);
     expect(calls).toEqual([]);
   });
 
@@ -66,16 +66,38 @@ describe("pullToContinue", () => {
     ["the base branch", 200, { ...open, head: { ...open.head, ref: "main" } }, /base branch/],
   ])("refuses %s", async (_, status, body, error) => {
     const { fetchFn } = github(status, body);
-    const refusal = pullToContinue("tok", web, 12, fetchFn);
+    const refusal = openPullBranch("tok", web, 12, "continue", fetchFn);
     await expect(refusal).rejects.toThrow(PullRequestError);
     await expect(refusal).rejects.toThrow(error);
   });
 
+  it.each([
+    ["merged", { ...open, state: "closed", merged: true }, /start the job without stack_on/],
+    ["closed", { ...open, state: "closed" }, /stack only on an open pull request/],
+    ["a fork's", { ...open, head: { ...open.head, repo: { full_name: "octo/web" } } }, /can't stack on/],
+    ["the base branch's", { ...open, head: { ...open.head, ref: "main" } }, /without stack_on/],
+  ])("tells a stacking job what to do with a %s pull request", async (_, body, error) => {
+    await expect(openPullBranch("tok", web, 12, "stack", github(200, body).fetchFn)).rejects.toThrow(error);
+  });
+
+  it("returns the same branch and head to stack on as to continue", async () => {
+    await expect(openPullBranch("tok", web, 12, "stack", github(200, open).fetchFn)).resolves.toEqual({
+      repo: "web",
+      number: 12,
+      branch: "octo/fix-ci",
+      head: "a1b2c3d4",
+    });
+  });
+
   it("checks against the repo's own base branch", async () => {
     const onApi = { ...open, head: { ...open.head, ref: "trunk", repo: { full_name: "acme/api" } } };
-    await expect(pullToContinue("tok", api, 3, github(200, onApi).fetchFn)).rejects.toThrow(/base branch/);
+    await expect(openPullBranch("tok", api, 3, "continue", github(200, onApi).fetchFn)).rejects.toThrow(
+      /base branch/,
+    );
     const onMain = { ...onApi, head: { ...onApi.head, ref: "main" } };
-    await expect(pullToContinue("tok", api, 3, github(200, onMain).fetchFn)).resolves.toMatchObject({
+    await expect(
+      openPullBranch("tok", api, 3, "continue", github(200, onMain).fetchFn),
+    ).resolves.toMatchObject({
       branch: "main",
     });
   });
@@ -88,7 +110,9 @@ describe("pullRequestRepo", () => {
   });
 
   it("refuses an investigate job, an unnamed project repo, or one outside the project", () => {
-    expect(() => pullRequestRepo([web], "investigate", undefined)).toThrow(/only a change job/);
+    expect(() => pullRequestRepo([web], "investigate", undefined)).toThrow(
+      /only a change job builds on a pull request/,
+    );
     expect(() => pullRequestRepo([web, api], "change", undefined)).toThrow(/\(pull_request_repo\): web, api/);
     expect(() => pullRequestRepo([web], "change", "api")).toThrow(
       /isn't one of this project's repos \(web\)/,

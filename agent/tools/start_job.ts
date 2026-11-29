@@ -12,7 +12,7 @@ import {
 } from "../../lib/config.ts";
 import { configuredProjects } from "../../lib/deployment.ts";
 import { drivePath } from "../../lib/drive.ts";
-import { pullRequestRepo, pullToContinue } from "../../lib/github-pulls.ts";
+import { openPullBranch, PullRequestError, pullRequestRepo } from "../../lib/github-pulls.ts";
 import { collectJobFiles } from "../../lib/job-files.ts";
 import {
   askerOfSession,
@@ -61,7 +61,10 @@ export default defineDynamic(() => {
       "Hand work on a repo to the worker pool, each job in a fresh clone. A change job commits to its own",
       "branch and opens a draft pull request, or, given `pull_request`, adds its commits to that open pull",
       "request so the same one stays open (fixing its CI, a conflict, or a follow-up), keeping its review, labels,",
-      "and draft or ready state: use that rather than a new job whose pull request replaces it. An investigate job only reports. The result comes back to this",
+      "and draft or ready state: use that rather than a new job whose pull request replaces it. Given `stack_on`, it",
+      "starts from that open pull request's branch instead of main and its own pull request targets it, showing only",
+      "its own commits: for work that needs another pull request's changes before it merges. When that one merges,",
+      "kiln moves the stacked pull request onto the base branch by itself. An investigate job only reports. The result comes back to this",
       "thread when the job settles. A project is several repos cloned side by side: a job on it can change any",
       "of them, and each one it changes gets its own draft pull request. Pick the project even when the work",
       "touches only one of its repos.",
@@ -143,23 +146,43 @@ export default defineDynamic(() => {
           "Change jobs only: the number of an open pull request on one of this repo's or project's repos to add to. " +
             "The job checks out its branch, builds on it, and pushes there; it never force-pushes it.",
         ),
+      stack_on: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          "Change jobs only: the number of an open pull request, on one of this repo's or project's repos, whose " +
+            "changes this work needs before it merges. The job's branch starts from that pull request's branch, and " +
+            "its own pull request targets it. Not with pull_request. If that pull request merged already, start " +
+            "from main instead: leave this out.",
+        ),
       pull_request_repo: z
         .string()
         .optional()
         .describe(
-          "For a project: which of its repos (by key) the pull request is on. Not needed for a single repo.",
+          "For a project: which of its repos (by key) the pull request (pull_request or stack_on) is on. Not " +
+            "needed for a single repo.",
         ),
     }),
     label: { start: ({ repo, title }) => `Start job on ${repo}: ${title}` },
     async execute(input, ctx) {
       const selection = resolveSelection(input.repo, input.kind, input, repos);
-      const continues = input.pull_request
-        ? await pullToContinue(
-            agentGitHubToken(process.env),
-            pullRequestRepo(repos[input.repo]?.repos ?? [], input.kind, input.pull_request_repo),
-            input.pull_request,
-          )
-        : undefined;
+      if (input.pull_request && input.stack_on)
+        throw new PullRequestError(
+          "pass pull_request to add to a pull request, or stack_on to start from one, not both",
+        );
+      const pull = async (number: number | undefined, use: "continue" | "stack") =>
+        number
+          ? await openPullBranch(
+              agentGitHubToken(process.env),
+              pullRequestRepo(repos[input.repo]?.repos ?? [], input.kind, input.pull_request_repo),
+              number,
+              use,
+            )
+          : undefined;
+      const continues = await pull(input.pull_request, "continue");
+      const stackedOn = await pull(input.stack_on, "stack");
       const here = slackHere(ctx);
       const asker = askerOfSession(ctx.session.auth);
       const files = await collectJobFiles(input.files ?? [], {
@@ -184,6 +207,7 @@ export default defineDynamic(() => {
           priority: input.priority,
           secrets: input.secrets,
           ...(continues ? { continues } : {}),
+          ...(stackedOn ? { stackedOn } : {}),
         },
         files,
       );
@@ -195,6 +219,7 @@ export default defineDynamic(() => {
         secrets: job.secrets,
         reportsTo: reportsTo(job.origin, here),
         ...(continues ? { continues: `#${continues.number} (${continues.branch})` } : {}),
+        ...(stackedOn ? { stackedOn: `#${stackedOn.number} (${stackedOn.branch})` } : {}),
         ...(files.length ? { files: files.map((file) => file.name) } : {}),
       };
     },

@@ -377,6 +377,94 @@ describe("continuing a pull request", () => {
   });
 });
 
+describe("stacking on a pull request", () => {
+  const PARENT = "octo/add-the-table";
+
+  /** An open pull request's branch on the remote, one commit past main: the work this job builds on. */
+  async function parentBranch(): Promise<string> {
+    const seed = join(root, "parent-seed");
+    git(["clone", "--quiet", remote, seed]);
+    git(["switch", "--quiet", "-c", PARENT], seed);
+    await writeFile(join(seed, "table.sql"), "create table audit ();\n");
+    git(["add", "-A"], seed);
+    git(["commit", "--quiet", "-m", "Add the table"], seed);
+    git(["push", "--quiet", "origin", PARENT], seed);
+    return git(["rev-parse", "HEAD"], seed);
+  }
+  const stacking = (head: string): JobSpec => ({
+    ...spec,
+    stackedOn: { repo: "web", number: 12, branch: PARENT, head },
+  });
+
+  it("starts its own branch from the pull request's and opens its pull request against it", async () => {
+    const head = await parentBranch();
+    const job = await postJob(team, stacking(head));
+    const { outcome, record } = await work({ mode: "change" });
+    expect(outcome).toMatchObject({
+      kind: "completed",
+      result: "Draft PR: https://github.com/acme/web/pull/7",
+    });
+    // Its own branch, holding the parent's commit and its own on top.
+    expect(remoteFiles(BRANCH)).toEqual(expect.arrayContaining(["table.sql", "theme.css"]));
+    expect(git(["--git-dir", remote, "rev-parse", `${BRANCH}~1`])).toBe(head);
+    // The parent's branch is untouched.
+    expect(git(["--git-dir", remote, "rev-parse", PARENT])).toBe(head);
+    expect(pullRequests).toEqual([expect.objectContaining({ head: BRANCH, base: PARENT })]);
+    expect(record.stdin).toContain(`starts from ${PARENT}, the branch of pull request #12`);
+    expect((await rootOf(job.id)).labels[BRANCH_LABEL]).toBe(BRANCH);
+  });
+
+  it("counts only its own commits: none means no pull request", async () => {
+    await postJob(team, stacking(await parentBranch()));
+    const { outcome } = await work({ mode: "nothing" });
+    expect(outcome).toMatchObject({ kind: "completed", result: "No changes made." });
+    expect(pullRequests).toEqual([]);
+  });
+
+  it("fails, rather than starting from main without the work, when the branch it stacks on is gone", async () => {
+    const head = await parentBranch();
+    git(["--git-dir", remote, "branch", "-D", PARENT]);
+    await postJob(team, stacking(head));
+    const { outcome, record } = await work({ mode: "change" });
+    expect(outcome).toMatchObject({ kind: "failed" });
+    expect(JSON.stringify(outcome)).toContain("Start the job again without stack_on");
+    expect(record.args).toEqual([]);
+  });
+
+  it("stacks only the named repo of a project; the others start from their base branch", async () => {
+    const head = await parentBranch();
+    const api = join(root, "api.git");
+    git(["init", "--quiet", "--bare", "-b", "main", api]);
+    const seed = join(root, "api-seed");
+    git(["clone", "--quiet", api, seed]);
+    await writeFile(join(seed, "README.md"), "# api\n");
+    git(["add", "-A"], seed);
+    git(["commit", "--quiet", "-m", "init"], seed);
+    git(["push", "--quiet", "origin", "HEAD:main"], seed);
+    await postJob(team, { ...stacking(head), repo: "app" });
+    const { outcome, record } = await work({
+      mode: "project",
+      registry: {
+        app: {
+          repos: [
+            { key: "web", github: "acme/web" },
+            { key: "api", github: "acme/api" },
+          ],
+        },
+      },
+      cloneUrl: (github) => (github === "acme/api" ? api : remote),
+    });
+    expect(outcome).toMatchObject({ kind: "completed" });
+    expect(record.stdin).toContain(`In \`web/\`, ${BRANCH} starts from ${PARENT}`);
+    expect(pullRequests).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ github: "acme/web", base: PARENT }),
+        expect.objectContaining({ github: "acme/api", base: "main" }),
+      ]),
+    );
+  });
+});
+
 describe("pushing", () => {
   /** Makes the remote refuse the next `times` pushes, as GitHub does now and then with "(failed)". */
   function refusePushes(times: number) {

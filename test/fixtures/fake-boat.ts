@@ -20,6 +20,8 @@ export interface FakeMachine {
   commands: { command: string; detached: boolean }[];
   /** Folders made by `mkdir`, which the agent uses as once-per-resume markers. */
   folders: Set<string>;
+  /** Its worker log, which a `tail` of ~/.kiln/worker.log answers with. */
+  log?: string;
   resumes: number;
 }
 
@@ -124,6 +126,7 @@ export class FakeBoat {
             machine.folders.add(folder);
             return ok({ exitCode: 0, stdout: fresh ? "start\n" : "started\n" });
           }
+          if (/^tail .*worker\.log/.test(body.command)) return ok({ exitCode: 0, stdout: machine.log ?? "" });
           return ok({ exitCode: 0, stdout: "" });
         }
       }

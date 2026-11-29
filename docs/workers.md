@@ -8,7 +8,7 @@ Workers run Claude Code or Codex on the deployment's inference endpoint (`INFERE
 
 1. **Launch.** `start_job` posts the job and asks boat for a machine right away. A schedule on the agent checks every minute as well, so a launch that failed is retried. The machine starts in the repo's own boat environment, so it gets that repo's secrets and no other's.
 2. **Setup**, about 20 seconds. The setup script downloads kiln at the commit the agent was deployed from, installs the worker's dependencies, and starts the worker. The worker reads its settings file (`~/.kiln/worker.json`, mode 600) into its environment and deletes it.
-3. **The job.** The worker claims its job by ID, with a 5-minute lease it renews every 100 seconds. It replies "Started by claude: claude opus/high on owner/repo." in the job's thread. On a resumed machine it continues the kept work (see "Kept work"); otherwise it clones the repo and creates the job's branch from the base branch, or from that branch on the remote if an earlier run of the job pushed it. The branch is `<login>/<title>`: the GitHub account behind `GH_TOKEN`, then the title's first words, up to 40 characters. When that name is already a branch on the remote, the job's reference is added (`octocat/add-snow-b799fe5c`), since the worker force-pushes its branch. The first run labels the job `branch=<name>`, and every later run uses it. For a project, it clones each of the project's repos into a subfolder named by its key, creates the branch in each, and runs the CLI from the folder above them; afterwards it pushes each repo the CLI committed to and opens a draft PR for each. It downloads the files the agent attached to the job's task into `.kiln/inputs/` (excluded from git, as all of `.kiln/` is), so a file goes into the repo only where the CLI copies it. Then it runs the CLI with the brief, the earlier replies in the job's thread, the house rules (`worker/instructions.md`), and the rules for finishing.
+3. **The job.** The worker claims its job by ID, with a 5-minute lease it renews every 100 seconds. It replies "Started by claude: claude opus/high on owner/repo." in the job's thread. On a resumed machine it continues the kept work (see "Kept work"); otherwise it clones the repo and creates the job's branch from the base branch, or from that branch on the remote if an earlier run of the job pushed it. The branch is `<login>/<title>`: the GitHub account behind `GH_TOKEN`, then the title's first words, up to 40 characters. When that name is already a branch on the remote, the job's reference is added (`octocat/add-snow-b799fe5c`), since the worker force-pushes its branch. The first run labels the job `branch=<name>`, and every later run uses it. A job stacked on an open pull request (`stack_on`, label `stacked-on=<repo>#<number>@<head>:<branch>`) creates its branch from that pull request's branch instead of the base, and its draft PR targets that branch; if the branch is gone from the remote, the pull request merged or closed and the job fails at once rather than start from main without the work it was told it has. For a project, it clones each of the project's repos into a subfolder named by its key, creates the branch in each, and runs the CLI from the folder above them; afterwards it pushes each repo the CLI committed to and opens a draft PR for each. It downloads the files the agent attached to the job's task into `.kiln/inputs/` (excluded from git, as all of `.kiln/` is), so a file goes into the repo only where the CLI copies it. Then it runs the CLI with the brief, the earlier replies in the job's thread, the house rules (`worker/instructions.md`), and the rules for finishing.
 4. **Settle.** For a change, the worker commits anything left uncommitted, pushes the branch, and opens a draft PR. Its description is the one the CLI wrote for the repo's reviewers in `.kiln/pr.md` (or `.kiln/pr-<repo>.md` in a project), never committed; without one, the CLI's report. The CLI is told to keep it under 250 words and follow the repo's pull request template if it has one: what changed and why, what a reviewer needs that the diff doesn't show, and how it was verified. Dropped approaches, costs, and environment trouble go in the report instead. kiln adds nothing to it; the job's result links the PR. It replies with the report and attaches the files the CLI left in `.kiln/artifacts/`, subfolders included and kept as paths (10 files, 25 MB each; the update names any left out), plus the whole report as `full-report.md` when it is longer than the 6,000 characters a job update carries, which the agent posts in the thread and saves in its drive under `jobs/<id>/`. It labels the job `report=pending`, completes, fails, or blocks the task, and exits.
 5. **Delete or stop.** The next minute's check deletes the machine, or stops it when the job's work is kept. Every machine also has its own deadline, the job timeout plus 30 minutes after it starts or resumes. If nothing acts first, boat stops it at the deadline, keeping its disk; the check then deletes it once its job is over.
 
@@ -76,6 +76,8 @@ pnpm workers:status              # every job machine: harness, state, setup, age
 pnpm workers:logs <job id>       # a running machine's worker log
 ```
 
+The agent sees the same in Slack, with `list_machines` and `machine_log` (`lib/machine-logs.ts`). Both only read, and only the worker's own log (`~/.kiln/worker.log`), which the worker already masks for the job's secrets; the agent's tool also hides its own credentials' values. The coding CLI's log isn't masked until its run ends, so neither reads it.
+
 Machines are deleted with their jobs, so the logs of a finished job are gone; its thread on the board (`pnpm exec vb read <job id>`) keeps the report and the output's tail.
 
 ## Inference
@@ -127,9 +129,26 @@ Codex runs on the inference endpoint's OpenAI Responses API, at the same host's 
 
 Two things Claude jobs have that Codex jobs don't yet (see [open-questions.md](open-questions.md)): a rate-limited Codex job fails rather than waiting for inference, and paused or failed Codex work restarts from its brief rather than continuing its session.
 
+## Pull request updates
+
+Once a completed change job's report is delivered, its pull requests are watched (`lib/pull-watch.ts`, the `pull-requests` schedule, every minute): one GraphQL request reads every watched pull request's state, head, checks, mergeability, reviews, and comments. What changed since the last look reaches the agent once, as one turn in the job's thread, as the job's asker, and the agent may end it without a reply. The label `watch` on the job keeps what was told: each pull request's last head, CI, conflict, and newest review or comment.
+
+| GitHub says | Told by default (`pullRequestEvents` in `lib/config.ts`) |
+|---|---|
+| A check failed on the head (once per head), with the failed checks' names | yes |
+| A merge conflict with the base appeared | yes |
+| A person reviewed or commented (bots left out), with what they said | yes |
+| Closed without merging | yes, and watching ends |
+| All checks passed (once per head) | no: ask the agent for a check-back |
+| Merged | no, and watching ends |
+
+Every update costs an agent turn, so the default tells only what may need someone to act. Watching also ends when a later job takes the pull request over (`continues`: the newest job watching a pull request owns it) and after 30 days.
+
+**Stacked pull requests.** When the pull request a stacked job's pull request targets merges, the schedule retargets the stacked one to that pull request's base and calls GitHub's update-branch, which merges the base into it on GitHub's side: no clone, no model, nothing force-pushed. The agent hears that it moved, or that the merge conflicts and a change job continuing the pull request will fix it. A pull request someone already retargeted is left alone; one stacked on a pull request closed without merging is left targeting it, and the agent hears that too.
+
 ## GitHub credentials
 
-The agent has GitHub too: `gh` and `git` in its sandbox, for checking PRs and CI and for merging when you ask. Its token is `KILN_GH_TOKEN` on the Vercel project, or `WORKER_GH_TOKEN` when that is unset. The token never enters the sandbox: on Vercel, the sandbox firewall adds it to requests to `api.github.com` and `github.com` (`agent/sandbox/sandbox.ts`), and the sandbox's own `GH_TOKEN` is a placeholder. Merging needs Contents and Pull requests write; reading CI needs Actions and Checks read. A session's sandbox keeps the token it was created with, so a new token reaches new threads.
+The agent has GitHub too: `gh` and `git` in its sandbox, for checking PRs and CI and for merging when you ask, and its function watches job pull requests. Its token is `KILN_GH_TOKEN` on the Vercel project, or `WORKER_GH_TOKEN` when that is unset. The token never enters the sandbox: on Vercel, the sandbox firewall adds it to requests to `api.github.com` and `github.com` (`agent/sandbox/sandbox.ts`), and the sandbox's own `GH_TOKEN` is a placeholder. Merging and restacking need Contents and Pull requests write; reading CI needs Actions, Checks, and Commit statuses read. A session's sandbox keeps the token it was created with, so a new token reaches new threads.
 
 The coding CLI runs with permission prompts off, so it gets none of the worker's credentials. Its environment has no `GH_TOKEN` and no `BOARD_TOKEN`, and the settings file is deleted before it starts. Only the worker pushes and opens pull requests. Set `WORKER_HARNESS_GH_TOKEN` to a read-only token (Actions, Contents, Pull requests, Issues: read) if jobs should read CI runs and issues with `gh`. The CLI sees it as its `GH_TOKEN`.
 
@@ -146,7 +165,7 @@ Planned, not built: replace the personal token with a GitHub App.
 
 ## Troubleshooting
 
-Agent logs (`pnpm exec vercel logs`) carry the `machines.*` events. A machine's own log is `pnpm workers:logs <job id>`.
+Agent logs (`pnpm exec vercel logs`) carry the `machines.*` and `pull_requests.*` events. A machine's own log is `pnpm workers:logs <job id>`, or ask the agent: it reads it with `machine_log`.
 
 | Log | Means |
 |---|---|
@@ -154,6 +173,9 @@ Agent logs (`pnpm exec vercel logs`) carry the `machines.*` events. A machine's 
 | `machines.launch_failed` | boat refused the machine; the error says why. The next minute retries. |
 | `machines.reconciled` with `deleted ... setup failed` | The setup script failed; `setupError` says where. Often an undeployed commit: deploy with `pnpm run deploy`. |
 | `machines.job_failed` | The job can't run on kiln as configured; the reason is in its thread. |
+| `machines.start_failed` | A machine never got its job's worker running, so it was replaced. `error` is its setup error or its worker's last logged error, also labeled `start-error` on the job (`startError` in `job_details`). After 3, the job fails with it as the reason. |
+| `job.claim_refused` in a machine's log | The board refused the worker's token, so no machine can claim any job. Set `WORKER_BOARD_TOKEN` to a Vercel token with access to the team, then `pnpm run deploy`. |
+| `pull_requests.failed` | The watch couldn't read GitHub, most often a token without GraphQL or Checks access; the next minute tries again. Nobody is told anything meanwhile. |
 | A job failed with `invalid_json_schema` | The model's provider refused one of the repo's MCP tool schemas. OpenAI models reject regex lookaround, which zod's `.email()` produces. Run that repo's jobs on claude (`defaults` in `kiln.config.yaml`), or loosen the schema in the MCP server. |
 | `config.invalid` in a machine's log | A worker setting is missing or malformed; the field is named. |
 | `job.unavailable` in a machine's log | Another machine had the job, or it was canceled before this one came up. Harmless. |
