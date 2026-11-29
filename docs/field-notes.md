@@ -29,6 +29,7 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - boat's machines ship Codex (0.172 on 2026-11-27) with a `~/.codex/config.toml` that boat manages, holding only its computer-use MCP server: no model provider, no login. kiln's `-c` overrides sit on top of it.
 - It gives a stdio MCP server 10 seconds to start (`mcp_servers.<id>.startup_timeout_sec`) and each tool call 60 (`tool_timeout_sec`).
 - `-c model_provider="kiln"` with `model_providers.kiln.{base_url, env_key, wire_api="responses"}` runs `codex exec` on any OpenAI Responses endpoint with an API key, no `auth.json` needed. Checked against the deployment's endpoint with `gpt-6.2-sol`: `codex exec` printed `provider: kiln` and `model: gpt-6.2-sol` and answered.
+- `-p <name>` layers `$CODEX_HOME/<name>.config.toml` over `config.toml`: checked on 0.172, `codex -p kiln mcp list` showed boat's server and the profile's, and a stdio server from the profile got its `env`. That is how a job's MCP servers reach Codex without its command line.
 - An endpoint that is Anthropic-compatible for Claude can serve OpenAI models through the same Messages API too, translating them. Claude Code could drive a GPT model that way, but Codex is the CLI GPT models are tuned for, so kiln uses the endpoint's Responses API for them.
 
 ## Vercel

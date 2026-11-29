@@ -24,7 +24,14 @@ import {
   WAIT_UNTIL_LABEL,
 } from "../lib/jobs.ts";
 import { type Exec, exec } from "../worker/exec.ts";
-import { claudeReport, harnessInvocation, opencodeReport, resolveMcp, topEffort } from "../worker/harness.ts";
+import {
+  claudeReport,
+  harnessInvocation,
+  mcpFilePath,
+  opencodeReport,
+  resolveMcp,
+  topEffort,
+} from "../worker/harness.ts";
 import {
   buildPrompt,
   CLAIM_LOST,
@@ -122,6 +129,7 @@ interface RunOptions {
   mask?: Mask;
   sessionLogs?: string[];
   answerWaitMs?: number;
+  codexHome?: string;
   /** Runs before each command the worker runs, as when someone pushes while the job works. */
   beforeExec?: (command: string, args: readonly string[]) => void;
 }
@@ -130,10 +138,10 @@ interface Record_ {
   args: string[];
   stdin: string;
   head?: string;
+  mcp?: { path: string; text: string; mode: number } | null;
   env: {
     GH_TOKEN: string | null;
     BOARD_TOKEN: string | null;
-    OPENCODE_CONFIG_CONTENT?: string | null;
     ANTHROPIC_BASE_URL?: string | null;
     ANTHROPIC_API_KEY?: string | null;
     INFERENCE_API_KEY?: string | null;
@@ -149,7 +157,12 @@ async function work(
     options.beforeExec?.(command, args);
     return exec(command, args, {
       ...execOptions,
-      env: { ...(execOptions.env ?? process.env), FAKE_MODE: options.mode, FAKE_RECORD: recordFile },
+      env: {
+        ...(execOptions.env ?? process.env),
+        FAKE_MODE: options.mode,
+        FAKE_RECORD: recordFile,
+        ...(options.codexHome ? { CODEX_HOME: options.codexHome } : {}),
+      },
     });
   };
   const outcome = await runJob({
@@ -177,6 +190,7 @@ async function work(
     ...(options.mask ? { mask: options.mask } : {}),
     ...(options.sessionLogs ? { sessionLogs: options.sessionLogs } : {}),
     ...(options.answerWaitMs ? { answerWaitMs: options.answerWaitMs } : {}),
+    ...(options.codexHome ? { codexHome: options.codexHome } : {}),
   });
   let record: Record_ = { args: [], stdin: "", env: { GH_TOKEN: null, BOARD_TOKEN: null } };
   try {
@@ -892,7 +906,10 @@ describe("secrets in a job's output", () => {
     const report = (await team.thread(job.id, { limit: 10 })).replies.at(-1);
     expect(report?.text).not.toContain("s3cret-Passw0rd");
     expect(report?.text).toContain("Could not parse [DB_URL hidden].");
-    expect(report?.text).toMatch(/^\*\*Secrets hidden:\*\* the value of DB_URL appeared/);
+    expect(report?.text).toMatch(/^\*\*Secrets hidden:\*\* the value of DB_URL \(in [^)]+\) appeared/);
+    const where = /DB_URL \(in ([^)]+)\)/.exec(report?.text ?? "")?.[1]?.split(", ");
+    expect(where).toEqual(expect.arrayContaining(["the CLI's output", "the CLI's session", "its report"]));
+    expect(where?.some((place) => place.startsWith("returned file "))).toBe(true);
     const notes = await (await team.download(report?.attachments[0]?.id ?? "")).text();
     expect(notes).toBe("url was [DB_URL hidden]\n");
     expect(await readFile(join(sessions, "s.jsonl"), "utf8")).toBe('{"text":"[DB_URL hidden]"}\n');
@@ -981,7 +998,7 @@ describe("house rules and MCP servers", () => {
       model: "openai/gpt-6-luna-fast",
     });
     const { record } = await work({ mode: "nothing", mcpServers: servers });
-    expect(JSON.parse(record.env.OPENCODE_CONFIG_CONTENT ?? "{}")).toEqual({
+    expect(JSON.parse(record.mcp?.text ?? "{}")).toEqual({
       mcp: {
         linear: {
           type: "remote",
@@ -992,6 +1009,25 @@ describe("house rules and MCP servers", () => {
       },
     });
     delete process.env.TEST_LINEAR_KEY;
+  });
+
+  it("keeps MCP secrets off the CLI's command line: an owner-only file for the run, deleted after", async () => {
+    process.env.TEST_DEVICES_KEY = "dev_sk_0123456789abcdef";
+    const servers: Record<string, McpServer> = {
+      devices: { command: "devices-mcp", env: { DEVICES_API_KEY: "${TEST_DEVICES_KEY}" } },
+      docs: { url: "https://docs.example/mcp", headers: { Authorization: "Bearer ${TEST_DEVICES_KEY}" } },
+    };
+    const endpoint = { baseURL: "https://llm.example.com", apiKey: "sk-endpoint" };
+    const codexHome = join(root, "codex-home");
+    for (const harness of ["claude", "codex"] as const) {
+      await postJob(team, { ...spec, kind: "investigate", harness });
+      const { record } = await work({ mode: "nothing", mcpServers: servers, inference: endpoint, codexHome });
+      expect(record.args.join(" ")).not.toContain("dev_sk_0123456789abcdef");
+      expect(record.mcp?.text).toContain("dev_sk_0123456789abcdef");
+      expect(record.mcp?.mode).toBe(0o600);
+      await expect(stat(record.mcp?.path ?? "")).rejects.toThrow(/ENOENT/);
+    }
+    delete process.env.TEST_DEVICES_KEY;
   });
 
   it("pauses a job whose MCP servers need a secret the repo lacks, before running anything", async () => {
@@ -1084,8 +1120,13 @@ describe("harness adapters", () => {
       { TEST_DOCS_KEY: "k1" },
     );
     const selection = { model: undefined, effort: "high" } as const;
-    const claude = harnessInvocation({ ...selection, harness: "claude" }, "p", "/w", "/r", mcp);
-    expect(JSON.parse(claude.args[claude.args.indexOf("--mcp-config") + 1] ?? "")).toEqual({
+    const claude = harnessInvocation({ ...selection, harness: "claude" }, "p", "/w", "/r", {
+      servers: mcp,
+      path: "/home/user/.kiln/claude-mcp.json",
+    });
+    expect(claude.args[claude.args.indexOf("--mcp-config") + 1]).toBe("/home/user/.kiln/claude-mcp.json");
+    expect(claude.mcpFile?.path).toBe("/home/user/.kiln/claude-mcp.json");
+    expect(JSON.parse(claude.mcpFile?.text ?? "")).toEqual({
       mcpServers: {
         docs: { type: "http", url: "https://docs.example/mcp", headers: { "X-Key": "k1" } },
         local: { type: "stdio", command: "npx", args: ["-y", "srv"], env: { TOKEN: "k1" } },
@@ -1097,22 +1138,31 @@ describe("harness adapters", () => {
       "p",
       "/w",
       "/r",
-      mcp,
+      { servers: mcp, path: mcpFilePath("codex", { codexHome: "/home/user/.codex", private: "/work/mcp" }) },
       undefined,
       undefined,
       endpoint,
     );
-    expect(codex.args).toEqual(
-      expect.arrayContaining([
-        'mcp_servers.docs.url="https://docs.example/mcp"',
-        'mcp_servers.docs.http_headers={ "X-Key" = "k1" }',
-        'mcp_servers.local.command="npx"',
-        'mcp_servers.local.args=["-y","srv"]',
-        "mcp_servers.local.startup_timeout_sec=60",
-        'mcp_servers.local.env={ "TOKEN" = "k1" }',
-      ]),
+    expect(codex.args.slice(-3)).toEqual(["-p", "kiln", "-"]);
+    expect(codex.mcpFile?.path).toBe("/home/user/.codex/kiln.config.toml");
+    expect(codex.mcpFile?.text).toBe(
+      [
+        '[mcp_servers."docs"]',
+        'url = "https://docs.example/mcp"',
+        'http_headers = { "X-Key" = "k1" }',
+        "",
+        '[mcp_servers."local"]',
+        'command = "npx"',
+        'args = ["-y","srv"]',
+        "startup_timeout_sec = 60",
+        'env = { "TOKEN" = "k1" }',
+        "",
+      ].join("\n"),
     );
-    expect(codex.args).not.toContain("mcp_servers.docs.startup_timeout_sec=60");
+    for (const run of [claude, codex]) expect(run.args.join(" ")).not.toContain("k1");
+    const bare = harnessInvocation({ ...selection, harness: "claude" }, "p", "/w", "/r");
+    expect(bare.args).not.toContain("--mcp-config");
+    expect(bare.mcpFile).toBeUndefined();
     expect(() => resolveMcp({}, ["ghost"], {})).toThrow(/not defined/);
   });
 

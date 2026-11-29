@@ -12,6 +12,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -37,14 +38,22 @@ const mode = process.env.FAKE_MODE ?? "change";
 const seen = {
   GH_TOKEN: process.env.GH_TOKEN ?? null,
   BOARD_TOKEN: process.env.BOARD_TOKEN ?? null,
-  OPENCODE_CONFIG_CONTENT: process.env.OPENCODE_CONFIG_CONTENT ?? null,
   CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null,
   ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL ?? null,
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? null,
   INFERENCE_API_KEY: process.env.INFERENCE_API_KEY ?? null,
 };
+/** The MCP settings file the CLI was pointed at, as it read it: its path, text, and permission bits. */
+const mcpPath = isCodex
+  ? args.includes("-p") && join(process.env.CODEX_HOME ?? "", `${args[args.indexOf("-p") + 1]}.config.toml`)
+  : isOpencode
+    ? process.env.OPENCODE_CONFIG
+    : args.includes("--mcp-config") && args[args.indexOf("--mcp-config") + 1];
+const mcp = mcpPath
+  ? { path: mcpPath, text: readFileSync(mcpPath, "utf8"), mode: statSync(mcpPath).mode & 0o777 }
+  : null;
 if (process.env.FAKE_RECORD) {
-  writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ args, stdin, cwd, head, env: seen }));
+  writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ args, stdin, cwd, head, env: seen, mcp }));
   appendFileSync(
     `${process.env.FAKE_RECORD}.runs`,
     `${JSON.stringify({ args, token: seen.CLAUDE_CODE_OAUTH_TOKEN })}\n`,

@@ -4,6 +4,7 @@
  */
 
 import { access, appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { Attachment, Board, ClaimedTask } from "@vercel/board";
 import { endpointHarnesses, keptMachineDays } from "../lib/config.ts";
@@ -37,7 +38,7 @@ import {
 import type { JobSecretsSettings } from "../lib/machines.ts";
 import { GROUP_MEANING, GROUP_PREFIX } from "../lib/secrets.ts";
 import { type Exec, run } from "./exec.ts";
-import { type HarnessBins, harnessInvocation, MissingSecrets, resolveMcp } from "./harness.ts";
+import { type HarnessBins, harnessInvocation, MissingSecrets, mcpFilePath, resolveMcp } from "./harness.ts";
 import { type Mask, maskBytes, maskFiles, noMask } from "./mask.ts";
 
 export type Logger = (event: string, fields?: Record<string, unknown>) => void;
@@ -110,6 +111,8 @@ export interface JobDeps {
   readonly secrets?: JobSecretsSettings;
   /** Where the coding CLI keeps its own logs and sessions, masked after each run along with the job's logs. */
   readonly sessionLogs?: readonly string[];
+  /** Codex's home, where its MCP profile goes (mcpFilePath). Default: CODEX_HOME, else ~/.codex. */
+  readonly codexHome?: string;
   /** The deployment's inference endpoint (INFERENCE_*), which Claude and Codex jobs run on. */
   readonly inference?: Inference;
   /** How long a job that asks a question and keeps its work waits on its machine for the answer. Default: not at all. */
@@ -296,6 +299,13 @@ function keepFor(outcome: Outcome, progress: Progress): string | undefined {
   return keep ? (progress.session ?? RESUME_DISK) : undefined;
 }
 
+/** Writes a file only its owner can read, in a folder only its owner can list, replacing any earlier one. */
+async function writePrivate(path: string, text: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await rm(path, { force: true });
+  await writeFile(path, text, { mode: 0o600, flag: "wx" });
+}
+
 const exists = (path: string) =>
   access(path).then(
     () => true,
@@ -323,7 +333,8 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
     }
   }
 
-  await maskFiles(deps.mask ?? noMask, [dirname(logFile), ...(deps.sessionLogs ?? [])]);
+  await maskFiles(deps.mask ?? noMask, [dirname(logFile)], "the CLI's output");
+  await maskFiles(deps.mask ?? noMask, deps.sessionLogs ?? [], "the CLI's session");
   const keep = keepFor(outcome, progress);
   const collected =
     outcome.kind === "abandoned" || outcome.kind === "paused"
@@ -495,7 +506,20 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         }
       : {};
   const onEndpoint = endpointHarnesses.includes(spec.harness) ? deps.inference : undefined;
-  const invocation = harnessInvocation(spec, prompt, jobDir, reportFile, mcp, deps.bins, session, onEndpoint);
+  const mcpPath = mcpFilePath(spec.harness, {
+    codexHome: deps.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), ".codex"),
+    private: join(deps.workDir, "mcp"),
+  });
+  const invocation = harnessInvocation(
+    spec,
+    prompt,
+    jobDir,
+    reportFile,
+    { servers: mcp, path: mcpPath },
+    deps.bins,
+    session,
+    onEndpoint,
+  );
   deps.log("job.harness", {
     task: id,
     harness: spec.harness,
@@ -505,6 +529,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     ...(onEndpoint ? { endpoint: new URL(onEndpoint.baseURL).host } : {}),
   });
   const started = Date.now();
+  if (invocation.mcpFile) await writePrivate(invocation.mcpFile.path, invocation.mcpFile.text);
   const result = await exec(invocation.command, invocation.args, {
     cwd: jobDir,
     input: invocation.stdin,
@@ -512,7 +537,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     signal,
     timeoutMs: deps.timeoutMs,
     onOutput: (chunk) => void appendFile(logFile, chunk),
-  });
+  }).finally(() => (invocation.mcpFile ? rm(invocation.mcpFile.path, { force: true }) : undefined));
   progress.harnessRan = true;
   progress.harnessMs = Date.now() - started;
   progress.session = invocation.sessionOf(result.stdout) ?? session;
@@ -946,7 +971,10 @@ async function settle(
       report.length > REPORT_INLINE_CHARS
         ? [{ name: FULL_REPORT_FILE, bytes: new TextEncoder().encode(report) }, ...collected.artifacts]
         : collected.artifacts
-    ).map((file) => ({ ...file, bytes: maskBytes(mask, file.bytes) }));
+    ).map((file) => ({
+      ...file,
+      bytes: maskBytes(mask, file.bytes, `returned file ${artifactPath(file.name)}`),
+    }));
     const skipped = [
       ...collected.skipped,
       ...all
@@ -962,7 +990,7 @@ async function settle(
         skipped.push(`${artifactPath(artifact.name)} (its upload failed)`);
       }
     }
-    const text = mask(replyText(outcome, keep !== undefined, skipped));
+    const text = mask(replyText(outcome, keep !== undefined, skipped), "its report");
     const settled = mask(
       clip(
         outcome.kind === "completed"
@@ -972,11 +1000,17 @@ async function settle(
             : outcome.question,
         MAX_SETTLE_CHARS,
       ),
+      "its report",
     );
-    const hidden = [...mask.hidden].sort();
-    if (hidden.length) log("secrets.hidden", { task: id, names: hidden });
+    const hidden = [...mask.hidden].sort(([a], [b]) => a.localeCompare(b));
+    if (hidden.length)
+      log("secrets.hidden", {
+        task: id,
+        names: hidden.map(([name]) => name),
+        where: Object.fromEntries(hidden.map(([name, where]) => [name, [...where]])),
+      });
     const hiddenNote = hidden.length
-      ? `**Secrets hidden:** the value of ${hidden.join(", ")} appeared in this job's output and was replaced with \`[NAME hidden]\` in everything kiln keeps or posts.\n\n`
+      ? `**Secrets hidden:** the value of ${hidden.map(([name, where]) => `${name} (in ${[...where].join(", ")})`).join("; ")} appeared in this job's output and was replaced with \`[NAME hidden]\` in everything kiln keeps or posts.\n\n`
       : "";
     await board.reply(id, {
       text: clip(`${hiddenNote}${text}`, MAX_REPLY_CHARS),

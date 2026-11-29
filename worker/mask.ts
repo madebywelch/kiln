@@ -15,10 +15,10 @@ const MIN_SECRET_CHARS = 8;
 const TOKEN_RUN = /[A-Za-z0-9+/=_-]{24,}/g;
 
 export interface Mask {
-  /** The text with every secret form replaced by `[NAME hidden]`. */
-  (text: string): string;
-  /** The secrets this mask has hidden so far, by name. */
-  readonly hidden: ReadonlySet<string>;
+  /** The text with every secret form replaced by `[NAME hidden]`; `where` names the text, for `hidden`. */
+  (text: string, where?: string): string;
+  /** The secrets this mask has hidden so far, by name, with where each one appeared. */
+  readonly hidden: ReadonlyMap<string, ReadonlySet<string>>;
   /** The secrets whose values occur in the text, without hiding anything. */
   find(text: string): string[];
 }
@@ -63,13 +63,13 @@ export function secretMask(env: NodeJS.ProcessEnv, names: readonly string[]): Ma
     if (value) for (const form of secretForms(value)) forms.push({ form, name });
   }
   forms.sort((a, b) => b.form.length - a.form.length);
-  const hidden = new Set<string>();
-  const mask = ((text: string) => {
+  const hidden = new Map<string, Set<string>>();
+  const mask = ((text: string, where = "the worker's log") => {
     let out = text;
     for (const { form, name } of forms) {
       if (!out.includes(form)) continue;
       out = out.split(form).join(`[${name} hidden]`);
-      hidden.add(name);
+      hidden.set(name, (hidden.get(name) ?? new Set()).add(where));
     }
     return out;
   }) as Mask;
@@ -86,7 +86,7 @@ export const noMask: Mask = secretMask({}, []);
  * Rewrites each text file under these paths (files or folders, recursively) with its secrets hidden.
  * Binary files, such as a CLI's database, are left alone: rewriting one as text would break it.
  */
-export async function maskFiles(mask: Mask, paths: readonly string[]): Promise<void> {
+export async function maskFiles(mask: Mask, paths: readonly string[], where: string): Promise<void> {
   if (mask.find === noMask.find) return;
   for (const path of paths) {
     let files: string[];
@@ -103,20 +103,24 @@ export async function maskFiles(mask: Mask, paths: readonly string[]): Promise<v
       } catch {
         continue;
       }
-      const masked = maskBytes(mask, bytes);
+      const masked = maskBytes(mask, bytes, where);
       if (masked !== bytes) await writeFile(file, masked);
     }
   }
 }
 
 /** A file's bytes with its secrets hidden, when it is UTF-8 text; other files as they are. */
-export function maskBytes(mask: Mask, bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+export function maskBytes(
+  mask: Mask,
+  bytes: Uint8Array<ArrayBuffer>,
+  where: string,
+): Uint8Array<ArrayBuffer> {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return bytes;
   }
-  const masked = mask(text);
+  const masked = mask(text, where);
   return masked === text ? bytes : new Uint8Array(Buffer.from(masked));
 }

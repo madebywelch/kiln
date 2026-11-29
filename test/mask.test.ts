@@ -13,7 +13,18 @@ describe("secretMask", () => {
     expect(mask(`b64 ${Buffer.from(url).toString("base64")}`)).toBe("b64 [DB_URL hidden]");
     expect(mask("password p@ss-w0rd-long")).toBe("password [DB_URL hidden]");
     expect(mask("password p%40ss-w0rd-long")).toBe("password [DB_URL hidden]");
-    expect([...mask.hidden]).toEqual(["DB_URL"]);
+    expect([...mask.hidden.keys()]).toEqual(["DB_URL"]);
+  });
+
+  it("remembers where each value appeared", () => {
+    const mask = secretMask({ A_KEY: "sk_live_0123456789", B_KEY: "another-long-value" }, ["A_KEY", "B_KEY"]);
+    mask("ps shows sk_live_0123456789", "the CLI's output");
+    mask("report quotes sk_live_0123456789 and another-long-value", "its report");
+    mask("worker saw another-long-value");
+    expect(Object.fromEntries([...mask.hidden].map(([name, where]) => [name, [...where]]))).toEqual({
+      A_KEY: ["the CLI's output", "its report"],
+      B_KEY: ["its report", "the worker's log"],
+    });
   });
 
   it("hides a token printed alone from inside a base64 kubeconfig", () => {
@@ -59,15 +70,18 @@ describe("masking files", () => {
     await writeFile(join(root, "a", "b", "log.jsonl"), `{"key":"${value}"}`);
     const binary = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00]), Buffer.from(value)]);
     await writeFile(join(root, "a", "db.sqlite"), binary);
-    await maskFiles(mask, [join(root, "a"), join(root, "missing")]);
+    await maskFiles(mask, [join(root, "a"), join(root, "missing")], "the CLI's session");
     expect(await readFile(join(root, "a", "b", "log.jsonl"), "utf8")).toBe('{"key":"[KEY hidden]"}');
     expect(await readFile(join(root, "a", "db.sqlite"))).toEqual(binary);
+    expect([...(mask.hidden.get("KEY") ?? [])]).toEqual(["the CLI's session"]);
   });
 
   it("hides secrets in text bytes only", () => {
     const mask = secretMask({ KEY: "sk_live_0123456789" }, ["KEY"]);
-    expect(Buffer.from(maskBytes(mask, new Uint8Array(Buffer.from("k=sk_live_0123456789")))).toString()).toBe(
-      "k=[KEY hidden]",
-    );
+    expect(
+      Buffer.from(
+        maskBytes(mask, new Uint8Array(Buffer.from("k=sk_live_0123456789")), "returned file k.txt"),
+      ).toString(),
+    ).toBe("k=[KEY hidden]");
   });
 });

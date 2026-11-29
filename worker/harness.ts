@@ -4,6 +4,7 @@
  */
 
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Effort, Harness, Selection } from "../lib/config.ts";
 import type { McpServer } from "../lib/deployment.ts";
 import { type Inference, inferenceHost } from "../lib/inference.ts";
@@ -19,6 +20,31 @@ export interface HarnessInvocation {
   readonly readReport: (stdout: string) => Promise<string>;
   /** The session the run worked in, which a later run can continue; undefined for a CLI kiln can't resume. */
   readonly sessionOf: (stdout: string) => string | undefined;
+  /**
+   * The job's MCP servers, for the worker to write owner-only before the CLI starts and delete after it
+   * exits. The CLI gets the file's path, never its contents: a command line is readable by every process
+   * on the machine, and `ps` prints it.
+   */
+  readonly mcpFile?: { readonly path: string; readonly text: string };
+}
+
+/** The job's MCP servers, and where the CLI reads them from (`mcpFilePath`). */
+export interface McpSettings {
+  readonly servers: Readonly<Record<string, ResolvedMcp>>;
+  readonly path: string;
+}
+
+/** The Codex profile that holds the job's MCP servers, layered over boat's own config.toml with `-p`. */
+export const CODEX_PROFILE = "kiln";
+
+/** Where a CLI reads the job's MCP servers from: Codex finds a profile in its home; the others take any path. */
+export function mcpFilePath(
+  harness: Harness,
+  dirs: { readonly codexHome: string; readonly private: string },
+): string {
+  return harness === "codex"
+    ? join(dirs.codexHome, `${CODEX_PROFILE}.config.toml`)
+    : join(dirs.private, `${harness}-mcp.json`);
 }
 
 export type HarnessBins = Readonly<Record<Harness, string>>;
@@ -111,6 +137,25 @@ const tomlTable = (record: Readonly<Record<string, string>>) =>
     .map(([key, value]) => `${toml(key)} = ${toml(value)}`)
     .join(", ")} }`;
 
+/** The servers as a Codex config file: one `[mcp_servers.<name>]` table each. */
+function codexMcpToml(servers: readonly [string, ResolvedMcp][]): string {
+  return servers
+    .map(([name, server]) => {
+      const lines = [`[mcp_servers.${toml(name)}]`];
+      if ("url" in server) {
+        lines.push(`url = ${toml(server.url)}`);
+        if (server.headers) lines.push(`http_headers = ${tomlTable(server.headers)}`);
+      } else {
+        lines.push(`command = ${toml(server.command)}`, `args = ${toml(server.args ?? [])}`);
+        lines.push(`startup_timeout_sec = ${CODEX_MCP_STARTUP_SECONDS}`);
+        if (server.env) lines.push(`env = ${tomlTable(server.env)}`);
+      }
+      return lines.join("\n");
+    })
+    .join("\n\n")
+    .concat("\n");
+}
+
 /** Claude Code settings for every job: `attribution` for current versions, `includeCoAuthoredBy` for older ones. */
 export const CLAUDE_SETTINGS = { attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false } as const;
 
@@ -119,14 +164,17 @@ export function harnessInvocation(
   prompt: string,
   cwd: string,
   reportFile: string,
-  mcp: Readonly<Record<string, ResolvedMcp>> = {},
+  mcp: McpSettings = { servers: {}, path: "" },
   bins: HarnessBins = defaultBins,
   /** A session to continue, from an earlier run on this machine: Claude Code only. */
   resume?: string,
   /** The deployment's inference endpoint, which Codex runs on. Claude Code gets it through its environment. */
   endpoint?: Inference,
 ): HarnessInvocation {
-  const servers = Object.entries(mcp);
+  const servers = Object.entries(mcp.servers);
+  /** The file the CLI reads its servers from, when the job has any. */
+  const withServers = (text: () => string) =>
+    servers.length > 0 ? { mcpFile: { path: mcp.path, text: text() } } : {};
   switch (selection.harness) {
     case "claude": {
       /*
@@ -145,17 +193,7 @@ export function harnessInvocation(
       args.push("--effort", selection.effort);
       if (selection.model) args.push("--model", selection.model);
       if (resume) args.push("--resume", resume);
-      if (servers.length > 0) {
-        const config = Object.fromEntries(
-          servers.map(([name, server]) => [
-            name,
-            "url" in server
-              ? { type: "http", url: server.url, headers: server.headers ?? {} }
-              : { type: "stdio", command: server.command, args: server.args ?? [], env: server.env ?? {} },
-          ]),
-        );
-        args.push("--mcp-config", JSON.stringify({ mcpServers: config }));
-      }
+      if (servers.length > 0) args.push("--mcp-config", mcp.path);
       return {
         command: bins.claude,
         args,
@@ -163,6 +201,23 @@ export function harnessInvocation(
         env: {},
         readReport: async (out) => claudeReport(out),
         sessionOf: claudeSession,
+        ...withServers(() =>
+          JSON.stringify({
+            mcpServers: Object.fromEntries(
+              servers.map(([name, server]) => [
+                name,
+                "url" in server
+                  ? { type: "http", url: server.url, headers: server.headers ?? {} }
+                  : {
+                      type: "stdio",
+                      command: server.command,
+                      args: server.args ?? [],
+                      env: server.env ?? {},
+                    },
+              ]),
+            ),
+          }),
+        ),
       };
     }
     case "codex": {
@@ -172,23 +227,7 @@ export function harnessInvocation(
       args.push(...codexEndpointArgs(endpoint));
       args.push("-c", `model_reasoning_effort="${topEffort(selection.effort)}"`);
       if (selection.model) args.push("-m", selection.model);
-      for (const [name, server] of servers) {
-        const key = `mcp_servers.${name}`;
-        if ("url" in server) {
-          args.push("-c", `${key}.url=${toml(server.url)}`);
-          if (server.headers) args.push("-c", `${key}.http_headers=${tomlTable(server.headers)}`);
-        } else {
-          args.push(
-            "-c",
-            `${key}.command=${toml(server.command)}`,
-            "-c",
-            `${key}.args=${toml(server.args ?? [])}`,
-            "-c",
-            `${key}.startup_timeout_sec=${CODEX_MCP_STARTUP_SECONDS}`,
-          );
-          if (server.env) args.push("-c", `${key}.env=${tomlTable(server.env)}`);
-        }
-      }
+      if (servers.length > 0) args.push("-p", CODEX_PROFILE);
       args.push("-");
       return {
         command: bins.codex,
@@ -197,37 +236,38 @@ export function harnessInvocation(
         env: { INFERENCE_API_KEY: endpoint.apiKey },
         readReport: async () => (await readFile(reportFile, "utf8")).trim(),
         sessionOf: () => undefined,
+        ...withServers(() => codexMcpToml(servers)),
       };
     }
     case "opencode": {
       const args = ["run", "--format", "json", "--auto", "--dir", cwd];
       if (selection.model) args.push("-m", `${GATEWAY_PROVIDER}/${selection.model}`);
       args.push("--variant", topEffort(selection.effort));
-      const env: Record<string, string> = {};
-      if (servers.length > 0) {
-        const config = Object.fromEntries(
-          servers.map(([name, server]) => [
-            name,
-            "url" in server
-              ? { type: "remote", url: server.url, headers: server.headers ?? {}, enabled: true }
-              : {
-                  type: "local",
-                  command: [server.command, ...(server.args ?? [])],
-                  environment: server.env ?? {},
-                  enabled: true,
-                },
-          ]),
-        );
-        env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ mcp: config });
-      }
       args.push(prompt);
       return {
         command: bins.opencode,
         args,
         stdin: undefined,
-        env,
+        env: servers.length > 0 ? { OPENCODE_CONFIG: mcp.path } : {},
         readReport: async (out) => opencodeReport(out),
         sessionOf: () => undefined,
+        ...withServers(() =>
+          JSON.stringify({
+            mcp: Object.fromEntries(
+              servers.map(([name, server]) => [
+                name,
+                "url" in server
+                  ? { type: "remote", url: server.url, headers: server.headers ?? {}, enabled: true }
+                  : {
+                      type: "local",
+                      command: [server.command, ...(server.args ?? [])],
+                      environment: server.env ?? {},
+                      enabled: true,
+                    },
+              ]),
+            ),
+          }),
+        ),
       };
     }
   }
