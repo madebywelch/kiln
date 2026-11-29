@@ -188,7 +188,7 @@ describe("everything else", () => {
     await writeFile(store, "xmas/decisions.md", text("2026-11-20: Ship SNOW behind a flag"));
     await writeFile(store, "xmas/plan.md", text("# Plan\nsnow first"));
     await writeFile(store, "analytics/notes.md", text("snow!"));
-    const hits = await searchDrive(store, "snow", "xmas");
+    const { hits } = await searchDrive(store, "snow", "xmas");
     expect(hits.map((h) => h.path)).toEqual(["xmas/decisions.md", "xmas/plan.md"]);
     expect(hits[0]).toEqual({
       path: "xmas/decisions.md",
@@ -197,6 +197,53 @@ describe("everything else", () => {
       text: "2026-11-20: Ship SNOW behind a flag",
     });
     expect(hits[1]).toMatchObject({ line: 2, offset: "# Plan\n".length, text: "snow first" });
+  });
+});
+
+describe("searching the whole drive", () => {
+  /** A drive whose files are written a second apart, so newest-first order is the order written. */
+  function clockedDrive() {
+    let tick = 0;
+    return memoryDrive(() => new Date(Date.UTC(2026, 10, 1) + tick++ * 1_000).toISOString());
+  }
+
+  it("finds a match past more files than the cap that sort ahead of it", async () => {
+    const store = clockedDrive();
+    for (let i = 0; i < 600; i++) await store.write(`.history/AGENTS-${i}.md`, text("old"), "text/markdown");
+    for (let i = 0; i < 600; i++) await store.write(`jobs/${i}/report.md`, text("report"), "text/markdown");
+    await store.write("player-games/open-prs.md", text("see pr-1315-steps.md"), "text/markdown");
+    const result = await searchDrive(store, "pr-1315-steps");
+    expect(result.hits.map((hit) => hit.path)).toEqual(["player-games/open-prs.md"]);
+    expect(result).toMatchObject({ searched: 601, files: 601 });
+    expect(result.note).toBeUndefined();
+  });
+
+  it("searches earlier versions of AGENTS.md only when asked for that folder", async () => {
+    const store = clockedDrive();
+    await store.write(".history/AGENTS-1.md", text("retired rule"), "text/markdown");
+    await store.write("AGENTS.md", text("current rules"), "text/markdown");
+    expect((await searchDrive(store, "rule")).hits.map((hit) => hit.path)).toEqual(["AGENTS.md"]);
+    expect((await searchDrive(store, "rule", ".history")).hits.map((hit) => hit.path)).toEqual([
+      ".history/AGENTS-1.md",
+    ]);
+  });
+
+  it("says it stopped short when there are more files than it reads, having read the newest", async () => {
+    const store = clockedDrive();
+    for (let i = 0; i < 2_005; i++)
+      await store.write(`notes/${i}.md`, text(`note-${i}-end`), "text/markdown");
+    const oldest = await searchDrive(store, "note-0-end");
+    expect(oldest).toMatchObject({ hits: [], searched: 2_000, files: 2_005 });
+    expect(oldest.note).toMatch(/newest 2000 of 2005 files/);
+    expect((await searchDrive(store, "note-2004-end")).hits).toHaveLength(1);
+  });
+
+  it("says it stopped at the hit limit before reading every file", async () => {
+    const store = clockedDrive();
+    for (let i = 0; i < 50; i++) await store.write(`notes/${i}.md`, text("same"), "text/markdown");
+    const result = await searchDrive(store, "same");
+    expect(result.hits).toHaveLength(40);
+    expect(result.note).toMatch(/stopped at 40 hits/);
   });
 });
 
@@ -238,7 +285,7 @@ describe("reading a long text file", () => {
     const store = memoryDrive();
     const long = `PLAN ${"y".repeat(3_000)} END`;
     await store.write("log.md", text(`first line\n${long}\n`), "text/markdown; charset=utf-8");
-    const [hit] = await searchDrive(store, "plan");
+    const [hit] = (await searchDrive(store, "plan")).hits;
     expect(hit?.text).toContain("[line cut; read it from offset]");
     const whole = await readText(store, "log.md", { offset: hit?.offset, limit: long.length });
     expect(whole.text?.split("\n")[0]).toBe(long);

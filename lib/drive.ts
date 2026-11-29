@@ -55,7 +55,8 @@ export const HISTORY_FOLDER = ".history/";
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 /** The most text one read returns; a longer file is read in parts with an offset. */
 export const MAX_TEXT_READ = 100_000;
-const MAX_SEARCH_FILES = 500;
+/** The most files one search reads, newest first; the result says when it stopped short. */
+const MAX_SEARCH_FILES = 2_000;
 const MAX_SEARCH_HITS = 40;
 /** How much of a matching line a search hit shows; the hit's offset reads the rest with drive_read. */
 const MAX_HIT_CHARS = 1_000;
@@ -283,42 +284,76 @@ export interface SearchHit {
   readonly text: string;
 }
 
-/** Case-insensitive search through the text files under a folder. */
+export interface SearchResult {
+  readonly hits: SearchHit[];
+  /** How many text files were read, of how many the search covers. */
+  readonly searched: number;
+  readonly files: number;
+  /** Set when the search stopped short of every file, so an empty result never reads as "nothing matches". */
+  readonly note?: string;
+}
+
+/** How many files a search reads at once: each read is a request to the store. */
+const SEARCH_READS_AT_ONCE = 16;
+
+/**
+ * Case-insensitive search through the text files under a folder, newest first. Earlier versions of
+ * AGENTS.md (.history/) are searched only when the folder is inside it.
+ */
 export async function searchDrive(
   store: DriveStore,
   query: string,
   rawFolder?: string,
-): Promise<SearchHit[]> {
+): Promise<SearchResult> {
   const needle = query.trim().toLowerCase();
   if (!needle) throw new DriveError("search for something");
-  const entries = (await store.list(driveFolder(rawFolder)))
-    .filter((e) => isText(e.path))
-    .slice(0, MAX_SEARCH_FILES);
+  const folder = driveFolder(rawFolder);
+  const entries = (await store.list(folder))
+    .filter(
+      (e) => isText(e.path) && (folder.startsWith(HISTORY_FOLDER) || !e.path.startsWith(HISTORY_FOLDER)),
+    )
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const covered = entries.slice(0, MAX_SEARCH_FILES);
   const hits: SearchHit[] = [];
-  for (const entry of entries) {
-    if (entry.path.toLowerCase().includes(needle)) hits.push({ path: entry.path, line: 0, text: "(path)" });
-    const file = await store.read(entry.path);
-    if (!file) continue;
-    let offset = 0;
-    new TextDecoder()
-      .decode(file.bytes)
-      .split("\n")
-      .forEach((text, index) => {
-        if (hits.length < MAX_SEARCH_HITS && text.toLowerCase().includes(needle)) {
-          const line = text.trim();
-          hits.push({
-            path: entry.path,
-            line: index + 1,
-            offset,
-            text:
-              line.length > MAX_HIT_CHARS
-                ? `${line.slice(0, MAX_HIT_CHARS)} [line cut; read it from offset]`
-                : line,
-          });
-        }
-        offset += text.length + 1;
+  let searched = 0;
+  for (let at = 0; at < covered.length && hits.length < MAX_SEARCH_HITS; at += SEARCH_READS_AT_ONCE) {
+    const batch = covered.slice(at, at + SEARCH_READS_AT_ONCE);
+    const files = await Promise.all(batch.map((entry) => store.read(entry.path)));
+    searched += batch.length;
+    batch.forEach((entry, index) => {
+      if (hits.length < MAX_SEARCH_HITS && entry.path.toLowerCase().includes(needle))
+        hits.push({ path: entry.path, line: 0, text: "(path)" });
+      const file = files[index];
+      if (file) hits.push(...linesMatching(entry.path, file, needle, MAX_SEARCH_HITS - hits.length));
+    });
+  }
+  const note =
+    hits.length >= MAX_SEARCH_HITS && searched < entries.length
+      ? `stopped at ${MAX_SEARCH_HITS} hits after ${searched} of ${entries.length} files, newest first; narrow the query or the folder`
+      : searched < entries.length
+        ? `searched the newest ${searched} of ${entries.length} files; the older ones weren't read, so search their folder`
+        : undefined;
+  return { hits, searched, files: entries.length, ...(note ? { note } : {}) };
+}
+
+function linesMatching(path: string, file: StoredFile, needle: string, room: number): SearchHit[] {
+  const hits: SearchHit[] = [];
+  let offset = 0;
+  for (const [index, text] of new TextDecoder().decode(file.bytes).split("\n").entries()) {
+    if (hits.length >= room) break;
+    if (text.toLowerCase().includes(needle)) {
+      const line = text.trim();
+      hits.push({
+        path,
+        line: index + 1,
+        offset,
+        text:
+          line.length > MAX_HIT_CHARS
+            ? `${line.slice(0, MAX_HIT_CHARS)} [line cut; read it from offset]`
+            : line,
       });
-    if (hits.length >= MAX_SEARCH_HITS) break;
+    }
+    offset += text.length + 1;
   }
   return hits;
 }
