@@ -22,6 +22,7 @@ import {
 import {
   DEFAULT_AGENT_NAME,
   type Deployment,
+  everyJobServers,
   type McpServer,
   parseDeployment,
   projectsOf,
@@ -96,6 +97,11 @@ export interface LaunchConfig {
   readonly enabled: readonly Harness[];
   /** This deployment's repos and their MCP servers, from KILN_CONFIG. */
   readonly deployment: Deployment;
+  /**
+   * The set values of the MCP_ variables that the servers every job gets name, from the agent's
+   * environment. Only these leave it: an MCP_ variable for the agent's own servers stays.
+   */
+  readonly everyJobSecrets: Readonly<Record<string, string>>;
   /** The deployment's inference endpoint, which Claude jobs run on. */
   readonly inference?: Inference | undefined;
   /** Minutes a job may run; the machine's own deadline is this plus a margin. */
@@ -140,10 +146,17 @@ export function launchConfig(env: Readonly<Record<string, string | undefined>>):
   if (typeof deployment === "string") return deployment;
   const inference = inferenceFrom(env);
   if (typeof inference === "string") return `${inference} on the agent's Vercel project`;
+  const everyJobSecrets = Object.fromEntries(
+    secretsNamedBy(everyJobServers(deployment)).flatMap((name) => {
+      const value = env[name];
+      return value ? [[name, value]] : [];
+    }),
+  );
   return {
     inference,
     enabled: enabledHarnesses,
     deployment,
+    everyJobSecrets,
     code: code as string,
     settings,
     jobTimeoutMinutes: Number(settings.JOB_TIMEOUT_MINUTES) || 180,
@@ -206,9 +219,20 @@ async function jobSecrets(deps: MachineDeps, spec: JobSpec): Promise<JobSecretsS
   return { group, secrets };
 }
 
+/** The servers every job gets whose secrets aren't all set on the agent's Vercel project, with the unset names. */
+export function unsetEveryJobSecrets(config: LaunchConfig): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(everyJobServers(config.deployment)).flatMap(([key, server]) => {
+      const unset = secretsNamedBy({ [key]: server }).filter((name) => !config.everyJobSecrets[name]);
+      return unset.length > 0 ? [[key, unset]] : [];
+    }),
+  );
+}
+
 /**
  * The worker's settings for one job: the shared ones, its harness's credential, and the job. A job on a
- * harness that runs on the inference endpoint (endpointHarnesses) gets the endpoint.
+ * harness that runs on the inference endpoint (endpointHarnesses) gets the endpoint. Every job gets the
+ * servers marked `jobs: { everywhere: true }` whose secrets are set, and those secrets' values.
  */
 export function workerSettings(
   jobId: string,
@@ -228,6 +252,16 @@ export function workerSettings(
         Object.keys(secrets.secrets),
       )
     : {};
+  const everyJob = serversWithSecrets(
+    Object.fromEntries(
+      Object.entries(everyJobServers(config.deployment)).map(([key, server]) => [key, workerServer(server)]),
+    ),
+    Object.keys(config.everyJobSecrets),
+  );
+  Object.assign(servers, everyJob);
+  const everyJobValues = Object.fromEntries(
+    secretsNamedBy(everyJob).map((name) => [name, config.everyJobSecrets[name] ?? ""]),
+  );
   const project = repo ? projectsOf(config.deployment)[repo] : undefined;
   const own = KEY_CREDENTIAL[harness];
   const shared = Object.fromEntries(
@@ -235,6 +269,7 @@ export function workerSettings(
   );
   return {
     ...shared,
+    ...everyJobValues,
     ...(endpointHarnesses.includes(harness) && config.inference
       ? { INFERENCE_BASE_URL: config.inference.baseURL, INFERENCE_API_KEY: config.inference.apiKey }
       : {}),
@@ -399,6 +434,13 @@ export async function launchMachine(
   const launches = Number(job.labels[LAUNCHES_LABEL] ?? 0);
   await team.label(job.id, { set: { [LAUNCHES_LABEL]: String(launches + 1) } });
   const secrets = await jobSecrets(deps, spec);
+  for (const [server, unset] of Object.entries(unsetEveryJobSecrets(config)))
+    log("machines.server_left_out", {
+      job: job.id,
+      server,
+      unset,
+      fix: "set them on the agent's Vercel project, then pnpm run deploy",
+    });
   const environment = jobEnvironmentName(spec.repo, secrets.group);
   const create = (snapshots: boolean) =>
     boat.createMachine({

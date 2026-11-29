@@ -68,6 +68,19 @@ mcpServers:
       everywhere: true
       tools: { block: [delete_all_memories, delete_entities] }
 
+  # A server every job gets (`jobs`), on every project and whatever its secret
+  # group, so no repo or project lists it. Its secrets are variables on the
+  # agent's Vercel project named MCP_..., like an everywhere connection's: set
+  # them once, then `pnpm run deploy`. For a tool every job may use, such as a
+  # device cloud for testing apps; never for a key that reaches production.
+  devices:
+    command: npx
+    args: ["-y", "@acme/devices-mcp"]
+    env:
+      DEVICES_API_KEY: ${MCP_DEVICES_API_KEY}
+    jobs:
+      everywhere: true
+
   # A server the job's machine runs itself (Node 24 is installed).
   postgres:
     command: npx

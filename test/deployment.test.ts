@@ -1,6 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { agentName, parseDeployment, projectsOf, secretsNamedBy, serversFor } from "../lib/deployment.ts";
+import {
+  agentName,
+  everyJobServers,
+  parseDeployment,
+  projectsOf,
+  secretsNamedBy,
+  serversFor,
+  workerServer,
+} from "../lib/deployment.ts";
 import { configSetting } from "../scripts/deploy.ts";
 
 const yaml = `
@@ -135,6 +143,63 @@ describe("projects", () => {
     expect(() => configSetting(clash)).toThrow(/also a repo outside this project/);
     const memberMcp = `repos:\n  a:\n    github: acme/a\n    description: a\n    mcp: [linear]\n  b:\n    github: acme/b\n    description: b\nprojects:\n${project("p", "a, b")}mcpServers:\n  linear:\n    url: x\n`;
     expect(() => configSetting(memberMcp)).toThrow(/set its defaults and mcp on the project/);
+  });
+});
+
+describe("servers every job gets", () => {
+  const parse = (server: Record<string, unknown>, mcp: string[] = []) =>
+    parseDeployment(
+      JSON.stringify({
+        repos: { web: { github: "acme/web", description: "games", mcp } },
+        mcpServers: { revyl: { command: "revyl", ...server } },
+      }),
+    );
+
+  it("are listed on no repo or project, and go to every one", () => {
+    const config = parse({ jobs: { everywhere: true } });
+    if (typeof config === "string") throw new Error(config);
+    expect(everyJobServers(config)).toEqual({ revyl: { command: "revyl", jobs: { everywhere: true } } });
+    expect(serversFor(config, "web")).toEqual({});
+    expect(parse({ jobs: { everywhere: true } }, ["revyl"])).toContain(
+      "every job gets revyl already, so no repo or project lists it",
+    );
+  });
+
+  it("name only MCP_ variables, so neither kiln's credentials nor a project's secrets reach every job", () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: how kiln.config.yaml names a server's secret
+    expect(parse({ env: { KEY: "${GH_TOKEN}" }, jobs: { everywhere: true } })).toContain("rename GH_TOKEN");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: how kiln.config.yaml names a server's secret
+    expect(typeof parse({ env: { KEY: "${MCP_REVYL_API_KEY}" }, jobs: { everywhere: true } })).toBe("object");
+  });
+
+  it("can be the agent's everywhere connection too, but not a per-project one", () => {
+    const hosted = (agent: unknown) =>
+      parseDeployment(
+        JSON.stringify({
+          mcpServers: {
+            docs: {
+              url: "https://docs.example/mcp",
+              description: "Docs.",
+              agent,
+              jobs: { everywhere: true },
+            },
+          },
+        }),
+      );
+    expect(typeof hosted({ everywhere: true })).toBe("object");
+    expect(hosted(true)).toContain("agent: { everywhere: true }, not agent: true");
+  });
+
+  it("reach a job's machine without the setting only kiln reads", () => {
+    expect(workerServer({ command: "revyl", jobs: { everywhere: true } })).toEqual({ command: "revyl" });
+    expect(
+      workerServer({
+        url: "https://d",
+        description: "D",
+        agent: { everywhere: true },
+        jobs: { everywhere: true },
+      }),
+    ).toEqual({ url: "https://d" });
   });
 });
 

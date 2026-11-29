@@ -7,7 +7,7 @@ import { access, appendFile, mkdir, readdir, readFile, rm, stat, writeFile } fro
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { Attachment, Board, ClaimedTask } from "@vercel/board";
 import { endpointHarnesses, keptMachineDays } from "../lib/config.ts";
-import { agentName, type McpServer, type RepoConfig } from "../lib/deployment.ts";
+import { AGENT_SECRET_PREFIX, agentName, type McpServer, type RepoConfig } from "../lib/deployment.ts";
 import { type Inference, inferenceHost, rateLimitOf } from "../lib/inference.ts";
 import {
   ANSWER_WAIT_LABEL,
@@ -131,11 +131,14 @@ const WORKER_SECRETS = [
  * The environment the coding CLI runs in. It runs with permission prompts off,
  * so it gets none of the worker's credentials: the worker alone pushes and
  * opens pull requests. `readToken`, a read-only GitHub token, becomes its
- * GH_TOKEN so it can still read CI runs and issues with gh.
+ * GH_TOKEN so it can still read CI runs and issues with gh. The secrets of the
+ * servers every job gets (AGENT_SECRET_PREFIX) are for those servers alone: they
+ * reach them filled into the CLI's MCP settings, not through its environment.
  */
 export function harnessEnv(env: NodeJS.ProcessEnv, readToken?: string): NodeJS.ProcessEnv {
   const out = { ...env };
   for (const name of WORKER_SECRETS) delete out[name];
+  for (const name of Object.keys(out)) if (name.startsWith(AGENT_SECRET_PREFIX)) delete out[name];
   if (readToken) out.GH_TOKEN = readToken;
   return out;
 }

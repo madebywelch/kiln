@@ -40,6 +40,7 @@ import {
   startError,
   TOKEN_HELD_LABEL,
   type TokenNotices,
+  unsetEveryJobSecrets,
   WORKER_SETTINGS_PATH,
   workerCode,
   workerSettings,
@@ -215,6 +216,70 @@ describe("workerSettings", () => {
     expect(settings.KILN_AGENT_NAME).toBe("eve");
     expect(JSON.parse(settings.KILN_MCP_SERVERS ?? "{}")).toEqual({
       linear: { url: "https://mcp.linear.app/mcp" },
+    });
+  });
+
+  describe("servers every job gets", () => {
+    const everyJob = (extra: Record<string, string> = {}) =>
+      launchConfig({
+        ...env,
+        ...extra,
+        MCP_MEM0_API_KEY: "m0-agent-only",
+        KILN_CONFIG: JSON.stringify({
+          repos: {
+            web: { github: "acme/web", description: "games" },
+            docs: { github: "acme/docs", description: "docs" },
+          },
+          mcpServers: {
+            revyl: {
+              command: "revyl",
+              args: ["mcp", "serve"],
+              // biome-ignore lint/suspicious/noTemplateCurlyInString: how kiln.config.yaml names a server's secret
+              env: { REVYL_API_KEY: "${MCP_REVYL_API_KEY}" },
+              jobs: { everywhere: true },
+            },
+            mem0: {
+              url: "https://mcp.mem0.ai/mcp/",
+              // biome-ignore lint/suspicious/noTemplateCurlyInString: how kiln.config.yaml names a server's secret
+              headers: { Authorization: "Bearer ${MCP_MEM0_API_KEY}" },
+              description: "Memory.",
+              agent: { everywhere: true },
+            },
+          },
+        }),
+      }) as LaunchConfig;
+
+    it("go to every project's jobs, whatever their secret group, with their secrets' values", () => {
+      const config = everyJob({ MCP_REVYL_API_KEY: "revyl_sk_1" });
+      for (const repo of ["web", "docs"]) {
+        const settings = workerSettings("msg_1", "claude", config, repo);
+        expect(JSON.parse(settings.KILN_MCP_SERVERS ?? "{}")).toEqual({
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: the worker fills it in
+          revyl: { command: "revyl", args: ["mcp", "serve"], env: { REVYL_API_KEY: "${MCP_REVYL_API_KEY}" } },
+        });
+        expect(settings.MCP_REVYL_API_KEY).toBe("revyl_sk_1");
+        expect(settings.KILN_SECRETS).toBeUndefined();
+      }
+    });
+
+    it("never send the agent's own MCP_ secrets to a machine", () => {
+      const config = everyJob({ MCP_REVYL_API_KEY: "revyl_sk_1" });
+      expect(config.everyJobSecrets).toEqual({ MCP_REVYL_API_KEY: "revyl_sk_1" });
+      expect(JSON.stringify(workerSettings("msg_1", "claude", config, "web"))).not.toContain("m0-agent-only");
+    });
+
+    it("are left out, and say what to set, while their secrets aren't set on the agent's project", async () => {
+      const config = everyJob();
+      expect(workerSettings("msg_1", "claude", config, "web").KILN_MCP_SERVERS).toBeUndefined();
+      expect(unsetEveryJobSecrets(config)).toEqual({ revyl: ["MCP_REVYL_API_KEY"] });
+      expect(unsetEveryJobSecrets(everyJob({ MCP_REVYL_API_KEY: "revyl_sk_1" }))).toEqual({});
+      const job = await postJob(team, spec);
+      await launchMachine({ ...deps, config }, job.message);
+      expect(events.find((e) => e.event === "machines.server_left_out")?.fields).toMatchObject({
+        job: job.id,
+        server: "revyl",
+        unset: ["MCP_REVYL_API_KEY"],
+      });
     });
   });
 

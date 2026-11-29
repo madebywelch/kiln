@@ -15,8 +15,10 @@
  * marked `agent` is also the agent's own connection, once per project that
  * lists it (lib/agent-connections.ts); kiln fills its ${NAME}s from boat. One
  * marked `agent: { everywhere: true }` is the agent's alone: one connection in
- * every conversation, no project lists it, jobs never get it, and its ${NAME}s
- * come from the agent's Vercel project, named with AGENT_SECRET_PREFIX.
+ * every conversation, no project lists it, and its ${NAME}s come from the
+ * agent's Vercel project, named with AGENT_SECRET_PREFIX. One marked
+ * `jobs: { everywhere: true }` is every job's, on every project, with its
+ * ${NAME}s from the same place: set once, for projects that don't exist yet too.
  */
 
 import { z } from "zod";
@@ -38,12 +40,15 @@ export type ToolFilter = z.infer<typeof ToolFilterSchema>;
  */
 export const AGENT_SECRET_PREFIX = "MCP_";
 
+/** A server every job gets, whatever its project or secret group. */
+const JobsSchema = z.strictObject({ everywhere: z.literal(true) });
+
 const AgentSchema = z.union([
   z.literal(true),
   z.strictObject({
     /** Only some of the server's tools. */
     tools: ToolFilterSchema.optional(),
-    /** The agent's alone, in every conversation rather than per project; jobs never get it. */
+    /** The agent's, in every conversation rather than per project; jobs get it only with `jobs: { everywhere: true }`. */
     everywhere: z.literal(true).optional(),
   }),
 ]);
@@ -56,20 +61,41 @@ export const McpServerSchema = z.union([
     description: text.optional(),
     /** Also the agent's own connection, for every project that lists the server, or `everywhere`. */
     agent: AgentSchema.optional(),
+    /** Every job's, on every project, rather than the jobs of projects that list it. */
+    jobs: JobsSchema.optional(),
   }),
-  z.strictObject({ command: text, args: z.array(z.string()).optional(), env: strings.optional() }),
+  z.strictObject({
+    command: text,
+    args: z.array(z.string()).optional(),
+    env: strings.optional(),
+    /** Every job's, on every project, rather than the jobs of projects that list it. */
+    jobs: JobsSchema.optional(),
+  }),
 ]);
 export type McpServer = z.infer<typeof McpServerSchema>;
 
-/** A server that is the agent's alone, in every conversation, with secrets from the agent's environment. */
+/** A server that is the agent's in every conversation, with secrets from the agent's environment. */
 export function isEverywhere(server: McpServer): boolean {
   return "url" in server && typeof server.agent === "object" && server.agent.everywhere === true;
 }
 
-/** A server as a job's machine gets it: without what only the agent uses. */
+/** A server every job gets, on every project, with secrets from the agent's environment. */
+export function inEveryJob(server: McpServer): boolean {
+  return server.jobs?.everywhere === true;
+}
+
+/** The servers every job gets, by name. */
+export function everyJobServers(config: Deployment): Record<string, McpServer> {
+  return Object.fromEntries(Object.entries(config.mcpServers).filter(([, server]) => inEveryJob(server)));
+}
+
+/** A server as a job's machine gets it: without what only the agent reads. */
 export function workerServer(server: McpServer): McpServer {
-  if (!("url" in server)) return server;
-  const { agent: _agent, description: _description, ...rest } = server;
+  if (!("url" in server)) {
+    const { jobs: _jobs, ...rest } = server;
+    return rest;
+  }
+  const { agent: _agent, description: _description, jobs: _jobs, ...rest } = server;
   return rest;
 }
 
@@ -125,6 +151,12 @@ export const DeploymentSchema = z
       for (const server of mcp) {
         const definition = config.mcpServers[server];
         if (!definition) ctx.addIssue({ code: "custom", path, message: `no MCP server named ${server}` });
+        else if (inEveryJob(definition))
+          ctx.addIssue({
+            code: "custom",
+            path,
+            message: `every job gets ${server} already, so no repo or project lists it`,
+          });
         else if (isEverywhere(definition))
           ctx.addIssue({
             code: "custom",
@@ -134,8 +166,23 @@ export const DeploymentSchema = z
       }
     };
     for (const [key, server] of Object.entries(config.mcpServers)) {
-      if (!("url" in server) || !server.agent) continue;
       const path = ["mcpServers", key];
+      if (isEverywhere(server) || inEveryJob(server))
+        for (const secret of secretsNamedBy({ [key]: server }))
+          if (!secret.startsWith(AGENT_SECRET_PREFIX))
+            ctx.addIssue({
+              code: "custom",
+              path,
+              message: `an everywhere server's secrets come from the agent's Vercel project and start with ${AGENT_SECRET_PREFIX}: rename ${secret}`,
+            });
+      if (!("url" in server) || !server.agent) continue;
+      if (server.agent === true && inEveryJob(server))
+        ctx.addIssue({
+          code: "custom",
+          path,
+          message:
+            "a server every job gets is listed on no project, so the agent's own is agent: { everywhere: true }, not agent: true",
+        });
       if (!server.description)
         ctx.addIssue({
           code: "custom",
@@ -148,14 +195,6 @@ export const DeploymentSchema = z
           path,
           message: "an agent server's url can't name a secret; put it in a header",
         });
-      if (isEverywhere(server))
-        for (const secret of secretsNamedBy({ [key]: server }))
-          if (!secret.startsWith(AGENT_SECRET_PREFIX))
-            ctx.addIssue({
-              code: "custom",
-              path,
-              message: `an everywhere server's secrets come from the agent's Vercel project and start with ${AGENT_SECRET_PREFIX}: rename ${secret}`,
-            });
     }
     for (const [repo, { mcp }] of Object.entries(config.repos)) checkServers(["repos", repo, "mcp"], mcp);
     const inProject = new Map<string, string>();

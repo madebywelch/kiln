@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { type Board, BoardError, board, type ClaimedTask } from "@vercel/board";
 import { z } from "zod";
 import { answerWaitMinutes, BOARD_TOKEN_FIX, endpointHarnesses, HARNESSES } from "../lib/config.ts";
-import { McpServerSchema } from "../lib/deployment.ts";
+import { McpServerSchema, secretsNamedBy } from "../lib/deployment.ts";
 import { ANSWER_WAIT_LABEL } from "../lib/jobs.ts";
 import { WORKER_SETTINGS_PATH } from "../lib/machines.ts";
 import { JOB_SECRETS } from "../lib/secrets.ts";
@@ -404,11 +404,11 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const config = parsed.data;
-  logMask = secretMask(process.env, Object.keys(config.KILN_SECRETS.secrets));
-  log("secrets.masking", {
-    group: config.KILN_SECRETS.group,
-    names: Object.keys(config.KILN_SECRETS.secrets),
-  });
+  const masked = [
+    ...new Set([...Object.keys(config.KILN_SECRETS.secrets), ...secretsNamedBy(config.KILN_MCP_SERVERS)]),
+  ];
+  logMask = secretMask(process.env, masked);
+  log("secrets.masking", { group: config.KILN_SECRETS.group, names: masked });
   await run(exec, "gh", ["auth", "setup-git"]);
   const skills = await installSkills(
     fileURLToPath(new URL("../skills/workers", import.meta.url)),

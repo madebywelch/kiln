@@ -722,6 +722,12 @@ describe("credentials", () => {
     const { record } = await work({ mode: "nothing", harnessEnv: harnessEnv(workerEnv, "ghp_read") });
     expect(record.env).toMatchObject({ GH_TOKEN: "ghp_read", BOARD_TOKEN: null });
   });
+
+  it("keeps the secrets of servers every job gets out of the CLI's environment, and the job's own in it", () => {
+    const env = harnessEnv({ MCP_REVYL_API_KEY: "revyl_sk_1", DATABASE_URL: "postgres://staging" });
+    expect(env.MCP_REVYL_API_KEY).toBeUndefined();
+    expect(env.DATABASE_URL).toBe("postgres://staging");
+  });
 });
 
 describe("investigate jobs on codex", () => {
