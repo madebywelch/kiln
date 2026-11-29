@@ -39,6 +39,8 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - Vercel Sandbox defaults to 2 vCPUs and 4 GB when eve sets no size. Provisioned memory is billed for as long as a sandbox runs (about $0.021 per GB-hour), whether or not it does anything. Each stopped sandbox keeps a snapshot of its disk (about 295 MB for the agent's) for 30 days, billed per GB-day.
 - The `vercel logs` window is short (about 12 hours on Pro). Use `--environment production --since 12h --json`.
 
+- Blob's `put` with `allowOverwrite: false` is an atomic create: of two concurrent puts to one new path, exactly one succeeds (checked 2026-11-29). The refusal is a plain `BlobError` with only a message to tell it apart, so `blobDrive.create` asks `head` whether the blob exists instead.
+
 ## eve
 
 - A dynamic schedule's firing (`tasks`) always starts a new session, even when it posts into an existing thread.

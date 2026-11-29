@@ -27,6 +27,8 @@ export interface DriveStore {
   read(path: string): Promise<StoredFile | null>;
   /** With `ifVersion`, writes only over that version of the file, else throws DriveConflict. */
   write(path: string, bytes: Uint8Array, contentType: string, ifVersion?: string): Promise<void>;
+  /** Writes the file only if there is none, atomically: false when one exists. */
+  create(path: string, bytes: Uint8Array, contentType: string): Promise<boolean>;
   remove(path: string): Promise<void>;
 }
 
@@ -380,6 +382,11 @@ export function memoryDrive(now: () => string = () => new Date().toISOString()):
       if (ifVersion !== undefined && files.get(path)?.version !== ifVersion)
         throw new DriveConflict(`${path} changed since it was read`);
       files.set(path, { bytes, contentType, updatedAt: now(), version: String(++writes) });
+    },
+    async create(path, bytes, contentType) {
+      if (files.has(path)) return false;
+      files.set(path, { bytes, contentType, updatedAt: now(), version: String(++writes) });
+      return true;
     },
     async remove(path) {
       files.delete(path);

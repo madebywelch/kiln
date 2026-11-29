@@ -6,6 +6,7 @@ import {
   reportsTo,
   reportThread,
 } from "../agent/lib/slack.ts";
+import slackEdit from "../agent/tools/slack_edit.ts";
 import slackHistory from "../agent/tools/slack_history.ts";
 import slackPost from "../agent/tools/slack_post.ts";
 import slackReact from "../agent/tools/slack_react.ts";
@@ -111,6 +112,70 @@ describe("slack_post", () => {
     await run(slackPost, { text: "table", blocks: [{ type: "bogus" }], final: true });
     expect(calls.map((call) => call.method)).toEqual(["chat.postMessage", "chat.postMessage"]);
     expect(calls[1]?.body.blocks).toBeUndefined();
+  });
+});
+
+describe("slack_post with a once key", () => {
+  it("posts news once when two turns post it at the same time, and tells the second the first's ts", async () => {
+    let posts = 0;
+    replies["chat.postMessage"] = () => ({ ok: true, ts: `9.${++posts}` });
+    const [first, second] = await Promise.all([
+      run(slackPost, { text: "merged", final: true, once: "job-race-merged" }),
+      run(slackPost, { text: "merged", final: true, once: "job-race-merged" }),
+    ]);
+    expect(calls.filter((call) => call.method === "chat.postMessage")).toHaveLength(1);
+    expect(first).toEqual({ channel: "C0123", ts: "9.1", endsTurn: true });
+    expect(second).toMatchObject({ skipped: expect.stringMatching(/already posted/), endsTurn: true });
+    const later = await run(slackPost, { text: "merged again", final: false, once: "job-race-merged" });
+    expect(later).toMatchObject({
+      skipped: expect.stringMatching(/already posted/),
+      ts: "9.1",
+      endsTurn: false,
+    });
+    expect(calls.filter((call) => call.method === "chat.postMessage")).toHaveLength(1);
+  });
+
+  it("lets a later post through when the first one failed", async () => {
+    replies["chat.postMessage"] = () => ({ ok: false, error: "channel_not_found" });
+    await expect(run(slackPost, { text: "x", final: true, once: "job-fail-once" })).rejects.toThrow(
+      /channel_not_found/,
+    );
+    replies["chat.postMessage"] = () => ({ ok: true, ts: "10" });
+    await expect(run(slackPost, { text: "x", final: true, once: "job-fail-once" })).resolves.toMatchObject({
+      ts: "10",
+    });
+  });
+});
+
+describe("slack_edit", () => {
+  it("changes a message in place as markdown", async () => {
+    const out = await run(slackEdit, { ts: "5.1", text: "**Merged.**" });
+    expect(out).toEqual({ channel: "C0123", ts: "5.1", edited: true });
+    expect(calls[0]).toMatchObject({ method: "chat.update", body: { channel: "C0123", ts: "5.1" } });
+    expect(JSON.parse(String(calls[0]?.body.blocks))).toEqual([{ type: "markdown", text: "**Merged.**" }]);
+  });
+
+  it("deletes a message", async () => {
+    await expect(run(slackEdit, { ts: "5.2", delete: true, channel_id: "C9" })).resolves.toEqual({
+      channel: "C9",
+      ts: "5.2",
+      deleted: true,
+    });
+    expect(calls.map((call) => call.method)).toEqual(["chat.delete"]);
+  });
+
+  it("says so when the message isn't the agent's own", async () => {
+    replies["chat.delete"] = () => ({ ok: false, error: "cant_delete_message" });
+    await expect(run(slackEdit, { ts: "5.3", delete: true })).rejects.toThrow(/only your own messages/);
+  });
+
+  it("takes text or delete, not both or neither", () => {
+    const schema = (
+      slackEdit as unknown as { inputSchema: { safeParse: (v: unknown) => { success: boolean } } }
+    ).inputSchema;
+    expect(schema.safeParse({ ts: "1", text: "a", delete: true }).success).toBe(false);
+    expect(schema.safeParse({ ts: "1" }).success).toBe(false);
+    expect(schema.safeParse({ ts: "1", delete: true }).success).toBe(true);
   });
 });
 

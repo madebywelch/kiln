@@ -80,7 +80,7 @@ After changing scopes or events, reinstall the app from **Install App**.
 | A reply in a thread the agent is part of | Sees it, answers only if it is meant for it, else stays silent. |
 | A reply in a thread the agent is not part of | Doesn't see it, unless mentioned. `slack_history` can read the thread later. |
 | A top-level message in a channel the agent is in | A decision model screens it (fails open). If it passes, the agent sees it with the channel's recent messages and takes part only if it has something useful to add. Its name in the text, or an audio attachment, skips the screen. |
-| A message from a bot | Ignored. |
+| A message from a bot or app, such as an alert a monitoring tool posts | Ignored, including in channels the agent is in: nothing outside Slack can start a turn except kiln's own schedules. |
 
 Every message that reaches the agent carries the conversation's name, such as "#guaca" or "a direct message", looked up once per channel with `conversations.info` (`channels:read`, `groups:read`). eve itself passes only the channel's ID, and a channel named after a project tells the agent which project a message is about.
 
@@ -95,6 +95,8 @@ Every top-level message in a busy channel costs one screening call, and the ones
 - Long replies (over 12,000 characters) are uploaded as a snippet.
 - `slack_upload` shares a file: text the agent writes, or a file from its sandbox.
 - `slack_react` adds an emoji reaction.
+- `slack_edit` changes or deletes a message the agent posted.
+- Two of the agent's turns can run at the same time in one thread, such as a scheduled check and a job's report on the same news ([open-questions.md](open-questions.md)). A `slack_post` with a `once` key posts that news once: the first turn claims the key (an atomic create-if-absent write in Blob, under `kiln/once/`) and any later post with it is skipped and told the first one's `ts` (`lib/once.ts`). A post that fails releases its key.
 - A turn that fails, such as when inference is down or out of credit, posts eve's error notice only where a person spoke to the agent: a mention, a DM, or a reply in a thread it is part of. A message it overheard, an edit, or a turn a schedule started (a job's report, a check-back) fails quietly, logged as `turn.failed_quietly`, so an outage doesn't post an error in every thread (`agent/channels/slack.ts`). A job report whose turn failed goes back in the outbox and is handed over again with backoff (`job_reports.turn_failed`).
 - What GitHub says about a job's pull request afterwards (failed CI, a conflict, a person's review or comment, a close without merging) reaches the agent as a "[pull request update from GitHub]" turn in the job's thread, as the job's asker. The agent posts only when someone needs to hear it, and ends the turn silently otherwise ([workers.md](workers.md#pull-request-updates)).
 

@@ -16,6 +16,10 @@ Cheap fixes, independent of the cause:
 - A shorter `idleTimeoutMs` (eve's default is 5 minutes).
 - Deleting sandboxes idle for a week, so their snapshots don't sit for 30 days.
 
+## Two turns at once in one thread
+
+A scheduled task's firing and a job's report for the same news ran at the same time in one Slack thread: each read Slack history and the drive, found nothing done, and both posted the same message 19 seconds apart, edited the same files, and made the same schedule. eve runs one turn at a time per session, but a dynamic schedule's firing always starts a new session, even in a thread that has one ([field-notes.md](field-notes.md), eve), and separate sessions run independently. So a firing and anything else in its thread can overlap. `once` keys on `slack_post` stop the duplicate post; duplicate schedules and drive edits are not covered. Serializing them needs eve to deliver a firing into the thread's existing session, or to queue sessions that share an address.
+
 ## Codex jobs and rate limits, and resuming their sessions
 
 Codex runs on the same endpoint as Claude, but only Claude Code's output is read for a rate limit (`harnessRateLimit`), and the wait, the probe, and the hold on new jobs are built for Claude (`waiting for inference` in AGENTS.md). A rate-limited Codex job fails instead; `retry_job` starts it again. Worth building once it happens: whether the endpoint's OpenAI side is limited separately from its Anthropic side decides whether a Codex limit should hold Claude jobs, and the probe would need a Codex model.

@@ -75,6 +75,7 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
     outcome: { response: { uploaded: "file", bytes: 1, channel: "C0123" } },
   },
   { id: "react", tool: "slack_react", outcome: { response: { reacted: "eyes" } } },
+  { id: "edit", tool: "slack_edit", outcome: { response: { channel: "C0123", ts: "1.0", edited: true } } },
   { id: "post", tool: "slack_post", outcome: { response: { channel: "C0123", ts: "1.0", endsTurn: true } } },
   {
     id: "request-secret",

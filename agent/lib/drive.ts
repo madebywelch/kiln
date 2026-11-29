@@ -5,7 +5,7 @@
  * the drive lives in memory for the session.
  */
 
-import { BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
+import { BlobPreconditionFailedError, del, get, head, list, put } from "@vercel/blob";
 import { DriveConflict, type DriveStore, ensureDefaults, memoryDrive } from "../../lib/drive.ts";
 
 const ROOT = "kiln/drive/";
@@ -67,6 +67,22 @@ export function blobDrive(storeId: string, root = ROOT): DriveStore {
         throw error;
       }
     },
+    async create(path, bytes, contentType) {
+      try {
+        await put(`${root}${path}`, Buffer.from(bytes), {
+          access: "private",
+          addRandomSuffix: false,
+          allowOverwrite: false,
+          contentType,
+          ...options,
+        });
+        return true;
+      } catch (error) {
+        /* Blob refuses an existing path with a generic error: the blob being there is what says so. */
+        if (await head(`${root}${path}`, options).then(Boolean, () => false)) return false;
+        throw error;
+      }
+    },
     async remove(path) {
       await del(`${root}${path}`, options);
     },
@@ -75,6 +91,15 @@ export function blobDrive(storeId: string, root = ROOT): DriveStore {
 
 let local: DriveStore | undefined;
 let localLabels: DriveStore | undefined;
+let localOnce: DriveStore | undefined;
+
+/** Where `once` keys are claimed (lib/once.ts): beside the drive, not in it, so drive tools never touch them. */
+export function onceStore(): DriveStore {
+  const storeId = process.env.EVE_MEMORY_BLOB_STORE_ID;
+  if (storeId) return blobDrive(storeId, "kiln/once/");
+  localOnce ??= memoryDrive();
+  return localOnce;
+}
 
 /**
  * Where kiln keeps what it knows about each secret (lib/secret-labels.ts): beside the drive, not in it, so
