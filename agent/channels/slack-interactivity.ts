@@ -89,6 +89,8 @@ export default defineChannel({
         },
         postMessage: (channel, thread, text) =>
           slackApi("chat.postMessage", { channel, text, ...(thread ? { thread_ts: thread } : {}) }),
+        updateMessage: (channel, ts, text, blocks) =>
+          slackApi("chat.update", { channel, ts, text, blocks: JSON.stringify(blocks) }),
         forward: async (body, headers) => {
           const forwarded = new Headers();
           for (const name of FORWARDED_HEADERS) {

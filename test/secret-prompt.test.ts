@@ -40,6 +40,7 @@ function harness(overrides: Partial<InteractivityDeps> = {}) {
     secrets: [] as [SecretRequest, string, string][],
     deleted: [] as SecretDeletion[],
     posts: [] as string[],
+    updates: [] as { ts: string; text: string; blocks: Record<string, unknown>[] }[],
     resumed: [] as [string, string, string][],
     copies: [] as GitHubCopyRequest[],
     updated: [] as [SecretRequest, string][],
@@ -74,6 +75,9 @@ function harness(overrides: Partial<InteractivityDeps> = {}) {
     },
     postMessage: async (_channel, _thread, text) => {
       calls.posts.push(text);
+    },
+    updateMessage: async (_channel, ts, text, blocks) => {
+      calls.updates.push({ ts, text, blocks });
     },
     resumeJob: async (job, repo, group) => {
       calls.resumed.push([job, repo, group]);
@@ -238,15 +242,19 @@ describe("handleInteractivity", () => {
     ],
   });
 
-  it("deletes a secret once its confirmed button is clicked, and tells the thread", async () => {
+  it("deletes a secret once its confirmed button is clicked, and turns the button's message into the outcome", async () => {
     const { deps, calls } = harness();
     const response = await handleInteractivity(signed(remove("U_ADMIN")), deps);
     expect(response.status).toBe(200);
     await Promise.all(calls.pending);
     expect(calls.deleted).toEqual([{ repo: "web", group: "staging", name: "HELLO_WORLD" }]);
-    expect(calls.posts).toEqual([
+    expect(calls.posts).toEqual([]);
+    expect(calls.updates.map((update) => update.text)).toEqual([
+      "<@U_ADMIN> is deleting `HELLO_WORLD`…",
       "<@U_ADMIN> deleted `HELLO_WORLD` from *web*'s *staging* secrets. Jobs that start now don't have it.",
     ]);
+    expect(calls.updates.every((update) => update.ts === "2.0")).toBe(true);
+    expect(JSON.stringify(calls.updates.at(-1)?.blocks)).not.toContain(DELETE_ACTION_ID);
   });
 
   it("says when there was nothing to delete, and refuses someone who may not edit", async () => {
@@ -255,15 +263,16 @@ describe("handleInteractivity", () => {
     await handleInteractivity(signed(remove("U_STRANGER")), deps);
     await Promise.all(calls.pending);
     expect(calls.deleted).toEqual([{ repo: "web", group: "staging", name: "GONE" }]);
-    expect(calls.posts[0]).toContain("wasn't in *web*'s *staging* secrets");
-    expect(calls.posts[1]).toContain("U_STRANGER");
+    expect(calls.updates.at(-1)?.text).toContain("wasn't in *web*'s *staging* secrets");
+    expect(calls.posts).toHaveLength(1);
+    expect(calls.posts[0]).toContain("U_STRANGER");
   });
 
   it("names the GitHub copies a deleted secret leaves behind", async () => {
     const { deps, calls } = harness();
     await handleInteractivity(signed(remove("U_ADMIN", "DEPLOYED")), deps);
     await Promise.all(calls.pending);
-    expect(calls.posts[0]).toContain(
+    expect(calls.updates.at(-1)?.text).toContain(
       "Its GitHub copies stay until they're deleted there: acme/web's production environment as DEPLOYED.",
     );
   });
@@ -283,24 +292,62 @@ describe("handleInteractivity", () => {
     actions: [{ action_id: COPY_ACTION_ID, value }],
   });
 
-  it("copies secrets to GitHub once the confirmed button is clicked, and tells the thread", async () => {
+  it("copies a button posted before batches, and turns its message into the outcome", async () => {
     const { deps, calls } = harness();
     const response = await handleInteractivity(signed(copyClick("U_ADMIN")), deps);
     expect(response.status).toBe(200);
     await Promise.all(calls.pending);
     expect(calls.copies).toEqual([copyRequest]);
-    expect(calls.posts).toEqual(["<@U_ADMIN> copied `PROD_WRITE_FLY_API_TOKEN` to acme/web."]);
+    expect(calls.posts).toEqual([]);
+    expect(calls.updates.map((update) => update.text)).toEqual([
+      "<@U_ADMIN> is copying to GitHub…",
+      "<@U_ADMIN> copied `PROD_WRITE_FLY_API_TOKEN` to acme/web.",
+    ]);
+    expect(JSON.stringify(calls.updates.at(-1)?.blocks)).not.toContain(COPY_ACTION_ID);
   });
 
-  it("copies nothing for someone who may not edit, or for a button naming no kiln repo", async () => {
+  it("copies every target behind one button, one at a time, and lists each outcome", async () => {
+    const targets = [
+      copyRequest,
+      { ...copyRequest, environment: "dev" },
+      { ...copyRequest, github: "acme/api", environment: "dev" },
+    ];
+    const { deps, calls } = harness({
+      copyToGitHub: async (copy) => {
+        calls.copies.push(copy);
+        if (copy.github === "acme/api") throw new Error("boat is down");
+        return `copied to ${copy.github}'s ${copy.environment} environment.`;
+      },
+    });
+    await handleInteractivity(signed(copyClick("U_ADMIN", JSON.stringify(targets))), deps);
+    await Promise.all(calls.pending);
+    expect(calls.copies).toEqual(targets);
+    expect(calls.updates).toHaveLength(2);
+    expect(calls.updates[1]?.text).toBe(
+      [
+        "<@U_ADMIN> copied to GitHub:",
+        "• copied to acme/web's production environment.",
+        "• copied to acme/web's dev environment.",
+        "• couldn't copy to acme/api's dev environment: boat is down. Ask me to offer it again.",
+      ].join("\n"),
+    );
+    expect(calls.logs.map((log) => log.event)).toEqual([
+      "secrets.github_copied",
+      "secrets.github_copied",
+      "secrets.github_copy_failed",
+    ]);
+  });
+
+  it("copies nothing for someone who may not edit, or for a button naming no kiln repo, and leaves the button", async () => {
     const { deps, calls } = harness();
     await handleInteractivity(signed(copyClick("U_STRANGER")), deps);
     await handleInteractivity(
-      signed(copyClick("U_ADMIN", JSON.stringify({ ...copyRequest, repo: "elsewhere" }))),
+      signed(copyClick("U_ADMIN", JSON.stringify([copyRequest, { ...copyRequest, repo: "elsewhere" }]))),
       deps,
     );
     await Promise.all(calls.pending);
     expect(calls.copies).toEqual([]);
+    expect(calls.updates).toEqual([]);
     expect(calls.posts).toHaveLength(1);
     expect(calls.posts[0]).toContain("U_STRANGER");
   });
@@ -349,25 +396,52 @@ describe("requestBlocks", () => {
 });
 
 describe("copyBlocks", () => {
+  const copy: GitHubCopyRequest = {
+    repo: "web",
+    group: "production-read",
+    github: "acme/web",
+    environment: "production",
+    secrets: [
+      { name: "PROD_READ_DATABASE_URL", as: "DATABASE_URL" },
+      { name: "PROD_READ_GRAFANA_TOKEN", as: "PROD_READ_GRAFANA_TOKEN" },
+    ],
+  };
+
   it("says what goes where under which names, behind a confirm", () => {
-    const blocks = JSON.stringify(
-      copyBlocks(
-        {
-          repo: "web",
-          group: "production-read",
-          github: "acme/web",
-          environment: "production",
-          secrets: [
-            { name: "PROD_READ_DATABASE_URL", as: "DATABASE_URL" },
-            { name: "PROD_READ_GRAFANA_TOKEN", as: "PROD_READ_GRAFANA_TOKEN" },
-          ],
-        },
-        "For the deploy workflow.",
-      ),
-    );
+    const blocks = JSON.stringify(copyBlocks([copy], "For the deploy workflow."));
     expect(blocks).toContain("`PROD_READ_DATABASE_URL` as `DATABASE_URL`, `PROD_READ_GRAFANA_TOKEN`");
     expect(blocks).toContain("*acme/web*'s *production* environment");
     expect(blocks).toContain('"confirm":{');
+    expect(blocks).toContain('"text":"Copy to GitHub"');
+  });
+
+  it("lists every copy above one button, each with what it's for, and keeps that out of the button", () => {
+    const [section, actions] = copyBlocks(
+      [
+        { ...copy, for: "prod deploys" },
+        { ...copy, group: "staging", github: "acme/api", environment: undefined, for: "CI" },
+      ],
+      "For both deploy workflows.",
+    );
+    const text = (section as { text: { text: string } }).text.text;
+    expect(text).toMatch(/^Copy these to GitHub\? For both deploy workflows\.\n• /);
+    expect(text).toContain("*acme/web*'s *production* environment: prod deploys");
+    expect(text).toContain("*acme/api*'s repository secrets: CI");
+    const button = (actions as { elements: { text: { text: string }; value: string; style: string }[] })
+      .elements[0];
+    expect(button?.text.text).toBe("Copy all 2 to GitHub");
+    expect(button?.style).toBe("danger");
+    expect(JSON.parse(button?.value ?? "")).toHaveLength(2);
+    expect(button?.value).not.toContain("prod deploys");
+  });
+
+  it("refuses more copies than one button's value can carry", () => {
+    expect(() =>
+      copyBlocks(
+        Array.from({ length: 20 }, () => copy),
+        "Too many.",
+      ),
+    ).toThrow(/offer them in two/);
   });
 });
 
