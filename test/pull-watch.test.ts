@@ -556,7 +556,7 @@ describe("sweepPullRequests", () => {
   it("stops watching after WATCH_DAYS", async () => {
     const job = await settled();
     pulls.set("acme/web#12", snapshot({ ci: "failed" }));
-    await sweep(NOW + (WATCH_DAYS + 1) * 24 * 60 * 60_000);
+    await sweep(Date.parse(job.createdAt) + (WATCH_DAYS + 1) * 24 * 60 * 60_000);
     expect(delivered).toEqual([]);
     expect((await labels(job.id))[WATCH_LABEL]).toBeUndefined();
   });
