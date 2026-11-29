@@ -751,13 +751,22 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
           await team.label(jobId, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL] });
         }
         if (action.failedStart && job) {
+          const { [START_ERROR_LABEL]: _, ...rest } = job.labels;
+          const labels = {
+            ...rest,
+            [FAILED_STARTS_LABEL]: String(Number(job.labels[FAILED_STARTS_LABEL] ?? 0) + 1),
+            ...(said ? { [START_ERROR_LABEL]: said } : {}),
+          };
           await team.label(jobId, {
             set: {
-              [FAILED_STARTS_LABEL]: String(Number(job.labels[FAILED_STARTS_LABEL] ?? 0) + 1),
+              [FAILED_STARTS_LABEL]: labels[FAILED_STARTS_LABEL],
               ...(said ? { [START_ERROR_LABEL]: said } : {}),
             },
             ...(said ? {} : { unset: [START_ERROR_LABEL] }),
           });
+          // This pass launches from `jobs`: it must see the count and error just set, or it launches one
+          // machine too many and gives up citing the error before last.
+          if (jobs.has(jobId)) jobs.set(jobId, { ...job, labels });
           log("machines.start_failed", { job: jobId, machine: machine.id, error: said ?? null });
         }
       }

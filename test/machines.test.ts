@@ -514,6 +514,35 @@ describe("reconcileMachines", () => {
     expect((await message(job.id)).labels[START_ERROR_LABEL]).toBeUndefined();
   });
 
+  it("fails the job on the pass that deletes its last failed machine, with that machine's error", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    let result: Awaited<ReturnType<typeof reconcileMachines>> | undefined;
+    for (let start = 1; start <= MAX_FAILED_STARTS; start++) {
+      const [machine] = fake.machines;
+      if (machine) {
+        machine.state = "idle";
+        machine.log = JSON.stringify({ at: "t", event: "job.claim_refused", fix: `replace it ${start}` });
+      }
+      now += STARTUP_GRACE_MS + 1;
+      result = await reconcileMachines(deps);
+    }
+    // Three machines, never a fourth, and the reason names what the third one said.
+    expect(result?.failed).toEqual([job.id]);
+    expect(fake.machines).toHaveLength(0);
+    const settled = await message(job.id);
+    expect(settled.labels[LAUNCHES_LABEL]).toBe(String(MAX_FAILED_STARTS));
+    expect(settled.task?.state).toBe("failed");
+    expect(events).toContainEqual({
+      event: "machines.job_failed",
+      fields: {
+        job: job.id,
+        reason:
+          "its worker machine failed to start 3 times; the last one said: job.claim_refused: replace it 3",
+      },
+    });
+  });
+
   it("records the worker's last error from its log before deleting a machine that never claimed the job", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
