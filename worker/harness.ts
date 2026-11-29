@@ -98,6 +98,13 @@ export function resolveMcp(
   return resolved;
 }
 
+/**
+ * How long Codex waits for a stdio MCP server to start, in place of its 10-second default. Every job's
+ * machine is fresh, so a server fetched on first use (`uv tool run`, `npx -y`) downloads before it answers:
+ * 12 seconds for one 20 MB CLI.
+ */
+export const CODEX_MCP_STARTUP_SECONDS = 60;
+
 const toml = (value: unknown) => JSON.stringify(value);
 const tomlTable = (record: Readonly<Record<string, string>>) =>
   `{ ${Object.entries(record)
@@ -176,6 +183,8 @@ export function harnessInvocation(
             `${key}.command=${toml(server.command)}`,
             "-c",
             `${key}.args=${toml(server.args ?? [])}`,
+            "-c",
+            `${key}.startup_timeout_sec=${CODEX_MCP_STARTUP_SECONDS}`,
           );
           if (server.env) args.push("-c", `${key}.env=${tomlTable(server.env)}`);
         }

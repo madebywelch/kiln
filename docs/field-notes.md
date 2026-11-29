@@ -12,6 +12,7 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - `envContents` double-quotes values that contain spaces or symbols.
 - kiln's key needs `environment.write` to manage secret groups; without it, environment writes fail with 403. An API key can't delete machines it didn't create.
 - Cold start to a ready worker: about 21 seconds.
+- The image (Ubuntu 24.04, x86_64, 2026-11-29) has Python 3.12, pip, and `uv` at `/home/user/.local/bin/uv`, but no `uvx` or `pipx`: run a Python CLI as `uv tool run --from <package>==<version> <cli>`. A 20 MB CLI took 12 seconds to fetch and start the first time, instantly after.
 
 ## agent37 (the factory era)
 
@@ -26,6 +27,7 @@ Facts about the services kiln runs on, found against the real thing rather than 
 ## Codex
 
 - boat's machines ship Codex (0.172 on 2026-11-27) with a `~/.codex/config.toml` that boat manages, holding only its computer-use MCP server: no model provider, no login. kiln's `-c` overrides sit on top of it.
+- It gives a stdio MCP server 10 seconds to start (`mcp_servers.<id>.startup_timeout_sec`) and each tool call 60 (`tool_timeout_sec`).
 - `-c model_provider="kiln"` with `model_providers.kiln.{base_url, env_key, wire_api="responses"}` runs `codex exec` on any OpenAI Responses endpoint with an API key, no `auth.json` needed. Checked against the deployment's endpoint with `gpt-6.2-sol`: `codex exec` printed `provider: kiln` and `model: gpt-6.2-sol` and answered.
 - An endpoint that is Anthropic-compatible for Claude can serve OpenAI models through the same Messages API too, translating them. Claude Code could drive a GPT model that way, but Codex is the CLI GPT models are tuned for, so kiln uses the endpoint's Responses API for them.
 

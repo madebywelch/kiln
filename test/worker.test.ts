@@ -1102,9 +1102,11 @@ describe("harness adapters", () => {
         'mcp_servers.docs.http_headers={ "X-Key" = "k1" }',
         'mcp_servers.local.command="npx"',
         'mcp_servers.local.args=["-y","srv"]',
+        "mcp_servers.local.startup_timeout_sec=60",
         'mcp_servers.local.env={ "TOKEN" = "k1" }',
       ]),
     );
+    expect(codex.args).not.toContain("mcp_servers.docs.startup_timeout_sec=60");
     expect(() => resolveMcp({}, ["ghost"], {})).toThrow(/not defined/);
   });
 
