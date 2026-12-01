@@ -91,7 +91,7 @@ const BUSY = new Set(["pending", "running", "stopping", "snapshotting"]);
 export interface PrunePlan {
   /** Session sandboxes idle longer than kiln keeps a snapshot: deleted, with their snapshots. */
   readonly remove: SandboxInfo[];
-  /** The other session sandboxes: limited if they aren't, and their older snapshots deleted. */
+  /** The other session sandboxes: limited if they aren't, which deletes their older snapshots. */
   readonly keep: SandboxInfo[];
 }
 
@@ -169,14 +169,5 @@ export const vercelSandboxes = {
   /** Deletes a sandbox and the snapshots no other sandbox uses. */
   async remove(name: string): Promise<void> {
     await (await Sandbox.get({ name, resume: false })).delete({ deleteOrphanSnapshots: true });
-  },
-  /** Deletes a sandbox's snapshots other than its current one. Returns how many. */
-  async dropOlderSnapshots(name: string): Promise<number> {
-    const sandbox = await Sandbox.get({ name, resume: false });
-    const older = (await collect(await sandbox.listSnapshots({ limit: 50 }))).filter(
-      (snapshot) => snapshot.status === "created" && snapshot.id !== sandbox.currentSnapshotId,
-    );
-    for (const snapshot of older) await (await Snapshot.get({ snapshotId: snapshot.id })).delete();
-    return older.length;
   },
 };

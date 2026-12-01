@@ -6,8 +6,8 @@
  *   pnpm sandboxes prune    deletes it
  *
  * Prune deletes each session sandbox idle longer than `sandboxSnapshotDays`, with its snapshots (eve
- * starts a fresh one if its thread comes back), puts the limit on the rest, and deletes their older
- * snapshots. eve's templates and sandboxes eve didn't make are left alone.
+ * starts a fresh one if its thread comes back) and puts the limit on the rest, which deletes their older
+ * snapshots at once. eve's templates and sandboxes eve didn't make are left alone.
  *
  * Reaches Vercel as the agent's project with an OIDC token from `vercel env pull` into a temporary
  * file, or VERCEL_OIDC_TOKEN when it is set.
@@ -46,7 +46,7 @@ export function report(held: Storage, plan: PrunePlan): string {
     `  each sandbox's newest: ${held.current.count}, ${gb(held.current.bytes)}`,
     `  older ones of the same sandboxes: ${held.older.count}, ${gb(held.older.bytes)}`,
     `  eve's earlier templates: ${held.templates.count}, ${gb(held.templates.bytes)}`,
-    `prune: deletes ${plan.remove.length} session sandboxes idle over ${sandboxSnapshotDays} days, with their snapshots; keeps ${plan.keep.length}, limits ${lacking} of them, and deletes their older snapshots`,
+    `prune: deletes ${plan.remove.length} session sandboxes idle over ${sandboxSnapshotDays} days, with their snapshots; keeps ${plan.keep.length} and limits ${lacking} of them, deleting their older snapshots`,
     "",
   ].join("\n");
 }
@@ -82,13 +82,11 @@ async function main(): Promise<void> {
   if (!command.prune) return;
 
   const removeFailed = await eachLimited(plan.remove, 8, (sandbox) => vercelSandboxes.remove(sandbox.name));
-  let dropped = 0;
-  const keepFailed = await eachLimited(plan.keep, 8, async (sandbox) => {
-    if (lacksRetention(sandbox)) await vercelSandboxes.retain(sandbox.name);
-    dropped += await vercelSandboxes.dropOlderSnapshots(sandbox.name);
-  });
+  const keepFailed = await eachLimited(plan.keep.filter(lacksRetention), 8, (sandbox) =>
+    vercelSandboxes.retain(sandbox.name),
+  );
   process.stdout.write(
-    `deleted ${plan.remove.length - removeFailed.length} sandboxes; limited the ${plan.keep.length - keepFailed.length} kept and deleted ${dropped} of their older snapshots. Vercel deletes a removed sandbox's snapshots in the background.\n`,
+    `deleted ${plan.remove.length - removeFailed.length} sandboxes and limited ${plan.keep.filter(lacksRetention).length - keepFailed.length}. Vercel deletes their snapshots in the background.\n`,
   );
   for (const { item, error } of [...removeFailed, ...keepFailed])
     process.stderr.write(`failed: ${item.name}: ${error}\n`);

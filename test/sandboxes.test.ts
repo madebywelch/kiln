@@ -153,7 +153,7 @@ describe("pnpm sandboxes", () => {
     );
     expect(text).toContain("snapshots: 5, 1.5 GB");
     expect(text).toContain(
-      "prune: deletes 1 session sandboxes idle over 3 days, with their snapshots; keeps 2, limits 1 of them",
+      "prune: deletes 1 session sandboxes idle over 3 days, with their snapshots; keeps 2 and limits 1 of them, deleting their older snapshots",
     );
   });
 });
