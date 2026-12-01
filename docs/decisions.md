@@ -41,6 +41,11 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 - The agent sees boat only through two read-only tools: the job machines and the end of a machine's worker log. It can't start, stop, or delete machines (the schedule owns their life), and it never reads the coding CLI's log, which holds unmasked secret values until the run ends. A worker that can't claim its job says why in its log and labels the job (`start-error`), so a stuck queue explains itself in Slack instead of needing an operator's terminal.
 - kiln checks the workers' board token against the board before launching, because a refused token fails every job the same way: finding out per machine cost a machine, ten idle minutes, and a failed start for each queued job, three times over. A refused token holds the queue, and jobs keep their place. A check that fails for any other reason holds nothing, so a flaky API can't stop the queue; the worker's own refusal (`start-error`) remains the backstop.
 
+## The agent's sandbox
+
+- A sandbox is scratch and the drive is what lasts. Each session's sandbox keeps only its newest snapshot, for 3 days after its last use: a thread quiet longer starts its next turn in a fresh one. eve's defaults kept every snapshot of every session for 30 days, about 300 MB each: 600 GB in kiln's first ten days, on course for 2 TB.
+- kiln puts the limit on each sandbox after eve makes it, from a per-minute schedule, not in eve's sandbox options. eve builds its template from those options, so the template's snapshot would expire the same way, and eve never rebuilds an expired template at runtime: a quiet stretch would stop every new session until the next deploy. The schedule goes once eve takes a snapshot limit for session sandboxes alone.
+
 ## Doing things once
 
 - News that must be posted once is guarded by a `once` key on `slack_post`, claimed with an atomic create-if-absent write in Blob, not by reading Slack or the drive first: two turns seconds apart both read "not posted yet". The key is the agent's to choose, since only it knows what counts as the same news; kiln makes the claim atomic. Keys are kept forever: each names one piece of news.

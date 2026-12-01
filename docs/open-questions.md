@@ -6,7 +6,7 @@ Unsettled problems and choices, with what is known so far. Move an item into the
 
 The agent's Vercel Sandbox cost grows with its turns, not its work.
 - **Usage:** sandboxes used about 1% of the CPU paid for.
-- **No reuse:** in one three-hour window, 50 sandboxes were created, each for a different eve session, while that window's job reports went to about ten Slack threads. eve is meant to give a thread one session (AGENTS.md assumes so), and a report sends into the job's origin thread.
+- **No reuse:** from Nov 24 to Dec 1, 124 sessions a day, each with its own sandbox. In one three-hour window, 50 sandboxes were created, each for a different eve session, while that window's job reports went to about ten Slack threads. eve is meant to give a thread one session (AGENTS.md assumes so), and a report sends into the job's origin thread.
 - **Ruled out:** the per-minute schedules (code only, no model turns) and ambient channel messages (too few).
 - **Not yet checked:** the session's workflow run.
 - **Why it matters beyond cost:** if each report starts a fresh session, the agent answers it without the thread's earlier context.
@@ -14,7 +14,6 @@ The agent's Vercel Sandbox cost grows with its turns, not its work.
 Cheap fixes, independent of the cause:
 - `resources: { vcpus: 1 }` in `agent/sandbox/sandbox.ts`, which halves memory.
 - A shorter `idleTimeoutMs` (eve's default is 5 minutes).
-- Deleting sandboxes idle for a week, so their snapshots don't sit for 30 days.
 
 ## Two turns at once in one thread
 

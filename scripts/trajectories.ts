@@ -16,14 +16,13 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { get, list } from "@vercel/blob";
 import { jobRef } from "../lib/jobs.ts";
 import { parseTrajectoryPath, TRAJECTORY_ROOT, type TrajectoryAddress } from "../lib/trajectories.ts";
-import { readEnvFile } from "./boat-workers.ts";
+import { projectEnv } from "./vercel-env.ts";
 
 export interface Options {
   readonly days: number;
@@ -91,28 +90,12 @@ export function destination(out: string, trajectory: Selected): string {
 /** The marker an unpacked trajectory keeps: the upload it came from, so a newer upload is fetched again. */
 const MARKER = ".uploaded-at";
 
-function storeAccess(): { storeId: string; token: string } {
-  const set = process.env;
-  if (set.EVE_MEMORY_BLOB_STORE_ID && set.VERCEL_OIDC_TOKEN)
-    return { storeId: set.EVE_MEMORY_BLOB_STORE_ID, token: set.VERCEL_OIDC_TOKEN };
-  const dir = mkdtempSync(join(tmpdir(), "kiln-trajectories-"));
-  try {
-    const file = join(dir, "pull.env");
-    execFileSync("vercel", ["env", "pull", file, "--yes"], { stdio: ["ignore", "ignore", "pipe"] });
-    const pulled = readEnvFile(file);
-    if (!pulled.EVE_MEMORY_BLOB_STORE_ID || !pulled.VERCEL_OIDC_TOKEN)
-      throw new Error(
-        "vercel env pull gave no EVE_MEMORY_BLOB_STORE_ID or VERCEL_OIDC_TOKEN: is this the agent's project?",
-      );
-    return { storeId: pulled.EVE_MEMORY_BLOB_STORE_ID, token: pulled.VERCEL_OIDC_TOKEN };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2));
-  const { storeId, token } = storeAccess();
+  const { EVE_MEMORY_BLOB_STORE_ID: storeId, VERCEL_OIDC_TOKEN: token } = projectEnv([
+    "EVE_MEMORY_BLOB_STORE_ID",
+    "VERCEL_OIDC_TOKEN",
+  ]);
   process.env.VERCEL_OIDC_TOKEN = token;
   const prefix = `${TRAJECTORY_ROOT}${options.repo ? `${options.repo}/` : ""}`;
   const blobs: StoredBlob[] = [];

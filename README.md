@@ -111,6 +111,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 pnpm workers:status              # every job machine: harness, state, setup, age, job
 pnpm workers:logs <job id>       # a running job machine's worker log
 pnpm trajectories --days 7 --repo <key>   # download job trajectories (the CLIs' sessions) into trajectories/
+pnpm sandboxes                   # the agent's Vercel sandboxes and their snapshot storage; prune deletes idle ones
 pnpm exec vb tasks jobs --state all
 pnpm exec vb read <job id>       # a job's brief, progress, report, and files
 pnpm exec vb inspect             # the board's UI, served from your machine

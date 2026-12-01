@@ -84,6 +84,13 @@ export const maxRunningJobs = 5;
 /** Days a failed job's stopped machine is kept, with its work, for retry_job to continue from. */
 export const keptMachineDays = 3;
 
+/**
+ * Days the agent's Vercel sandbox for a session keeps its snapshot after last use, and it keeps only
+ * its newest: a thread quiet for longer starts its next turn in a fresh sandbox, with the drive as it
+ * was. See lib/sandboxes.ts.
+ */
+export const sandboxSnapshotDays = 3;
+
 /** boat machine size for jobs. A Next.js dev build of a large app needs more than small's 4 GB. */
 export const machineType = "default" as const;
 
