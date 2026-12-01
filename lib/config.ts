@@ -64,6 +64,20 @@ export const harnessEfforts: Readonly<Partial<Record<Harness, Readonly<Record<Jo
   codex: { change: "high", investigate: "medium" },
 };
 
+/** How long Claude Code's prompt cache keeps a conversation's prefix after its last use. */
+export const PROMPT_CACHE_TTLS = ["5m", "1h"] as const;
+export type PromptCacheTtl = (typeof PROMPT_CACHE_TTLS)[number];
+
+/**
+ * Claude jobs' prompt cache TTL when kiln.config.yaml's `promptCacheTtl` doesn't say. A job's model calls come
+ * seconds apart: across 3,500 calls in 74 runs, Claude and Codex alike, none came more than 5 minutes after the
+ * one before (p99 145 seconds for Claude), so 5 minutes keeps the cache warm for a whole run. An hour doubles
+ * the price of each cache write instead of adding a quarter, and paid for those runs it would have cost 11%
+ * more; it pays off only when calls are routinely more than 5 minutes apart, or a session resumes within the
+ * hour.
+ */
+export const defaultPromptCacheTtl: PromptCacheTtl = "5m";
+
 /** Jobs that may run at once across every harness, each on its own boat machine. */
 export const maxRunningJobs = 5;
 

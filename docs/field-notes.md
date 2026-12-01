@@ -26,6 +26,10 @@ Facts about the services kiln runs on, found against the real thing rather than 
 ## Claude Code
 
 - It writes its session `.jsonl` even when the first model call fails, so `--resume` has a session after a 429 on the first request.
+- Its prompt cache TTL is the `promptCacheTtl` setting (`"5m"` or `"1h"`), and `subagentPromptCacheTtl` for subagents and helpers; the environment's `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` override them. Unset, it is 5 minutes on an API key, as jobs run. Checked on 2.1.332, the version boat's machines ran on 2026-11-30.
+- `idleCompaction` (default on) compacts a long session by itself as its cache nears expiry, but arms only when the last request was cached for an hour, so it never ran on jobs' 5-minute cache.
+- Each assistant message's `usage.cache_creation` splits cache writes by TTL (`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`): the way to see which TTL a run got.
+- The deployment's endpoint honors a one-hour TTL: a request with `cache_control: {type: "ephemeral", ttl: "1h"}` came back as `ephemeral_1h_input_tokens` (2026-11-30). Two identical bare requests in a row didn't share a cache (the second wrote it again), while Claude Code sessions on the same endpoint read about 29 times what they write.
 
 ## Codex
 
@@ -33,6 +37,7 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - It gives a stdio MCP server 10 seconds to start (`mcp_servers.<id>.startup_timeout_sec`) and each tool call 60 (`tool_timeout_sec`).
 - `-c model_provider="kiln"` with `model_providers.kiln.{base_url, env_key, wire_api="responses"}` runs `codex exec` on any OpenAI Responses endpoint with an API key, no `auth.json` needed. Checked against the deployment's endpoint with `gpt-6.2-sol`: `codex exec` printed `provider: kiln` and `model: gpt-6.2-sol` and answered.
 - `-p <name>` layers `$CODEX_HOME/<name>.config.toml` over `config.toml`: checked on 0.172, `codex -p kiln mcp list` showed boat's server and the profile's, and a stdio server from the profile got its `env`. That is how a job's MCP servers reach Codex without its command line.
+- Its exec tool hands back to the model about every 60 seconds while a command runs, so a run's model calls are never far apart: across 3,300 calls in 71 jobs (0.172), none came more than 5 minutes after the one before, and the endpoint's cache held 98 to 99% of input at every gap. 0.172 has no setting for the cache's lifetime.
 - An endpoint that is Anthropic-compatible for Claude can serve OpenAI models through the same Messages API too, translating them. Claude Code could drive a GPT model that way, but Codex is the CLI GPT models are tuned for, so kiln uses the endpoint's Responses API for them.
 
 ## Revyl

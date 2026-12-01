@@ -41,6 +41,14 @@ Codex runs on the same endpoint as Claude, but only Claude Code's output is read
 
 Kept work keeps a Codex job's clone and changes, but not its session: `sessionOf` is undefined for Codex, so a resumed job starts over from its brief, thread, and files on disk. `codex exec resume` continues a session by ID, which `codex exec --json` prints when it starts.
 
+## Waking the agent from outside Slack
+
+Nothing outside Slack starts a turn: only a person's message, a schedule firing, or a job report. A deployment wants outside alerts (Grafana, a CI alert forwarder) to reach the agent as a message, so it can start jobs and schedules from them. Its stopgap polls an alert API from a scheduled job: late by the schedule's interval, and a job per check.
+
+- **An inbound webhook per project:** a URL with a shared secret that kiln turns into a message to the agent in a chosen channel or thread, as whoever set it up, with a cap on how often it fires. Needs a public endpoint on the agent's function, which kiln has avoided for GitHub (decisions.md, Workers).
+- **Slack as the inbox:** an incoming webhook or an alerting tool's Slack contact point posts in a channel the agent hears. Unchecked: whether eve delivers a message another app posted as a turn, and whether ambient screening (`agent/lib/ambient.ts`) would answer it.
+- Not decided.
+
 ## Gateway left in production
 
 Channel screening and voice-note transcription still call AI Gateway (see [field-notes.md](field-notes.md), eve). Screening could move to the inference endpoint. Transcription needs a model that takes audio, which an Anthropic-compatible endpoint doesn't serve.

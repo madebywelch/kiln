@@ -7,7 +7,12 @@ import { access, appendFile, mkdir, readdir, readFile, rm, stat, writeFile } fro
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { Attachment, Board, ClaimedTask } from "@vercel/board";
-import { endpointHarnesses, keptMachineDays } from "../lib/config.ts";
+import {
+  defaultPromptCacheTtl,
+  endpointHarnesses,
+  keptMachineDays,
+  type PromptCacheTtl,
+} from "../lib/config.ts";
 import { AGENT_SECRET_PREFIX, agentName, type McpServer, type RepoConfig } from "../lib/deployment.ts";
 import { type Inference, inferenceHost, rateLimitOf } from "../lib/inference.ts";
 import {
@@ -32,6 +37,7 @@ import {
   REPORT_PENDING,
   RESUME_DISK,
   RESUME_LABEL,
+  STACKED_ON_LABEL,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
@@ -41,7 +47,7 @@ import { GROUP_MEANING, GROUP_PREFIX } from "../lib/secrets.ts";
 import { TRAJECTORY_URL_SETTING } from "../lib/trajectories.ts";
 import { type Exec, run } from "./exec.ts";
 import { type HarnessBins, harnessInvocation, MissingSecrets, mcpFilePath, resolveMcp } from "./harness.ts";
-import { type Mask, maskBytes, maskFiles, noMask } from "./mask.ts";
+import { type Mask, maskBytes, maskFiles, noMask, type Sighting } from "./mask.ts";
 import { type PutTrajectory, saveTrajectory } from "./trajectory.ts";
 
 export type Logger = (event: string, fields?: Record<string, unknown>) => void;
@@ -54,6 +60,12 @@ export type OpenPullRequest = (input: {
   readonly title: string;
   readonly body: string;
 }) => Promise<string>;
+
+/** A pull request's state and the branch it targets, from GitHub: what a stacked job asks of the one it stacks on. */
+export type PullRequestState = (
+  github: string,
+  number: number,
+) => Promise<{ readonly state: "open" | "merged" | "closed"; readonly base: string }>;
 
 /** Why a job stopped without settling. The task's claim is released only on shutdown. */
 export const SHUTDOWN = "shutdown";
@@ -90,6 +102,7 @@ export interface JobDeps {
   readonly exec: Exec;
   readonly cloneUrl: (github: string) => string;
   readonly openPullRequest: OpenPullRequest;
+  readonly pullRequestState: PullRequestState;
   readonly timeoutMs: number;
   /** How long to wait before each retry of a failed push. Default: PUSH_RETRY_DELAYS_MS. */
   readonly pushRetryDelaysMs?: readonly number[];
@@ -126,6 +139,8 @@ export interface JobDeps {
   readonly inference?: Inference;
   /** How long a job that asks a question and keeps its work waits on its machine for the answer. Default: not at all. */
   readonly answerWaitMs?: number;
+  /** Claude Code's prompt cache TTL (KILN_PROMPT_CACHE_TTL). Default: defaultPromptCacheTtl. */
+  readonly promptCacheTtl?: PromptCacheTtl;
 }
 
 /** Credentials only the worker holds: its push token, its board login, and its trajectory upload URL. */
@@ -464,21 +479,26 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     branch = taken ? jobBranchTaken(name, id) : name;
   }
   if (claim.task.labels[BRANCH_LABEL] !== branch) await board.label(id, { set: { [BRANCH_LABEL]: branch } });
-  for (const { repo, base, dir, git } of cloned) {
+  /** The stacked repo's pull request targets the branch the one it stacked on merged into, rather than that one's. */
+  let landed: Landed | undefined;
+  for (const { repo, base: planned, dir, git } of cloned) {
     const resumed = await onRemote(dir, branch);
     if (!resumed && spec.continues?.repo === repo.key) {
       throw new Error(
         `${branch}, the branch of pull request #${spec.continues.number}, is no longer on GitHub; start a new job instead`,
       );
     }
+    let base = planned;
     if (!resumed && stacked?.repo === repo.key && !(await onRemote(dir, base))) {
-      throw new Error(
-        `${base}, the branch of pull request #${stacked.number} this job stacks on, is no longer on GitHub: it merged or closed. Start the job again without stack_on`,
-      );
+      const parent = await deps.pullRequestState(repo.github, stacked.number);
+      if (parent.state !== "merged") throw new Error(branchGone(stacked, parent.state));
+      base = parent.base;
+      landed = { number: stacked.number, base, before: true, conflict: false };
     }
     await git(["switch", "--quiet", "-c", branch, resumed ? `origin/${branch}` : `origin/${base}`]);
     checkouts.push({ ...repo, base, dir, git, resumed, startSha: await git(["rev-parse", "HEAD"]) });
   }
+  if (landed) await unstack(deps, landed);
   progress.cloned = true;
   const resumed = progress.continued || checkouts.some((checkout) => checkout.resumed);
   const continued = spec.continues
@@ -532,7 +552,14 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
               }),
           ...(continued ? { continues: { number: continued.number, github: continued.github } } : {}),
           ...(stacked
-            ? { stacks: { number: stacked.number, branch: stacked.branch, repo: stacked.repo } }
+            ? {
+                stacks: {
+                  number: stacked.number,
+                  branch: stacked.branch,
+                  repo: stacked.repo,
+                  ...(landed ? { mergedInto: landed.base } : {}),
+                },
+              }
             : {}),
         },
         earlier,
@@ -562,12 +589,14 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     deps.bins,
     session,
     onEndpoint,
+    deps.promptCacheTtl,
   );
   deps.log("job.harness", {
     task: id,
     harness: spec.harness,
     model: spec.model ?? "default",
     effort: spec.effort,
+    ...(spec.harness === "claude" ? { promptCacheTtl: deps.promptCacheTtl ?? defaultPromptCacheTtl } : {}),
     ...(session ? { continuing: session } : {}),
     ...(onEndpoint ? { endpoint: new URL(onEndpoint.baseURL).host } : {}),
   });
@@ -632,6 +661,24 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     return { kind: "completed", result: firstLine(report), report };
   }
 
+  if (stacked && !landed) {
+    const index = checkouts.findIndex(
+      (checkout) => checkout.key === stacked.repo && checkout.base === stacked.branch,
+    );
+    const checkout = checkouts[index];
+    if (checkout) {
+      const parent = await deps.pullRequestState(checkout.github, stacked.number);
+      if (parent.state === "merged") {
+        const moved = await moveOnto(checkout, stacked.number, parent.base, spec.title, exec, signal);
+        checkouts[index] = moved.checkout;
+        landed = { number: stacked.number, base: parent.base, before: false, conflict: moved.conflict };
+        await unstack(deps, landed);
+      } else if (!(await onRemote(checkout.dir, stacked.branch))) {
+        throw new Error(branchGone(stacked, parent.state));
+      }
+    }
+  }
+
   const pushed = await pushAll();
   /*
    * A repo gets a pull request when this run pushed to it, or an earlier run of the job did. A continued pull
@@ -664,10 +711,75 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     );
   }
   const noun = continued ? "PR" : "Draft PR";
+  const opened = urls.length === 1 ? `${noun}: ${urls[0]}` : `${noun}s: ${urls.join(", ")}`;
+  return { kind: "completed", result: landed ? `${opened}. ${landedNote(landed)}` : opened, report };
+}
+
+/** A stacked job whose pull request targets the branch the one it stacked on merged into. */
+interface Landed {
+  readonly number: number;
+  readonly base: string;
+  /** That pull request merged before the job started, so the job's branch started from its base. */
+  readonly before: boolean;
+  /** Replaying the job's commits onto the base conflicted, so they stayed where they were. */
+  readonly conflict: boolean;
+}
+
+/** Why a stacked job can't go on: the pull request it stacks on didn't merge, and its branch is gone. */
+function branchGone(stacked: { readonly number: number; readonly branch: string }, state: string): string {
+  return `#${stacked.number}, the pull request this job stacks on, is ${state === "open" ? "open" : "closed without merging"}, but its branch ${stacked.branch} is gone from GitHub. Restore the branch and retry_job, or start the job again without stack_on`;
+}
+
+/** The job no longer stacks: its `stacked-on` label goes, so a later run and the pull request watcher see its new base. */
+async function unstack(deps: JobDeps, landed: Landed): Promise<void> {
+  await deps.board.label(deps.claim.task.id, { unset: [STACKED_ON_LABEL] });
+  deps.log("job.unstacked", { task: deps.claim.task.id, ...landed });
+}
+
+/** What the result says about a stacked job whose pull request targets another base. */
+function landedNote(landed: Landed): string {
+  const merged = `#${landed.number}, which it stacked on, merged ${landed.before ? "before the job started" : "while the job ran"}, so it targets ${landed.base}`;
+  if (landed.conflict)
+    return `${merged}, but the job's commits conflict with ${landed.base}: until a change job continuing it brings ${landed.base} in, it also shows #${landed.number}'s commits.`;
+  return landed.before ? `${merged}.` : `${merged}, with the job's commits moved onto it.`;
+}
+
+/**
+ * Moves a stacked job's commits onto the branch the pull request it stacked on merged into: the commits after that
+ * pull request's last head, which GitHub keeps as `refs/pull/<n>/head` once its branch is deleted, replayed with a
+ * rebase. The branch is the job's own until its pull request opens, so rewriting it is safe, and a replay applies
+ * where a merge wouldn't: after a squash merge, merging the base back in conflicts on every line the job changed
+ * that the merged pull request had changed too. A replay that conflicts leaves the commits as they were.
+ */
+async function moveOnto(
+  checkout: Checkout,
+  number: number,
+  base: string,
+  title: string,
+  exec: Exec,
+  signal: AbortSignal,
+): Promise<{ readonly checkout: Checkout; readonly conflict: boolean }> {
+  await commitLeftovers(checkout.git, title);
+  const onto = `refs/remotes/origin/${base}`;
+  const parent = `refs/remotes/origin/pull/${number}`;
+  await checkout.git([
+    "fetch",
+    "--quiet",
+    "origin",
+    `+refs/heads/${base}:${onto}`,
+    `+refs/pull/${number}/head:${parent}`,
+  ]);
+  const replay = await exec("git", ["rebase", "--quiet", "--onto", onto, parent], {
+    cwd: checkout.dir,
+    signal,
+  });
+  if (replay.code !== 0) {
+    await exec("git", ["rebase", "--abort"], { cwd: checkout.dir });
+    return { checkout: { ...checkout, base }, conflict: true };
+  }
   return {
-    kind: "completed",
-    result: urls.length === 1 ? `${noun}: ${urls[0]}` : `${noun}s: ${urls.join(", ")}`,
-    report,
+    checkout: { ...checkout, base, startSha: await checkout.git(["rev-parse", onto]) },
+    conflict: false,
   };
 }
 
@@ -694,10 +806,17 @@ export async function refreshMirror(
   return mirror;
 }
 
-/** Commits what the harness left uncommitted and pushes the branch. Returns whether it had new commits. */
+/** Commits what the harness left uncommitted, under the job's title. */
+async function commitLeftovers(git: Git, title: string): Promise<void> {
+  if ((await git(["status", "--porcelain"])) === "") return;
+  await git(["add", "-A"]);
+  await git(["commit", "--quiet", "-m", title]);
+}
+
 /** GitHub refuses a push now and then ("remote rejected ... (failed)") and takes the same push moments later. */
 export const PUSH_RETRY_DELAYS_MS: readonly number[] = [5_000, 20_000, 60_000];
 
+/** Commits what the harness left uncommitted and pushes the branch. Returns whether it had new commits. */
 async function pushWork(
   git: Git,
   title: string,
@@ -707,10 +826,7 @@ async function pushWork(
   mask: Mask = noMask,
   shared = false,
 ): Promise<boolean> {
-  if ((await git(["status", "--porcelain"])) !== "") {
-    await git(["add", "-A"]);
-    await git(["commit", "--quiet", "-m", title]);
-  }
+  await commitLeftovers(git, title);
   const ahead = Number(await git(["rev-list", "--count", `${startSha}..HEAD`]));
   if (ahead === 0) return false;
   const leaked = mask.find(await git(["log", "-p", "--format=%B", `${startSha}..HEAD`]));
@@ -776,8 +892,16 @@ export function buildPrompt(
     }[];
     /** The open pull request whose branch this is: the job adds to it. */
     readonly continues?: { readonly number: number; readonly github: string };
-    /** The open pull request whose branch this one starts from, in this repo or project repo: the job's pull request targets it. */
-    readonly stacks?: { readonly number: number; readonly branch: string; readonly repo: string };
+    /**
+     * The open pull request whose branch this one starts from, in this repo or project repo: the job's pull request
+     * targets it. `mergedInto`: it merged before the job started, so the branch starts from, and targets, that one.
+     */
+    readonly stacks?: {
+      readonly number: number;
+      readonly branch: string;
+      readonly repo: string;
+      readonly mergedInto?: string;
+    };
   },
   earlier: readonly { readonly text: string }[],
   guidance?: string,
@@ -787,9 +911,13 @@ export function buildPrompt(
   const repos = where.repos ?? [];
   const project = repos.length > 1;
   const root = project ? "the workspace root, the folder that holds the repos" : "the repo root";
-  const stacks = where.stacks
-    ? `${project ? `In \`${where.stacks.repo}/\`, ${where.branch}` : "It"} starts from ${where.stacks.branch}, the branch of pull request #${where.stacks.number}, which isn't merged yet: build on what it holds. Your pull request targets that branch, so it shows only your commits.`
-    : "";
+  const startsFrom =
+    where.stacks && `${project ? `In \`${where.stacks.repo}/\`, ${where.branch}` : "It"} starts from`;
+  const stacks = !where.stacks
+    ? ""
+    : where.stacks.mergedInto
+      ? `${startsFrom} ${where.stacks.mergedInto}: pull request #${where.stacks.number}, whose changes this job builds on, merged into it before the job started. Your pull request targets ${where.stacks.mergedInto}.`
+      : `${startsFrom} ${where.stacks.branch}, the branch of pull request #${where.stacks.number}, which isn't merged yet: build on what it holds. Your pull request targets that branch, so it shows only your commits.`;
   const lines = project
     ? [
         `You are working on job #${where.id} from ${agentName()}, on project ${where.project}: fresh clones of its repos side by side, each on branch ${where.branch}:`,
@@ -1066,11 +1194,14 @@ async function settle(
       log("secrets.hidden", {
         task: id,
         names: hidden.map(([name]) => name),
-        where: Object.fromEntries(hidden.map(([name, where]) => [name, [...where]])),
+        sightings: Object.fromEntries(
+          hidden.map(([name, seen]) => [
+            name,
+            { where: [...seen.where], whole: seen.whole, sample: seen.sample },
+          ]),
+        ),
       });
-    const hiddenNote = hidden.length
-      ? `**Secrets hidden:** the value of ${hidden.map(([name, where]) => `${name} (in ${[...where].join(", ")})`).join("; ")} appeared in this job's output and was replaced with \`[NAME hidden]\` in everything kiln keeps or posts.\n\n`
-      : "";
+    const hiddenNote = hidden.length ? `${hiddenNotice(hidden)}\n\n` : "";
     await board.reply(id, {
       text: clip(`${hiddenNote}${text}`, MAX_REPLY_CHARS),
       ...(attachments.length ? { attachments } : {}),
@@ -1101,6 +1232,18 @@ async function settle(
   } catch (error) {
     log("job.settle_failed", { task: id, outcome: outcome.kind, error: String(error) });
   }
+}
+
+/**
+ * The job update's note on the secrets it hid: for each, the whole value or a part of it, where, and the
+ * first place it turned up, quoted with every secret hidden, so people can tell what printed it.
+ */
+export function hiddenNotice(hidden: readonly (readonly [string, Sighting])[]): string {
+  const items = hidden.map(
+    ([name, seen]) =>
+      `${seen.whole ? "the value" : "part of the value"} of ${name} (in ${[...seen.where].join(", ")}), first in \`${seen.sample}\``,
+  );
+  return `**Secrets hidden:** this job's output held ${items.join("; and ")}. kiln replaced ${hidden.length > 1 ? "them" : "it"} with \`[NAME hidden]\` in everything it keeps or posts.`;
 }
 
 function replyText(

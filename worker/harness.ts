@@ -5,7 +5,13 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Effort, Harness, Selection } from "../lib/config.ts";
+import {
+  defaultPromptCacheTtl,
+  type Effort,
+  type Harness,
+  type PromptCacheTtl,
+  type Selection,
+} from "../lib/config.ts";
 import type { McpServer } from "../lib/deployment.ts";
 import { type Inference, inferenceHost } from "../lib/inference.ts";
 
@@ -156,8 +162,21 @@ function codexMcpToml(servers: readonly [string, ResolvedMcp][]): string {
     .concat("\n");
 }
 
-/** Claude Code settings for every job: `attribution` for current versions, `includeCoAuthoredBy` for older ones. */
-export const CLAUDE_SETTINGS = { attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false } as const;
+/**
+ * Claude Code settings for every job. No co-author trailer or "Generated with" line: `attribution` for current
+ * versions, `includeCoAuthoredBy` for older ones. The prompt cache TTL for the session and its subagents
+ * (lib/config.ts, defaultPromptCacheTtl). No compaction while idle: on a one-hour cache, Claude Code summarizes a
+ * long session by itself as the cache nears expiry, and a job's session keeps its whole history.
+ */
+export function claudeSettings(promptCacheTtl: PromptCacheTtl) {
+  return {
+    attribution: { commit: "", pr: "" },
+    includeCoAuthoredBy: false,
+    promptCacheTtl,
+    subagentPromptCacheTtl: promptCacheTtl,
+    idleCompaction: false,
+  } as const;
+}
 
 export function harnessInvocation(
   selection: Selection,
@@ -170,6 +189,8 @@ export function harnessInvocation(
   resume?: string,
   /** The deployment's inference endpoint, which Codex runs on. Claude Code gets it through its environment. */
   endpoint?: Inference,
+  /** Claude Code's prompt cache TTL. */
+  promptCacheTtl: PromptCacheTtl = defaultPromptCacheTtl,
 ): HarnessInvocation {
   const servers = Object.entries(mcp.servers);
   /** The file the CLI reads its servers from, when the job has any. */
@@ -189,7 +210,7 @@ export function harnessInvocation(
         "--permission-mode",
         "bypassPermissions",
       ];
-      args.push("--settings", JSON.stringify(CLAUDE_SETTINGS));
+      args.push("--settings", JSON.stringify(claudeSettings(promptCacheTtl)));
       args.push("--effort", selection.effort);
       if (selection.model) args.push("--model", selection.model);
       if (resume) args.push("--resume", resume);

@@ -56,6 +56,12 @@ describe("kiln.config.yaml", () => {
     expect(() => configSetting(`${repo}    defaults:\n      change: { harness: antigravity }\n`)).toThrow(
       /harness/,
     );
+    expect(() => configSetting("promptCacheTtl: 2h\n")).toThrow(/promptCacheTtl/);
+  });
+
+  it("takes a prompt cache TTL for Claude jobs, and leaves it to kiln's default when it says none", () => {
+    expect(JSON.parse(configSetting("promptCacheTtl: 1h\n"))).toMatchObject({ promptCacheTtl: "1h" });
+    expect(parseDeployment(JSON.stringify({}))).not.toHaveProperty("promptCacheTtl");
   });
 
   it("deploys kiln.config.example.yaml as it is, so a copy of it works", () => {

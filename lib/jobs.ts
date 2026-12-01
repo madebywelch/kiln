@@ -56,7 +56,7 @@ export const ALSO_CONTINUES_LABEL = "also-continues";
  * The open pull request a change job's own pull request is stacked on: `<repo key>#<number>@<head sha>:<branch>`.
  * The job's branch starts from that branch and its pull request targets it. Git refuses `:` in a branch name,
  * so the first one after the head ends it. Removed once the agent restacks the job's pull request after that
- * one merges or closes.
+ * one merges or closes, or by the worker when that one merged before the job's own pull request opened.
  */
 export const STACKED_ON_LABEL = "stacked-on";
 export const PRIORITY_HIGH = "high";

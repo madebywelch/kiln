@@ -12,6 +12,7 @@ import { type Board, BoardError, board, type MessageView } from "@vercel/board";
 import { type Boat, BoatError, type Machine, STOPPED, variableNames } from "./boat.ts";
 import {
   BOARD_TOKEN_FIX,
+  defaultPromptCacheTtl,
   enabledHarnesses,
   endpointHarnesses,
   type Harness,
@@ -287,6 +288,9 @@ export function workerSettings(
         }
       : {}),
     KILN_AGENT_NAME: config.deployment.name ?? DEFAULT_AGENT_NAME,
+    ...(harness === "claude"
+      ? { KILN_PROMPT_CACHE_TTL: config.deployment.promptCacheTtl ?? defaultPromptCacheTtl }
+      : {}),
     ...(Object.keys(secrets.secrets).length > 0 ? { KILN_SECRETS: JSON.stringify(secrets) } : {}),
     ...(Object.keys(servers).length > 0 ? { KILN_MCP_SERVERS: JSON.stringify(servers) } : {}),
     BOARD_PROFILE: harness,

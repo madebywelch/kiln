@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Exec } from "../worker/exec.ts";
-import { ghPullRequest, loadSettingsFile, parseConfig } from "../worker/main.ts";
+import { ghPullRequest, ghPullRequestState, loadSettingsFile, parseConfig } from "../worker/main.ts";
 
 const base = {
   BOARD_PROFILE: "claude-1",
@@ -34,8 +34,17 @@ describe("parseConfig", () => {
       KILN_GIT_NAME: "",
     });
     expect(parsed.success).toBe(true);
-    expect(parsed.data).toMatchObject({ JOB_TIMEOUT_MINUTES: 180, WORK_DIR: "/work" });
+    expect(parsed.data).toMatchObject({
+      JOB_TIMEOUT_MINUTES: 180,
+      WORK_DIR: "/work",
+      KILN_PROMPT_CACHE_TTL: "5m",
+    });
     expect(parsed.data?.KILN_GIT_NAME).toBeUndefined();
+  });
+
+  it("takes the prompt cache TTL the agent sent, and refuses one Claude Code doesn't have", () => {
+    expect(parseConfig({ ...base, KILN_PROMPT_CACHE_TTL: "1h" }).data?.KILN_PROMPT_CACHE_TTL).toBe("1h");
+    expect(parseConfig({ ...base, KILN_PROMPT_CACHE_TTL: "2h" }).success).toBe(false);
   });
 
   it("refuses a profile the board would refuse", () => {
@@ -71,6 +80,46 @@ describe("loadSettingsFile", () => {
     expect(existsSync(path)).toBe(false);
     expect(loadSettingsFile(path, env)).toBe(false);
     await rm(dir, { recursive: true });
+  });
+});
+
+describe("ghPullRequestState", () => {
+  const answering = (stdout: string, code = 0): { exec: Exec; asked: string[][] } => {
+    const asked: string[][] = [];
+    return {
+      asked,
+      exec: async (_command, args) => {
+        asked.push([...args]);
+        return {
+          code,
+          stdout,
+          stderr: code ? "GraphQL: Could not resolve to a PullRequest" : "",
+          timedOut: false,
+          aborted: false,
+        };
+      },
+    };
+  };
+
+  it("reads whether the pull request is open, merged, or closed, and the branch it targets", async () => {
+    const gh = answering('{"baseRefName":"main","state":"MERGED"}\n');
+    expect(await ghPullRequestState(gh.exec)("acme/web", 12)).toEqual({ state: "merged", base: "main" });
+    expect(gh.asked).toEqual([["pr", "view", "12", "--repo", "acme/web", "--json", "state,baseRefName"]]);
+    expect(
+      await ghPullRequestState(answering('{"baseRefName":"dev","state":"OPEN"}').exec)("acme/web", 12),
+    ).toEqual({
+      state: "open",
+      base: "dev",
+    });
+  });
+
+  it("fails on an answer it can't read, or none, rather than guess", async () => {
+    await expect(ghPullRequestState(answering('{"state":"DRAFT"}').exec)("acme/web", 12)).rejects.toThrow(
+      /gh pr view 12 --repo acme\/web answered/,
+    );
+    await expect(ghPullRequestState(answering("", 1).exec)("acme/web", 12)).rejects.toThrow(
+      /Could not resolve/,
+    );
   });
 });
 

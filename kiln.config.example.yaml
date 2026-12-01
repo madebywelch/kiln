@@ -8,6 +8,7 @@
 # secret's value here.
 
 name: eve                                # what the agent is called in Slack; default eve
+promptCacheTtl: 5m                       # Claude jobs' prompt cache: 5m (default), or 1h when their model calls are often over 5 minutes apart
 
 repos:
   web:                                   # what you call it; jobs and secrets are keyed by it

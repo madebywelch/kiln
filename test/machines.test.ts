@@ -319,6 +319,16 @@ describe("workerSettings", () => {
     expect(settings.KILN_AGENT_NAME).toBe("Mabel");
   });
 
+  it("gives a Claude machine the deployment's prompt cache TTL, 5 minutes unless it says otherwise", () => {
+    expect(workerSettings("msg_1", "claude", config).KILN_PROMPT_CACHE_TTL).toBe("5m");
+    const hour = launchConfig({
+      ...env,
+      KILN_CONFIG: JSON.stringify({ promptCacheTtl: "1h" }),
+    }) as LaunchConfig;
+    expect(workerSettings("msg_1", "claude", hour).KILN_PROMPT_CACHE_TTL).toBe("1h");
+    expect(workerSettings("msg_1", "codex", hour).KILN_PROMPT_CACHE_TTL).toBeUndefined();
+  });
+
   it("refuses half an inference endpoint rather than run Claude jobs without one", () => {
     expect(launchConfig({ ...env, INFERENCE_API_KEY: "" })).toMatch(
       /INFERENCE_BASE_URL is set without INFERENCE_API_KEY/,

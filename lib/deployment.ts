@@ -22,7 +22,7 @@
  */
 
 import { z } from "zod";
-import { EFFORTS, HARNESSES, KINDS } from "./config.ts";
+import { EFFORTS, HARNESSES, KINDS, PROMPT_CACHE_TTLS } from "./config.ts";
 
 const text = z.string().min(1);
 const strings = z.record(z.string(), z.string());
@@ -145,6 +145,8 @@ export const DeploymentSchema = z
     repos: z.record(name("repo"), RepoSchema).default({}),
     projects: z.record(name("project"), ProjectSchema).default({}),
     mcpServers: z.record(name("server"), McpServerSchema).default({}),
+    /** Claude jobs' prompt cache TTL: `1h` when their model calls are often more than 5 minutes apart. Default: defaultPromptCacheTtl. */
+    promptCacheTtl: z.enum(PROMPT_CACHE_TTLS).optional(),
   })
   .superRefine((config, ctx) => {
     const checkServers = (path: (string | number)[], mcp: readonly string[]) => {

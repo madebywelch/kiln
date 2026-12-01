@@ -19,6 +19,7 @@ import {
   jobRef,
   REPORT_LABEL,
   RESUME_LABEL,
+  STACKED_ON_LABEL,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
@@ -43,6 +44,7 @@ import {
   KEEP_AFTER_MS,
   type OpenPullRequest,
   type Outcome,
+  type PullRequestState,
   type RegistryEntry,
   resumePrompt,
   runJob,
@@ -135,6 +137,9 @@ interface RunOptions {
   putTrajectory?: (url: string, body: Uint8Array) => Promise<void>;
   /** Runs before each command the worker runs, as when someone pushes while the job works. */
   beforeExec?: (command: string, args: readonly string[]) => void;
+  promptCacheTtl?: "5m" | "1h";
+  /** What GitHub says of the pull request a stacked job stacks on. Default: open, on main. */
+  pullRequestState?: PullRequestState;
 }
 
 interface Record_ {
@@ -180,6 +185,7 @@ async function work(
       pullRequests.push(input);
       return "https://github.com/acme/web/pull/7";
     },
+    pullRequestState: options.pullRequestState ?? (async () => ({ state: "open", base: "main" })),
     timeoutMs: options.timeoutMs ?? 30_000,
     signal: options.signal ?? new AbortController().signal,
     log: () => {},
@@ -197,6 +203,7 @@ async function work(
     ...(options.home ? { home: options.home } : {}),
     ...(options.trajectoryUrl ? { trajectoryUrl: options.trajectoryUrl } : {}),
     ...(options.putTrajectory ? { putTrajectory: options.putTrajectory } : {}),
+    ...(options.promptCacheTtl ? { promptCacheTtl: options.promptCacheTtl } : {}),
   });
   let record: Record_ = { args: [], stdin: "", env: { GH_TOKEN: null, BOARD_TOKEN: null } };
   try {
@@ -407,8 +414,39 @@ describe("stacking on a pull request", () => {
     git(["add", "-A"], seed);
     git(["commit", "--quiet", "-m", "Add the table"], seed);
     git(["push", "--quiet", "origin", PARENT], seed);
+    const head = git(["rev-parse", "HEAD"], seed);
+    git(["--git-dir", remote, "update-ref", "refs/pull/12/head", head]);
+    return head;
+  }
+
+  /**
+   * Squash-merges the pull request into main on the remote and deletes its branch, as GitHub does, after `alsoOnMain`
+   * lands a file on main too. Returns main's new head.
+   */
+  function squashParent(alsoOnMain?: { readonly file: string; readonly text: string }): string {
+    const seed = join(root, `merge-${Math.random()}`);
+    git(["clone", "--quiet", remote, seed]);
+    if (alsoOnMain) {
+      writeFileSync(join(seed, alsoOnMain.file), alsoOnMain.text);
+      git(["add", "-A"], seed);
+      git(["commit", "--quiet", "-m", `Add ${alsoOnMain.file}`], seed);
+    }
+    git(["merge", "--quiet", "--squash", `origin/${PARENT}`], seed);
+    git(["commit", "--quiet", "-m", "Add the table (#12)"], seed);
+    git(["push", "--quiet", "origin", "HEAD:main", `:${PARENT}`], seed);
     return git(["rev-parse", "HEAD"], seed);
   }
+
+  /** Runs `then` once, as the coding CLI starts: the pull request merges while the job works. */
+  const whileRunning = (then: () => void) => {
+    let done = false;
+    return (command: string) => {
+      if (command !== FAKE || done) return;
+      done = true;
+      then();
+    };
+  };
+  const merged: PullRequestState = async () => ({ state: "merged", base: "main" });
   const stacking = (head: string): JobSpec => ({
     ...spec,
     stackedOn: { repo: "web", number: 12, branch: PARENT, head },
@@ -437,14 +475,94 @@ describe("stacking on a pull request", () => {
     expect(pullRequests).toEqual([]);
   });
 
-  it("fails, rather than starting from main without the work, when the branch it stacks on is gone", async () => {
+  it("fails before it starts when the pull request it stacks on closed without merging and its branch is gone", async () => {
     const head = await parentBranch();
     git(["--git-dir", remote, "branch", "-D", PARENT]);
     await postJob(team, stacking(head));
-    const { outcome, record } = await work({ mode: "change" });
+    const { outcome, record } = await work({
+      mode: "change",
+      pullRequestState: async () => ({ state: "closed", base: "main" }),
+    });
     expect(outcome).toMatchObject({ kind: "failed" });
-    expect(JSON.stringify(outcome)).toContain("Start the job again without stack_on");
+    expect(outcome.kind === "failed" && outcome.reason).toBe(
+      `#12, the pull request this job stacks on, is closed without merging, but its branch ${PARENT} is gone from GitHub. Restore the branch and retry_job, or start the job again without stack_on`,
+    );
     expect(record.args).toEqual([]);
+  });
+
+  it("starts from main, and targets it, when the pull request it stacks on merged before the job started", async () => {
+    const head = await parentBranch();
+    const main = squashParent();
+    const job = await postJob(team, stacking(head));
+    const { outcome, record } = await work({ mode: "change", pullRequestState: merged });
+    expect(outcome).toMatchObject({
+      kind: "completed",
+      result:
+        "Draft PR: https://github.com/acme/web/pull/7. #12, which it stacked on, merged before the job started, so it targets main.",
+    });
+    expect(git(["--git-dir", remote, "rev-parse", `${BRANCH}~1`])).toBe(main);
+    expect(pullRequests).toEqual([expect.objectContaining({ head: BRANCH, base: "main" })]);
+    expect(record.stdin).toContain(
+      "It starts from main: pull request #12, whose changes this job builds on, merged into it before the job started. Your pull request targets main.",
+    );
+    expect((await rootOf(job.id)).labels[STACKED_ON_LABEL]).toBeUndefined();
+  });
+
+  it("moves its commits onto main, and targets it, when the pull request it stacks on merged while it ran", async () => {
+    const head = await parentBranch();
+    const job = await postJob(team, stacking(head));
+    let main = "";
+    const { outcome } = await work({
+      mode: "change",
+      pullRequestState: merged,
+      beforeExec: whileRunning(() => {
+        main = squashParent();
+      }),
+    });
+    expect(outcome).toMatchObject({
+      kind: "completed",
+      result:
+        "Draft PR: https://github.com/acme/web/pull/7. #12, which it stacked on, merged while the job ran, so it targets main, with the job's commits moved onto it.",
+    });
+    expect(git(["--git-dir", remote, "rev-parse", `${BRANCH}~1`])).toBe(main);
+    expect(git(["--git-dir", remote, "rev-list", "--count", `main..${BRANCH}`])).toBe("1");
+    expect(remoteFiles(BRANCH)).toEqual(expect.arrayContaining(["table.sql", "theme.css"]));
+    expect(pullRequests).toEqual([expect.objectContaining({ head: BRANCH, base: "main" })]);
+    expect((await rootOf(job.id)).labels[STACKED_ON_LABEL]).toBeUndefined();
+  });
+
+  it("targets main with its commits where they were, and says so, when moving them onto main conflicts", async () => {
+    const head = await parentBranch();
+    await postJob(team, stacking(head));
+    const { outcome } = await work({
+      mode: "change",
+      pullRequestState: merged,
+      beforeExec: whileRunning(() =>
+        squashParent({ file: "theme.css", text: "body { background: rain; }\n" }),
+      ),
+    });
+    expect(outcome).toMatchObject({
+      kind: "completed",
+      result:
+        "Draft PR: https://github.com/acme/web/pull/7. #12, which it stacked on, merged while the job ran, so it targets main, but the job's commits conflict with main: until a change job continuing it brings main in, it also shows #12's commits.",
+    });
+    expect(git(["--git-dir", remote, "rev-parse", `${BRANCH}~1`])).toBe(head);
+    expect(pullRequests).toEqual([expect.objectContaining({ head: BRANCH, base: "main" })]);
+  });
+
+  it("fails without pushing when the pull request it stacks on closed unmerged and its branch went while it ran", async () => {
+    const head = await parentBranch();
+    await postJob(team, stacking(head));
+    const { outcome } = await work({
+      mode: "change",
+      pullRequestState: async () => ({ state: "closed", base: "main" }),
+      beforeExec: whileRunning(() => git(["--git-dir", remote, "branch", "-D", PARENT])),
+    });
+    expect(outcome.kind === "failed" && outcome.reason).toMatch(
+      /^#12, the pull request this job stacks on, is closed without merging/,
+    );
+    expect(() => remoteFiles(BRANCH)).toThrow();
+    expect(pullRequests).toEqual([]);
   });
 
   it("stacks only the named repo of a project; the others start from their base branch", async () => {
@@ -767,6 +885,17 @@ describe("the inference endpoint", () => {
   });
 });
 
+describe("Claude Code's prompt cache", () => {
+  it("runs the CLI with the TTL the machine was given", async () => {
+    await postJob(team, { ...spec, kind: "investigate" });
+    const { record } = await work({ mode: "change", promptCacheTtl: "1h" });
+    expect(JSON.parse(record.args[record.args.indexOf("--settings") + 1] ?? "{}")).toMatchObject({
+      promptCacheTtl: "1h",
+      idleCompaction: false,
+    });
+  });
+});
+
 describe("credentials", () => {
   const workerEnv = { ...process.env, GH_TOKEN: "ghp_write", BOARD_TOKEN: "board_secret" };
 
@@ -1018,7 +1147,9 @@ describe("secrets in a job's output", () => {
     const report = (await team.thread(job.id, { limit: 10 })).replies.at(-1);
     expect(report?.text).not.toContain("s3cret-Passw0rd");
     expect(report?.text).toContain("Could not parse [DB_URL hidden].");
-    expect(report?.text).toMatch(/^\*\*Secrets hidden:\*\* the value of DB_URL \(in [^)]+\) appeared/);
+    expect(report?.text).toMatch(
+      /^\*\*Secrets hidden:\*\* this job's output held the value of DB_URL \(in [^)]+\), first in `[^`]*Could not parse \[DB_URL hidden\][^`]*`\. kiln replaced it with/,
+    );
     const where = /DB_URL \(in ([^)]+)\)/.exec(report?.text ?? "")?.[1]?.split(", ");
     expect(where).toEqual(expect.arrayContaining(["the CLI's output", "the CLI's session", "its report"]));
     expect(where?.some((place) => place.startsWith("returned file "))).toBe(true);
@@ -1284,12 +1415,34 @@ describe("harness adapters", () => {
     ).toThrow(/inference endpoint/);
   });
 
-  it("turns off Claude Code's co-author trailer and PR attribution on every run", () => {
+  it("turns off Claude Code's attribution and idle compaction, and caches prompts for 5 minutes, on every run", () => {
     const where = harnessInvocation(spec, "p", "/tmp/x", "/tmp/r");
     const settings = where.args[where.args.indexOf("--settings") + 1];
     expect(JSON.parse(settings ?? "{}")).toEqual({
       attribution: { commit: "", pr: "" },
       includeCoAuthoredBy: false,
+      promptCacheTtl: "5m",
+      subagentPromptCacheTtl: "5m",
+      idleCompaction: false,
+    });
+  });
+
+  it("caches Claude Code's prompts for an hour when the deployment says so, subagents included", () => {
+    const where = harnessInvocation(
+      spec,
+      "p",
+      "/tmp/x",
+      "/tmp/r",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "1h",
+    );
+    expect(JSON.parse(where.args[where.args.indexOf("--settings") + 1] ?? "{}")).toMatchObject({
+      promptCacheTtl: "1h",
+      subagentPromptCacheTtl: "1h",
+      idleCompaction: false,
     });
   });
 

@@ -21,7 +21,7 @@ describe("secretMask", () => {
     mask("ps shows sk_live_0123456789", "the CLI's output");
     mask("report quotes sk_live_0123456789 and another-long-value", "its report");
     mask("worker saw another-long-value");
-    expect(Object.fromEntries([...mask.hidden].map(([name, where]) => [name, [...where]]))).toEqual({
+    expect(Object.fromEntries([...mask.hidden].map(([name, seen]) => [name, [...seen.where]]))).toEqual({
       A_KEY: ["the CLI's output", "its report"],
       B_KEY: ["its report", "the worker's log"],
     });
@@ -37,6 +37,48 @@ describe("secretMask", () => {
     expect(mask("name: admin")).toBe("name: admin");
   });
 
+  it("leaves a kubeconfig's field names alone: words, not a credential", () => {
+    const ca =
+      "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUMvakNDQWVhZ0F3SUJBZ0lCQURBTkJna3Foa2lHOXcwQkFRc0ZBREFWTVJNd0VRWURWUVFERXdwcmRXSmwK";
+    const kubeconfig = Buffer.from(
+      `clusters:\n- cluster:\n    certificate-authority-data: ${ca}\n    server: https://k8s.internal\n`,
+    ).toString("base64");
+    const mask = secretMask({ KUBECONFIG_BASE64: kubeconfig }, ["KUBECONFIG_BASE64"]);
+    const script = `"      certificate-authority-data: $ca_data" \\\n  "client-key-data|certificate-authority-data|token"`;
+    expect(mask(script, "the CLI's output")).toBe(script);
+    expect(mask.hidden.size).toBe(0);
+    expect(mask(`ca is ${ca}`)).toBe("ca is [KUBECONFIG_BASE64 hidden]");
+  });
+
+  it("says whether the whole value or a part of it turned up, and quotes where, with secrets hidden", () => {
+    const token = "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMyJ9";
+    const kubeconfig = Buffer.from(`users:\n- name: admin\n  user:\n    token: ${token}\n`).toString(
+      "base64",
+    );
+    const mask = secretMask({ KUBECONFIG_BASE64: kubeconfig, DB_URL: "postgres://u:pw-0123456789@db/app" }, [
+      "KUBECONFIG_BASE64",
+      "DB_URL",
+    ]);
+    mask(
+      `{"cmd":"curl -H 'Authorization: Bearer ${token}'","note":"also postgres://u:pw-0123456789@db/app"}`,
+      "the CLI's output",
+    );
+    mask(`echo ${kubeconfig}`, "the CLI's session");
+    const kube = mask.hidden.get("KUBECONFIG_BASE64");
+    expect(kube?.whole).toBe(true);
+    expect([...(kube?.where ?? [])]).toEqual(["the CLI's output", "the CLI's session"]);
+    expect(kube?.sample).toBe(
+      `{"cmd":"curl -H 'Authorization: Bearer [KUBECONFIG_BASE64 hidden]'","note":"also [DB_URL hidden]"}`,
+    );
+    expect(mask.hidden.get("DB_URL")).toMatchObject({ whole: true });
+    const partOnly = secretMask({ KUBECONFIG_BASE64: kubeconfig }, ["KUBECONFIG_BASE64"]);
+    partOnly(`${"x".repeat(80)} Bearer ${token} ${"y".repeat(80)}\n`);
+    expect(partOnly.hidden.get("KUBECONFIG_BASE64")).toMatchObject({
+      whole: false,
+      sample: `…${"x".repeat(52)} Bearer [KUBECONFIG_BASE64 hidden] ${"y".repeat(59)}…`,
+    });
+  });
+
   it("leaves short and unset values, and text without secrets, alone", () => {
     const mask = secretMask({ SHORT: "abc123", EMPTY: "" }, ["SHORT", "EMPTY", "MISSING"]);
     expect(mask("abc123 and more")).toBe("abc123 and more");
@@ -50,7 +92,10 @@ describe("secretMask", () => {
   });
 
   it("covers a value's forms, longest first in effect", () => {
-    expect(secretForms("sk_live_0123456789")).toContain(Buffer.from("sk_live_0123456789").toString("base64"));
+    expect(secretForms("sk_live_0123456789")).toContainEqual({
+      text: Buffer.from("sk_live_0123456789").toString("base64"),
+      whole: true,
+    });
   });
 });
 
@@ -73,7 +118,7 @@ describe("masking files", () => {
     await maskFiles(mask, [join(root, "a"), join(root, "missing")], "the CLI's session");
     expect(await readFile(join(root, "a", "b", "log.jsonl"), "utf8")).toBe('{"key":"[KEY hidden]"}');
     expect(await readFile(join(root, "a", "db.sqlite"))).toEqual(binary);
-    expect([...(mask.hidden.get("KEY") ?? [])]).toEqual(["the CLI's session"]);
+    expect([...(mask.hidden.get("KEY")?.where ?? [])]).toEqual(["the CLI's session"]);
   });
 
   it("hides secrets in text bytes only", () => {

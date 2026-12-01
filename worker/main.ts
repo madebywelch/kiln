@@ -13,7 +13,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Board, BoardError, board, type ClaimedTask } from "@vercel/board";
 import { z } from "zod";
-import { answerWaitMinutes, BOARD_TOKEN_FIX, endpointHarnesses, HARNESSES } from "../lib/config.ts";
+import {
+  answerWaitMinutes,
+  BOARD_TOKEN_FIX,
+  defaultPromptCacheTtl,
+  endpointHarnesses,
+  HARNESSES,
+  PROMPT_CACHE_TTLS,
+} from "../lib/config.ts";
 import { McpServerSchema, secretsNamedBy } from "../lib/deployment.ts";
 import { ANSWER_WAIT_LABEL } from "../lib/jobs.ts";
 import { WORKER_SETTINGS_PATH } from "../lib/machines.ts";
@@ -25,6 +32,7 @@ import {
   type Logger,
   type OpenPullRequest,
   type Outcome,
+  type PullRequestState,
   runJob,
   SHUTDOWN,
 } from "./job.ts";
@@ -109,6 +117,8 @@ const Config = z
     AI_GATEWAY_API_KEY: z.string().optional(),
     /** Where each run's trajectory is uploaded: a presigned URL for one Blob path (lib/trajectories.ts). */
     KILN_TRAJECTORY_URL: z.url().optional(),
+    /** Claude Code's prompt cache TTL, from kiln.config.yaml's `promptCacheTtl`. */
+    KILN_PROMPT_CACHE_TTL: z.enum(PROMPT_CACHE_TTLS).default(defaultPromptCacheTtl),
   })
   .refine(
     (config) =>
@@ -183,6 +193,27 @@ export function ghPullRequest(execFn: Exec): OpenPullRequest {
       { cwd, input: body },
     );
     return created.split("\n").at(-1) ?? created;
+  };
+}
+
+/** Reads a pull request's state and base branch with gh: what a stacked job asks of the one it stacks on. */
+export function ghPullRequestState(execFn: Exec): PullRequestState {
+  const states = { OPEN: "open", MERGED: "merged", CLOSED: "closed" } as const;
+  return async (github, number) => {
+    const out = await run(execFn, "gh", [
+      "pr",
+      "view",
+      String(number),
+      "--repo",
+      github,
+      "--json",
+      "state,baseRefName",
+    ]);
+    const { state, baseRefName } = JSON.parse(out) as { state?: unknown; baseRefName?: unknown };
+    const known = typeof state === "string" ? states[state as keyof typeof states] : undefined;
+    if (!known || typeof baseRefName !== "string" || !baseRefName)
+      throw new Error(`gh pr view ${number} --repo ${github} answered ${out.slice(0, 200)}`);
+    return { state: known, base: baseRefName };
   };
 }
 
@@ -316,6 +347,7 @@ async function runClaimed(
       exec,
       cloneUrl: (github) => `https://github.com/${github}.git`,
       openPullRequest: ghPullRequest(exec),
+      pullRequestState: ghPullRequestState(exec),
       timeoutMs: config.JOB_TIMEOUT_MINUTES * 60_000,
       harnessEnv: harnessEnv(process.env, config.HARNESS_GH_TOKEN),
       guidance,
@@ -337,6 +369,7 @@ async function runClaimed(
       ...(owner ? { branchOwner: owner.login } : {}),
       ...(config.KILN_TRAJECTORY_URL ? { trajectoryUrl: config.KILN_TRAJECTORY_URL } : {}),
       answerWaitMs: answerWaitMinutes * 60_000,
+      promptCacheTtl: config.KILN_PROMPT_CACHE_TTL,
     });
   } finally {
     stop();
