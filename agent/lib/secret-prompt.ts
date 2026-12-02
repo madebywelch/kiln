@@ -272,7 +272,7 @@ export function secretModal(context: ModalContext): Record<string, unknown> {
   };
 }
 
-function noticeModal(title: string, text: string): Record<string, unknown> {
+export function noticeModal(title: string, text: string): Record<string, unknown> {
   return {
     type: "modal",
     title: { type: "plain_text", text: title },

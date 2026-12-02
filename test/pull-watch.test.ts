@@ -6,9 +6,12 @@ import { PULL_REQUEST_EVENTS, pullRequestEvents } from "../lib/config.ts";
 import { githubForWatch, pullSnapshot } from "../lib/github-pulls.ts";
 import { JOBS_CHANNEL, type JobSpec, REPORT_LABEL, REPORT_PENDING, STACKED_ON_LABEL } from "../lib/jobs.ts";
 import {
+  decodeEnded,
   decodeWatch,
+  encodeEnded,
   encodeWatch,
   observe,
+  PULLS_ENDED_LABEL,
   type PullGitHub,
   type PullSnapshot,
   pullRequestsIn,
@@ -527,6 +530,7 @@ describe("sweepPullRequests", () => {
     pulls.set("acme/web#12", snapshot({ state: "merged" }));
     expect(await sweep()).toMatchObject({ told: [], stopped: [merged.id] });
     expect((await labels(merged.id))[WATCH_LABEL]).toBeUndefined();
+    expect((await labels(merged.id))[PULLS_ENDED_LABEL]).toBe("acme/web#12:merged");
 
     const closed = await settled({ title: "Other" }, "Draft PR: https://github.com/acme/web/pull/13");
     pulls.set("acme/web#13", snapshot({ number: 13, state: "closed" }));
@@ -534,6 +538,7 @@ describe("sweepPullRequests", () => {
     expect(delivered.map((d) => d.job)).toEqual([closed.id]);
     expect(delivered[0]?.message).toContain("Closed without merging.");
     expect((await labels(closed.id))[WATCH_LABEL]).toBeUndefined();
+    expect((await labels(closed.id))[PULLS_ENDED_LABEL]).toBe("acme/web#13:closed");
     lookedAt = [];
     await sweep();
     expect(lookedAt).toEqual([]);
@@ -665,5 +670,27 @@ describe("sweepPullRequests", () => {
     const result = await sweep();
     expect(result.watched).toBe(0);
     expect(lookedAt).toEqual([]);
+  });
+});
+
+describe("how watched pull requests ended", () => {
+  it("reads back what it wrote, and skips entries it can't read", () => {
+    const value = encodeEnded(undefined, new Map([["acme/web#12", "merged"]]));
+    expect(value).toBe("acme/web#12:merged");
+    expect([...decodeEnded(`${value} junk acme/api#3:closed acme/api#4:reopened`)]).toEqual([
+      ["acme/web#12", "merged"],
+      ["acme/api#3", "closed"],
+    ]);
+  });
+
+  it("replaces an earlier ending of the same pull request and keeps the newest that fit a label", () => {
+    expect(encodeEnded("acme/web#12:closed", new Map([["acme/web#12", "merged"]]))).toBe(
+      "acme/web#12:merged",
+    );
+    let value = "";
+    for (let n = 1; n <= 40; n++) value = encodeEnded(value, new Map([[`acme/web#${n}`, "merged"]]));
+    expect(Buffer.byteLength(value)).toBeLessThanOrEqual(256);
+    expect(value.endsWith("acme/web#40:merged")).toBe(true);
+    expect(decodeEnded(value).has("acme/web#1")).toBe(false);
   });
 });

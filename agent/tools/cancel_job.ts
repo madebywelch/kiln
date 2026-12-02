@@ -2,6 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { cancelJob, resolveJobId } from "../../lib/board-jobs.ts";
 import { team } from "../lib/board.ts";
+import { refreshCard } from "../lib/job-cards.ts";
 
 export default defineTool({
   description:
@@ -14,6 +15,7 @@ export default defineTool({
   label: { start: ({ job }) => `Cancel job ${job}` },
   async execute({ job: named, reason }) {
     const job = await cancelJob(team, await resolveJobId(team, named), reason);
+    await refreshCard(job.id);
     return { job: `#${job.ref}`, state: job.state };
   },
 });

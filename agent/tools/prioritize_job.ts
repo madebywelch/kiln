@@ -2,6 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { prioritizeJob, resolveJobId } from "../../lib/board-jobs.ts";
 import { team } from "../lib/board.ts";
+import { refreshCard } from "../lib/job-cards.ts";
 import { launchNow } from "../lib/machines.ts";
 
 export default defineTool({
@@ -16,6 +17,7 @@ export default defineTool({
   async execute({ job: named }) {
     const job = await prioritizeJob(team, await resolveJobId(team, named));
     await launchNow();
+    await refreshCard(job.id);
     return { job: `#${job.ref}`, state: job.state, priority: job.priority };
   },
 });

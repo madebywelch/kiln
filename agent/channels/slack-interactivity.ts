@@ -1,8 +1,9 @@
 /**
  * Slack's interactivity webhook. Set the Slack app's Interactivity Request URL
  * to https://<your agent>/slack/interactivity. kiln's secret button and modal
- * are handled here (agent/lib/secret-prompt.ts); every other payload goes on,
- * unchanged and still signed, to eve's Slack route.
+ * (agent/lib/secret-prompt.ts) and its job cards' buttons and answer form
+ * (agent/lib/job-card-actions.ts) are handled here; every other payload goes
+ * on, unchanged and still signed, to eve's Slack route.
  */
 
 import { defineChannel, POST } from "eve/channels";
@@ -14,6 +15,8 @@ import { readSecretLabels, updateSecretLabel } from "../../lib/secret-labels.ts"
 import { deleteSecret, environmentName, secretNames, setSecret } from "../../lib/secrets.ts";
 import { team } from "../lib/board.ts";
 import { secretLabelStore } from "../lib/drive.ts";
+import { handleJobAction } from "../lib/job-card-actions.ts";
+import { refreshCard } from "../lib/job-cards.ts";
 import { boatClient, launchNow, log } from "../lib/machines.ts";
 import { handleInteractivity, secretEditors } from "../lib/secret-prompt.ts";
 import { slackApi } from "../lib/slack.ts";
@@ -85,6 +88,7 @@ export default defineChannel({
           if (!outcome) return undefined;
           if (!outcome.resumed) return `Job #${job} still needs ${outcome.missing.join(", ")}.`;
           await launchNow();
+          await refreshCard(job);
           return `Job #${job} is resuming.`;
         },
         postMessage: (channel, thread, text) =>
@@ -92,6 +96,25 @@ export default defineChannel({
         updateMessage: (channel, ts, text, blocks) =>
           slackApi("chat.update", { channel, ts, text, blocks: JSON.stringify(blocks) }),
         forward: async (body, headers) => {
+          const handled = await handleJobAction(body, headers, {
+            signingSecret: process.env.SLACK_SIGNING_SECRET,
+            team,
+            openView: (triggerId, view) => slackApi("views.open", { trigger_id: triggerId, view }),
+            postMessage: (channel, thread, text) =>
+              slackApi("chat.postMessage", { channel, text, ...(thread ? { thread_ts: thread } : {}) }),
+            postEphemeral: (channel, user, thread, text) =>
+              slackApi("chat.postEphemeral", {
+                channel,
+                user,
+                text,
+                ...(thread ? { thread_ts: thread } : {}),
+              }),
+            refreshCard,
+            launchNow,
+            waitUntil,
+            log,
+          });
+          if (handled) return handled;
           const forwarded = new Headers();
           for (const name of FORWARDED_HEADERS) {
             const value = headers.get(name);

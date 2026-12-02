@@ -65,6 +65,32 @@ export function decodeWatch(value: string | undefined): Watched[] {
   return out;
 }
 
+/**
+ * How the pull requests a job stopped watching because they merged or closed ended, for its card:
+ * `owner/repo#n:merged` or `owner/repo#n:closed`, space-separated.
+ */
+export const PULLS_ENDED_LABEL = "pulls-ended";
+export type PullEnd = "merged" | "closed";
+
+/** Reads a `pulls-ended` label back, by pull request; an entry it can't read is left out. */
+export function decodeEnded(value: string | undefined): Map<string, PullEnd> {
+  const ended = new Map<string, PullEnd>();
+  for (const entry of (value ?? "").split(" ").filter(Boolean)) {
+    const match = /^([\w.-]+\/[\w.-]+#\d+):(merged|closed)$/.exec(entry);
+    if (match) ended.set(match[1] as string, match[2] as PullEnd);
+  }
+  return ended;
+}
+
+/** A `pulls-ended` label with these endings added, keeping the newest that fit a label. */
+export function encodeEnded(value: string | undefined, add: ReadonlyMap<string, PullEnd>): string {
+  const all = new Map([...decodeEnded(value)].filter(([key]) => !add.has(key)));
+  for (const [key, end] of add) all.set(key, end);
+  const entries = [...all].map(([key, end]) => `${key}:${end}`);
+  while (entries.length > 1 && Buffer.byteLength(entries.join(" ")) > LABEL_BYTES) entries.shift();
+  return entries.join(" ");
+}
+
 /** The pull requests a job's result links to, as the worker writes it ("Draft PR: https://github.com/..."). */
 export function pullRequestsIn(result: string | null | undefined): { github: string; number: number }[] {
   const found = new Map<string, { github: string; number: number }>();
@@ -291,6 +317,7 @@ export async function sweepPullRequests(deps: PullWatchDeps): Promise<PullWatchR
       const told: string[] = [];
       const kept: Watched[] = [];
       const unset: string[] = [];
+      const ended = new Map<string, PullEnd>();
       const parent = job.stackedOn ? snapshots.get(pullKey(job.stackedOn)) : undefined;
       for (const last of job.watched) {
         if (owner.get(pullKey(last)) !== id) continue;
@@ -309,6 +336,7 @@ export async function sweepPullRequests(deps: PullWatchDeps): Promise<PullWatchR
         const seen = observe(last, pull, deps.events);
         lines.push(...seen.lines);
         if (seen.next) kept.push(seen.next);
+        else if (pull.state !== "open") ended.set(pullKey(pull), pull.state);
         if (lines.length)
           told.push(`${pullKey(pull)}${pull.draft ? " (draft)" : ""}:`, ...lines.map((l) => `- ${l}`));
       }
@@ -325,11 +353,15 @@ export async function sweepPullRequests(deps: PullWatchDeps): Promise<PullWatchR
         unset.push(WATCH_LABEL);
         result.stopped.push(id);
       }
-      if (value !== job.message.labels[WATCH_LABEL] || unset.length) {
+      const set: Record<string, string> = {
+        ...(value !== undefined && value !== job.message.labels[WATCH_LABEL] ? { [WATCH_LABEL]: value } : {}),
+        ...(ended.size
+          ? { [PULLS_ENDED_LABEL]: encodeEnded(job.message.labels[PULLS_ENDED_LABEL], ended) }
+          : {}),
+      };
+      if (Object.keys(set).length || unset.length) {
         await deps.team.label(id, {
-          ...(value !== undefined && value !== job.message.labels[WATCH_LABEL]
-            ? { set: { [WATCH_LABEL]: value } }
-            : {}),
+          ...(Object.keys(set).length ? { set } : {}),
           ...(unset.length ? { unset } : {}),
         });
       }

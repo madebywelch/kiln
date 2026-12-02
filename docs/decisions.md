@@ -46,6 +46,13 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 - A sandbox is scratch and the drive is what lasts. Each session's sandbox keeps only its newest snapshot, for 3 days after its last use: a thread quiet longer starts its next turn in a fresh one. eve's defaults kept every snapshot of every session for 30 days, about 300 MB each: 600 GB in kiln's first ten days, on course for 2 TB.
 - kiln puts the limit on each sandbox after eve makes it, from a per-minute schedule, not in eve's sandbox options. eve builds its template from those options, so the template's snapshot would expire the same way, and eve never rebuilds an expired template at runtime: a quiet stretch would stop every new session until the next deploy. The schedule goes once eve takes a snapshot limit for session sandboxes alone.
 
+## Showing work in Slack
+
+- A job's progress is a card that code draws from the job's board task and edits in place, not messages the model writes. Each model turn costs money and a minute or more, and what it posts scrolls away; the card costs neither and stays where the job started. The model keeps what needs judgment: what came of the job, and whether a pull request update needs anyone.
+- The card is drawn from the task alone, so the same task always draws the same card. Its redraws are idempotent and come from one schedule plus kiln's own actions, instead of a hook at every place a job changes: a worker, the machine schedule, a person, and GitHub all change jobs, and a hook missed is a card stuck.
+- How a watched pull request ended is a label (`pulls-ended`), because watching ends when it merges and the card is drawn from labels. GitHub is asked once a minute by the pull request watcher, never by the card.
+- The card's buttons work for anyone who can see it, consistent with no per-person permissions: anyone in the workspace can already ask the agent to cancel or retry a job.
+
 ## Doing things once
 
 - News that must be posted once is guarded by a `once` key on `slack_post`, claimed with an atomic create-if-absent write in Blob, not by reading Slack or the drive first: two turns seconds apart both read "not posted yet". The key is the agent's to choose, since only it knows what counts as the same news; kiln makes the claim atomic. Keys are kept forever: each names one piece of news.
