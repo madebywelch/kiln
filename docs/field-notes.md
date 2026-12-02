@@ -40,8 +40,7 @@ Checked on 1.7.0 (2026-12-02), from a laptop against the deployment's endpoint:
 - `--print` writes only the final message to stdout. stderr carries warnings too, such as `--session-id` creating a new session.
 - `--session-id <id>` creates a session under that ID, or opens the one with that ID for the same working directory: a second run recalled a word from the first. Sessions are files at `<agent dir>/sessions/--<working directory, / as ->--/<time>_<id>.jsonl`. A run also leaves an empty `auth.json` and a `models-store.json` in the agent dir.
 - A stdio MCP server in `<agent dir>/mcp.json` worked untold: GPT called it through `codemode`, Pi's default exposure for MCP tools.
-- In a clean `node:22-bookworm` container, the setup script's install line (`setupScript`) installed 1.7.0 in 27 seconds, and on a second run found it and skipped the install in 1 second.
-- Unchecked: whether boat's image ships Pi, and the install's time on a boat machine. The local boat key was refused (401) for running commands and listing environments, so no machine could be checked; kiln installs its own copy either way.
+- boat's image ships Pi at `/usr/local/bin/pi` (1.7.0 on 2026-12-02) and Node 24.22.1. On a boat machine, the setup script's install line (`setupScript`) put kiln's own copy in `~/.kiln/pi` in 29 seconds, and on a second run found it and skipped the install in 1 second.
 
 ## Revyl
 
