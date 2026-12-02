@@ -11,9 +11,9 @@ import { join } from "node:path";
 /** Marks a skill folder as installed from the repo, so a later start may replace or remove it. */
 const MARKER = ".kiln-managed";
 
-/** Claude Code and OpenCode read ~/.claude/skills; Codex reads ~/.codex/skills. */
+/** Claude Code and OpenCode read ~/.claude/skills; Pi reads ~/.agents/skills. */
 export function skillTargets(home: string): string[] {
-  return [join(home, ".claude", "skills"), join(home, ".codex", "skills")];
+  return [join(home, ".claude", "skills"), join(home, ".agents", "skills")];
 }
 
 async function dirs(path: string): Promise<string[]> {

@@ -34,11 +34,9 @@ A coding CLI can read every secret its job gets, and what it prints goes to the 
 - **Unchecked:** whether custom APIs reach kiln's environments, which pass secrets only (`passAgentsCredentials` false); whether all of Revyl's traffic goes through its backend URL; whether streamed responses (inference, MCP over HTTP) pass through the proxy; whether `PUT /environments/{id}` with only kiln's pass flags keeps an environment's other settings.
 - **First test:** a throwaway profile holding the Revyl key as a custom API, a machine in `kiln-none` using it, and Revyl's MCP server run against the proxy URL with the placeholder, calling one tool.
 
-## Codex jobs and rate limits, and resuming their sessions
+## Pi jobs and rate limits
 
-Codex runs on the same endpoint as Claude, but only Claude Code's output is read for a rate limit (`harnessRateLimit`), and the wait, the probe, and the hold on new jobs are built for Claude (`waiting for inference` in AGENTS.md). A rate-limited Codex job fails instead; `retry_job` starts it again. Worth building once it happens: whether the endpoint's OpenAI side is limited separately from its Anthropic side decides whether a Codex limit should hold Claude jobs, and the probe would need a Codex model.
-
-Kept work keeps a Codex job's clone and changes, but not its session: `sessionOf` is undefined for Codex, so a resumed job starts over from its brief, thread, and files on disk. `codex exec resume` continues a session by ID, which `codex exec --json` prints when it starts.
+Pi runs on the same endpoint as Claude, but only Claude Code's output is read for a rate limit (`harnessRateLimit`), and the wait, the probe, and the hold on new jobs are built for Claude (`waiting for inference` in AGENTS.md). Pi retries a failed request a few times itself; past that, a rate-limited Pi job fails, and `retry_job` continues its kept session. Worth building once it happens: whether the endpoint's OpenAI side is limited separately from its Anthropic side decides whether a Pi limit should hold Claude jobs, and the probe would need an OpenAI model. Pi's error line on stderr (`piError`) is where a limit would show.
 
 ## Waking the agent from outside Slack
 

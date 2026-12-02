@@ -26,6 +26,7 @@ import { ANSWER_WAIT_LABEL } from "../lib/jobs.ts";
 import { WORKER_SETTINGS_PATH } from "../lib/machines.ts";
 import { JOB_SECRETS } from "../lib/secrets.ts";
 import { type Exec, exec, run } from "./exec.ts";
+import { PI_DIR } from "./harness.ts";
 import {
   CLAIM_LOST,
   harnessEnv,
@@ -69,7 +70,7 @@ const Config = z
         ctx.addIssue({ code: "custom", message: "not {key, repos: [{key, github, baseBranch}]}" });
         return z.NEVER;
       }),
-    /** The deployment's inference endpoint, which Claude and Codex jobs run on. */
+    /** The deployment's inference endpoint, which Claude and Pi jobs run on. */
     INFERENCE_BASE_URL: z.string().optional(),
     INFERENCE_API_KEY: z.string().optional(),
     /** The repo's MCP servers, as JSON from the agent. */
@@ -363,9 +364,10 @@ async function runClaimed(
       gitIdentity: commitIdentity(config, owner),
       mask: logMask,
       secrets: config.KILN_SECRETS,
-      sessionLogs: [".claude/projects", ".local/share/opencode", ".codex/sessions"].map((dir) =>
-        join(homedir(), dir),
-      ),
+      sessionLogs: [
+        ...[".claude/projects", ".local/share/opencode"].map((dir) => join(homedir(), dir)),
+        join(config.WORK_DIR, PI_DIR, "sessions"),
+      ],
       ...(owner ? { branchOwner: owner.login } : {}),
       ...(config.KILN_TRAJECTORY_URL ? { trajectoryUrl: config.KILN_TRAJECTORY_URL } : {}),
       answerWaitMs: answerWaitMinutes * 60_000,

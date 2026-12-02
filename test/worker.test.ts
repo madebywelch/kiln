@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +30,8 @@ import {
   harnessInvocation,
   mcpFilePath,
   opencodeReport,
+  piError,
+  piReport,
   resolveMcp,
   topEffort,
 } from "../worker/harness.ts";
@@ -131,7 +133,6 @@ interface RunOptions {
   mask?: Mask;
   sessionLogs?: string[];
   answerWaitMs?: number;
-  codexHome?: string;
   home?: string;
   trajectoryUrl?: string;
   putTrajectory?: (url: string, body: Uint8Array) => Promise<void>;
@@ -147,6 +148,7 @@ interface Record_ {
   stdin: string;
   head?: string;
   mcp?: { path: string; text: string; mode: number } | null;
+  models?: string | null;
   env: {
     GH_TOKEN: string | null;
     BOARD_TOKEN: string | null;
@@ -154,6 +156,8 @@ interface Record_ {
     ANTHROPIC_API_KEY?: string | null;
     INFERENCE_API_KEY?: string | null;
     CLAUDE_CODE_OAUTH_TOKEN?: string | null;
+    PI_CODING_AGENT_DIR?: string | null;
+    PI_OFFLINE?: string | null;
   };
 }
 
@@ -169,7 +173,6 @@ async function work(
         ...(execOptions.env ?? process.env),
         FAKE_MODE: options.mode,
         FAKE_RECORD: recordFile,
-        ...(options.codexHome ? { CODEX_HOME: options.codexHome } : {}),
       },
     });
   };
@@ -179,7 +182,7 @@ async function work(
     profile: "claude-1",
     workDir: options.workDir ?? join(root, "work"),
     exec: fakeExec,
-    bins: { claude: FAKE, codex: FAKE, opencode: FAKE },
+    bins: { claude: FAKE, pi: FAKE, opencode: FAKE },
     cloneUrl: options.cloneUrl ?? (() => remote),
     openPullRequest: async (input) => {
       pullRequests.push(input);
@@ -199,7 +202,6 @@ async function work(
     ...(options.mask ? { mask: options.mask } : {}),
     ...(options.sessionLogs ? { sessionLogs: options.sessionLogs } : {}),
     ...(options.answerWaitMs ? { answerWaitMs: options.answerWaitMs } : {}),
-    ...(options.codexHome ? { codexHome: options.codexHome } : {}),
     ...(options.home ? { home: options.home } : {}),
     ...(options.trajectoryUrl ? { trajectoryUrl: options.trajectoryUrl } : {}),
     ...(options.putTrajectory ? { putTrajectory: options.putTrajectory } : {}),
@@ -712,6 +714,21 @@ describe("change jobs", () => {
     expect((await rootOf(job.id)).labels).not.toHaveProperty(RESUME_LABEL);
   });
 
+  it("continues a Pi session by the name it gave it", async () => {
+    const endpoint = { baseURL: "https://llm.example.com", apiKey: "sk-endpoint" };
+    const job = await postJob(team, { ...spec, harness: "pi", model: "gpt-6.2-sol" });
+    const first = await work({ mode: "question", inference: endpoint });
+    expect(first.outcome).toMatchObject({ kind: "blocked" });
+    const session = (await rootOf(job.id)).labels[RESUME_LABEL] ?? "";
+    expect(session).toBe(first.record.args[first.record.args.indexOf("--session-id") + 1]);
+
+    await answerJob(team, job.id, "Red and green.");
+    const second = await work({ mode: "change", inference: endpoint });
+    expect(second.record.args).toEqual(expect.arrayContaining(["--session-id", session]));
+    expect(second.record.stdin).toContain("resumed on the same machine");
+    expect(second.outcome).toMatchObject({ kind: "completed" });
+  });
+
   it("says how long it waits on its machine for the answer to a question, but not for secrets", async () => {
     const asked = await postJob(team, spec);
     const before = Date.now();
@@ -926,12 +943,12 @@ describe("credentials", () => {
   });
 });
 
-describe("investigate jobs on codex", () => {
-  it("reports without pushing, at codex's top effort for max", async () => {
+describe("jobs on pi", () => {
+  it("report without pushing, on the endpoint's OpenAI models, with no key in any file", async () => {
     const job = await postJob(team, {
       ...spec,
       kind: "investigate",
-      harness: "codex",
+      harness: "pi",
       model: undefined,
       effort: "max",
     });
@@ -940,18 +957,27 @@ describe("investigate jobs on codex", () => {
       inference: { baseURL: "https://llm.example.com/v1/", apiKey: "sk-endpoint" },
     });
     expect(outcome).toMatchObject({ kind: "completed", result: "Added snow to the landing page." });
-    expect(record.args[0]).toBe("exec");
-    expect(record.args).toEqual(expect.arrayContaining(["-c", 'model_reasoning_effort="xhigh"', "-"]));
-    expect(record.args).toEqual(
-      expect.arrayContaining([
-        'model_provider="kiln"',
-        'model_providers.kiln.base_url="https://llm.example.com/v1"',
-        'model_providers.kiln.env_key="INFERENCE_API_KEY"',
-        'model_providers.kiln.wire_api="responses"',
-      ]),
-    );
-    expect(record.env).toMatchObject({ INFERENCE_API_KEY: "sk-endpoint", ANTHROPIC_API_KEY: null });
-    expect(record.args).not.toContain("-m");
+    expect(record.args.slice(0, 7)).toEqual([
+      "--print",
+      "--provider",
+      "openai",
+      "--model",
+      "gpt-6.2-sol",
+      "--thinking",
+      "max",
+    ]);
+    expect(record.args).toContain("--no-mcp");
+    const piDir = join(root, "work", "pi");
+    expect(record.env).toMatchObject({
+      INFERENCE_API_KEY: "sk-endpoint",
+      ANTHROPIC_API_KEY: null,
+      PI_CODING_AGENT_DIR: piDir,
+      PI_OFFLINE: "1",
+    });
+    expect(JSON.parse(record.models ?? "")).toEqual({
+      providers: { openai: { baseUrl: "https://llm.example.com/v1", apiKey: "$INFERENCE_API_KEY" } },
+    });
+    expect(existsSync(join(piDir, "models.json"))).toBe(false);
     expect(record.stdin).toContain("Do not commit, push, or open pull requests.");
     expect(pullRequests).toEqual([]);
     expect(() => remoteFiles(BRANCH)).toThrow();
@@ -959,6 +985,18 @@ describe("investigate jobs on codex", () => {
     expect(log.at(-1)?.text).toBe(
       "**Done.**\n\nAdded snow to the landing page.\n\nVerified with the unit tests.",
     );
+  });
+
+  it("fail with Pi's own words, not its warnings", async () => {
+    await postJob(team, { ...spec, harness: "pi", model: "gpt-9" });
+    const { outcome } = await work({
+      mode: "pi-error",
+      inference: { baseURL: "https://llm.example.com", apiKey: "sk-endpoint" },
+    });
+    expect(outcome.kind === "failed" && outcome.reason).toMatch(
+      /^pi exited 1: OpenAI API error \(400\): .*model_not_found/,
+    );
+    expect(outcome.kind === "failed" && outcome.reason).not.toContain("Warning");
   });
 });
 
@@ -1085,7 +1123,7 @@ describe("trajectories", () => {
     const { outcome } = await work({
       mode: "print-secret",
       home,
-      sessionLogs: [join(home, ".claude", "projects"), join(home, ".codex", "sessions")],
+      sessionLogs: [join(home, ".claude", "projects"), join(home, "work", "pi", "sessions")],
       harnessEnv: env,
       mask: secretMask(env, ["DB_URL"]),
       trajectoryUrl: "https://blob.example/put",
@@ -1261,10 +1299,9 @@ describe("house rules and MCP servers", () => {
       docs: { url: "https://docs.example/mcp", headers: { Authorization: "Bearer ${TEST_DEVICES_KEY}" } },
     };
     const endpoint = { baseURL: "https://llm.example.com", apiKey: "sk-endpoint" };
-    const codexHome = join(root, "codex-home");
-    for (const harness of ["claude", "codex"] as const) {
+    for (const harness of ["claude", "pi"] as const) {
       await postJob(team, { ...spec, kind: "investigate", harness });
-      const { record } = await work({ mode: "nothing", mcpServers: servers, inference: endpoint, codexHome });
+      const { record } = await work({ mode: "nothing", mcpServers: servers, inference: endpoint });
       expect(record.args.join(" ")).not.toContain("dev_sk_0123456789abcdef");
       expect(record.mcp?.text).toContain("dev_sk_0123456789abcdef");
       expect(record.mcp?.mode).toBe(0o600);
@@ -1348,7 +1385,7 @@ describe("harness adapters", () => {
     expect(claude.stdin).toBe("p");
   });
 
-  it("maps efforts codex and opencode lack", () => {
+  it("maps efforts opencode lacks", () => {
     expect(topEffort("max")).toBe("xhigh");
     expect(topEffort("low")).toBe("low");
   });
@@ -1368,51 +1405,73 @@ describe("harness adapters", () => {
       path: "/home/user/.kiln/claude-mcp.json",
     });
     expect(claude.args[claude.args.indexOf("--mcp-config") + 1]).toBe("/home/user/.kiln/claude-mcp.json");
-    expect(claude.mcpFile?.path).toBe("/home/user/.kiln/claude-mcp.json");
-    expect(JSON.parse(claude.mcpFile?.text ?? "")).toEqual({
+    expect(claude.files.map((file) => file.path)).toEqual(["/home/user/.kiln/claude-mcp.json"]);
+    expect(JSON.parse(claude.files[0]?.text ?? "")).toEqual({
       mcpServers: {
         docs: { type: "http", url: "https://docs.example/mcp", headers: { "X-Key": "k1" } },
         local: { type: "stdio", command: "npx", args: ["-y", "srv"], env: { TOKEN: "k1" } },
       },
     });
     const endpoint = { baseURL: "https://llm.example.com", apiKey: "sk-endpoint" };
-    const codex = harnessInvocation(
-      { ...selection, harness: "codex" },
+    const pi = harnessInvocation(
+      { ...selection, harness: "pi" },
       "p",
       "/w",
-      "/r",
-      { servers: mcp, path: mcpFilePath("codex", { codexHome: "/home/user/.codex", private: "/work/mcp" }) },
+      "/home/user/work/pi",
+      { servers: mcp, path: mcpFilePath("pi", { pi: "/home/user/work/pi", private: "/work/mcp" }) },
       undefined,
       undefined,
       endpoint,
     );
-    expect(codex.args.slice(-3)).toEqual(["-p", "kiln", "-"]);
-    expect(codex.mcpFile?.path).toBe("/home/user/.codex/kiln.config.toml");
-    expect(codex.mcpFile?.text).toBe(
-      [
-        '[mcp_servers."docs"]',
-        'url = "https://docs.example/mcp"',
-        'http_headers = { "X-Key" = "k1" }',
-        "",
-        '[mcp_servers."local"]',
-        'command = "npx"',
-        'args = ["-y","srv"]',
-        "startup_timeout_sec = 60",
-        'env = { "TOKEN" = "k1" }',
-        "",
-      ].join("\n"),
-    );
-    for (const run of [claude, codex]) expect(run.args.join(" ")).not.toContain("k1");
+    expect(pi.args).not.toContain("--no-mcp");
+    expect(pi.files.map((file) => file.path)).toEqual([
+      "/home/user/work/pi/models.json",
+      "/home/user/work/pi/mcp.json",
+    ]);
+    expect(JSON.parse(pi.files[1]?.text ?? "")).toEqual({
+      mcpServers: {
+        docs: { url: "https://docs.example/mcp", headers: { "X-Key": "k1" } },
+        local: { command: "npx", args: ["-y", "srv"], env: { TOKEN: "k1" } },
+      },
+    });
+    for (const run of [claude, pi]) expect(run.args.join(" ")).not.toContain("k1");
     const bare = harnessInvocation({ ...selection, harness: "claude" }, "p", "/w", "/r");
     expect(bare.args).not.toContain("--mcp-config");
-    expect(bare.mcpFile).toBeUndefined();
+    expect(bare.files).toEqual([]);
     expect(() => resolveMcp({}, ["ghost"], {})).toThrow(/not defined/);
   });
 
-  it("refuses to run Codex without the inference endpoint, rather than fall back to a login", () => {
+  it("refuses to run Pi without the inference endpoint", () => {
     expect(() =>
-      harnessInvocation({ harness: "codex", model: "gpt-6.2-sol", effort: "high" }, "p", "/w", "/r"),
+      harnessInvocation({ harness: "pi", model: "gpt-6.2-sol", effort: "high" }, "p", "/w", "/r"),
     ).toThrow(/inference endpoint/);
+  });
+
+  it("names each new Pi session, continues a named one, and reads Pi's final message", () => {
+    const endpoint = { baseURL: "https://llm.example.com/v1", apiKey: "sk-endpoint" };
+    const run = (resume?: string) =>
+      harnessInvocation(
+        { harness: "pi", model: "gpt-6.2-sol", effort: "high" },
+        "p",
+        "/w",
+        "/pi",
+        undefined,
+        undefined,
+        resume,
+        endpoint,
+      );
+    const fresh = run();
+    const session = fresh.args[fresh.args.indexOf("--session-id") + 1];
+    expect(session).toMatch(/^[0-9a-f-]{36}$/);
+    expect(fresh.sessionOf("")).toBe(session);
+    expect(run().sessionOf("")).not.toBe(session);
+    const resumed = run("4b1d");
+    expect(resumed.args).toEqual(expect.arrayContaining(["--session-id", "4b1d"]));
+    expect(resumed.sessionOf("")).toBe("4b1d");
+    expect(piReport("\n  The report.\n")).toBe("The report.");
+    expect(() => piReport(" \n")).toThrow(/no final message/);
+    expect(piError("Warning: creating a session\nboom\nWarning: again\n")).toBe("boom");
+    expect(piError("")).toBeUndefined();
   });
 
   it("turns off Claude Code's attribution and idle compaction, and caches prompts for 5 minutes, on every run", () => {

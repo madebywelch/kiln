@@ -19,6 +19,9 @@ import {
   keptMachineDays,
   machineType,
   maxRunningJobs,
+  PI_PACKAGE,
+  PI_PREFIX,
+  PI_VERSION,
 } from "./config.ts";
 import {
   DEFAULT_AGENT_NAME,
@@ -104,7 +107,7 @@ export interface LaunchConfig {
    * environment. Only these leave it: an MCP_ variable for the agent's own servers stays.
    */
   readonly everyJobSecrets: Readonly<Record<string, string>>;
-  /** The deployment's inference endpoint, which Claude jobs run on. */
+  /** The deployment's inference endpoint, which Claude and Pi jobs run on. */
   readonly inference?: Inference | undefined;
   /** Minutes a job may run; the machine's own deadline is this plus a margin. */
   readonly jobTimeoutMinutes: number;
@@ -131,7 +134,7 @@ export function workerCode(env: Readonly<Record<string, string | undefined>>): s
 /**
  * Reads the launch configuration from the agent's environment: the worker code (see workerCode),
  * every `WORKER_<NAME>` variable, passed to workers as `<NAME>`, and the inference endpoint
- * (INFERENCE_BASE_URL and INFERENCE_API_KEY), which goes only to Claude jobs.
+ * (INFERENCE_BASE_URL and INFERENCE_API_KEY), which goes only to Claude and Pi jobs.
  */
 export function launchConfig(env: Readonly<Record<string, string | undefined>>): LaunchConfig | string {
   const settings: Record<string, string> = {};
@@ -305,9 +308,11 @@ const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 /**
  * Runs once the machine is up, in the background, with the repo environment's secrets in its
- * environment. The worker inherits them; its own credentials come from the settings file.
+ * environment. The worker inherits them; its own credentials come from the settings file. A Pi machine
+ * installs the Pi release kiln pins, unless an earlier start already did.
  */
-export function setupScript(code: string): string {
+export function setupScript(code: string, harness: Harness): string {
+  const pi = `~/${PI_PREFIX}/bin/pi`;
   return [
     "set -euo pipefail",
     `exec >> ~/${WORKER_LOG_PATH} 2>&1`,
@@ -317,6 +322,11 @@ export function setupScript(code: string): string {
     "cd ~/kiln",
     `npx -y ${PNPM} install --prod --frozen-lockfile --ignore-scripts > /dev/null`,
     `npm ls -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null 2>&1 || npm i -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null`,
+    ...(harness === "pi"
+      ? [
+          `[ "$(${pi} --version 2>/dev/null)" = ${PI_VERSION} ] || npm i -g --prefix ~/${PI_PREFIX} --ignore-scripts ${PI_PACKAGE}@${PI_VERSION} > /dev/null`,
+        ]
+      : []),
     "nohup node worker/main.ts < /dev/null &",
   ].join("\n");
 }
@@ -497,7 +507,7 @@ export async function launchMachine(
           }),
         },
       ],
-      setupScript: setupScript(config.code),
+      setupScript: setupScript(config.code, spec.harness),
       snapshots,
       idempotencyKey: `kiln:${job.id}:${launches}${snapshots ? "" : ":no-snapshots"}`,
     });
@@ -692,7 +702,7 @@ async function startResumed(deps: MachineDeps, config: LaunchConfig, machine: Ma
       ...(await trajectorySetting(deps, config, job.id, spec.repo)),
     }),
   );
-  await deps.boat.startCommand(machine.id, setupScript(config.code));
+  await deps.boat.startCommand(machine.id, setupScript(config.code, spec.harness));
   deps.log("machines.worker_started", { job: job.id, machine: machine.id });
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Stands in for `claude -p` and `codex exec` in worker tests. FAKE_MODE picks
+ * Stands in for `claude -p`, `pi --print`, and `opencode run` in worker tests. FAKE_MODE picks
  * what it does; FAKE_RECORD names a file where it writes its argv and stdin.
  */
 
@@ -18,13 +18,17 @@ import {
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
-const isCodex = args[0] === "exec";
+const isPi = args[0] === "--print";
 const isOpencode = args[0] === "run";
-const cwd = isCodex
-  ? args[args.indexOf("-C") + 1]
-  : isOpencode
-    ? args[args.indexOf("--dir") + 1]
-    : process.cwd();
+const cwd = isOpencode ? args[args.indexOf("--dir") + 1] : process.cwd();
+const piDir = process.env.PI_CODING_AGENT_DIR ?? "";
+/** Pi keeps a session under the ID it is given and continues one that exists, as `--session-id` does. */
+const piSession = isPi ? join(piDir, "sessions", `${args[args.indexOf("--session-id") + 1]}.jsonl`) : "";
+const resumed = isPi ? existsSync(piSession) : args.includes("--resume");
+if (isPi) {
+  mkdirSync(join(piDir, "sessions"), { recursive: true });
+  appendFileSync(piSession, "{}\n");
+}
 const stdin = isOpencode ? args.at(-1) : readFileSync(0, "utf8");
 let head = null;
 try {
@@ -42,18 +46,22 @@ const seen = {
   ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL ?? null,
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? null,
   INFERENCE_API_KEY: process.env.INFERENCE_API_KEY ?? null,
+  PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR ?? null,
+  PI_OFFLINE: process.env.PI_OFFLINE ?? null,
 };
 /** The MCP settings file the CLI was pointed at, as it read it: its path, text, and permission bits. */
-const mcpPath = isCodex
-  ? args.includes("-p") && join(process.env.CODEX_HOME ?? "", `${args[args.indexOf("-p") + 1]}.config.toml`)
+const mcpPath = isPi
+  ? !args.includes("--no-mcp") && join(piDir, "mcp.json")
   : isOpencode
     ? process.env.OPENCODE_CONFIG
     : args.includes("--mcp-config") && args[args.indexOf("--mcp-config") + 1];
 const mcp = mcpPath
   ? { path: mcpPath, text: readFileSync(mcpPath, "utf8"), mode: statSync(mcpPath).mode & 0o777 }
   : null;
+/** Pi's endpoint settings, as it read them. */
+const models = isPi ? readFileSync(join(piDir, "models.json"), "utf8") : null;
 if (process.env.FAKE_RECORD) {
-  writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ args, stdin, cwd, head, env: seen, mcp }));
+  writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ args, stdin, cwd, head, env: seen, mcp, models }));
   appendFileSync(
     `${process.env.FAKE_RECORD}.runs`,
     `${JSON.stringify({ args, token: seen.CLAUDE_CODE_OAUTH_TOKEN })}\n`,
@@ -62,7 +70,7 @@ if (process.env.FAKE_RECORD) {
 
 const line = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const SESSION = "ses-claude-1";
-if (!isCodex && !isOpencode) line({ type: "system", subtype: "init", session_id: SESSION });
+if (!isPi && !isOpencode) line({ type: "system", subtype: "init", session_id: SESSION });
 
 function finish(report) {
   if (isOpencode) {
@@ -73,9 +81,8 @@ function finish(report) {
     process.stdout.write(event("msg_2", `${first} `));
     process.stdout.write(event("msg_2", rest.join(" ")));
     process.stdout.write(`${JSON.stringify({ type: "step_finish", part: { reason: "stop" } })}\n`);
-  } else if (isCodex) {
-    writeFileSync(args[args.indexOf("-o") + 1], `${report}\n`);
-    process.stdout.write("codex: done\n");
+  } else if (isPi) {
+    process.stdout.write(`${report}\n`);
   } else {
     line({ type: "result", is_error: false, result: report, session_id: SESSION });
   }
@@ -163,7 +170,7 @@ switch (mode) {
     finish("QUESTION: Which colors should the theme use?");
     break;
   case "question-then-change":
-    if (!args.includes("--resume")) {
+    if (!resumed) {
       writeFileSync(join(cwd, "draft.css"), "/* half done */\n");
       finish("QUESTION: Which colors should the theme use?");
     }
@@ -205,6 +212,15 @@ switch (mode) {
         "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down via provider claude (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (reset after 1h32m14s)",
       session_id: SESSION,
     });
+    process.exit(1);
+    break;
+  case "pi-error":
+    process.stderr.write(
+      "Warning: No project session found with id 'x'; creating a new session with that id.\n",
+    );
+    process.stderr.write(
+      'OpenAI API error (400): {"code":"model_not_found","message":"unknown provider for model gpt-9"}\n',
+    );
     process.exit(1);
     break;
   case "fail":

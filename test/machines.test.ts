@@ -3,7 +3,7 @@ import { local } from "@vercel/board/backend-local";
 import { beforeEach, describe, expect, it } from "vitest";
 import { postJob, prioritizeJob } from "../lib/board-jobs.ts";
 import { Boat } from "../lib/boat.ts";
-import { maxRunningJobs } from "../lib/config.ts";
+import { maxRunningJobs, PI_PACKAGE, PI_PREFIX, PI_VERSION } from "../lib/config.ts";
 import type { ProbeResult } from "../lib/inference.ts";
 import {
   ANSWER_WAIT_LABEL,
@@ -63,7 +63,7 @@ const env = {
   }),
 };
 const config = launchConfig(env) as LaunchConfig;
-const everyHarness: LaunchConfig = { ...config, enabled: ["claude", "codex", "opencode"] };
+const everyHarness: LaunchConfig = { ...config, enabled: ["claude", "pi", "opencode"] };
 
 const spec: JobSpec = {
   repo: "web",
@@ -326,7 +326,7 @@ describe("workerSettings", () => {
       KILN_CONFIG: JSON.stringify({ promptCacheTtl: "1h" }),
     }) as LaunchConfig;
     expect(workerSettings("msg_1", "claude", hour).KILN_PROMPT_CACHE_TTL).toBe("1h");
-    expect(workerSettings("msg_1", "codex", hour).KILN_PROMPT_CACHE_TTL).toBeUndefined();
+    expect(workerSettings("msg_1", "pi", hour).KILN_PROMPT_CACHE_TTL).toBeUndefined();
   });
 
   it("refuses half an inference endpoint rather than run Claude jobs without one", () => {
@@ -336,8 +336,8 @@ describe("workerSettings", () => {
   });
 
   it("says why a harness can't run", () => {
-    expect(harnessIssue("opencode", config)).toMatch(/opencode is off: workers run claude, codex only/);
-    expect(harnessIssue("codex", config)).toBeNull();
+    expect(harnessIssue("opencode", config)).toMatch(/opencode is off: workers run claude, pi only/);
+    expect(harnessIssue("pi", config)).toBeNull();
     const noGateway = {
       ...(launchConfig({ ...env, WORKER_AI_GATEWAY_API_KEY: "" }) as LaunchConfig),
       enabled: everyHarness.enabled,
@@ -350,13 +350,11 @@ describe("workerSettings", () => {
       INFERENCE_API_KEY: "",
     }) as LaunchConfig;
     expect(harnessIssue("claude", noEndpoint)).toMatch(/INFERENCE_BASE_URL and INFERENCE_API_KEY/);
-    expect(harnessIssue("codex", noEndpoint)).toMatch(
-      /codex jobs need INFERENCE_BASE_URL and INFERENCE_API_KEY/,
-    );
+    expect(harnessIssue("pi", noEndpoint)).toMatch(/pi jobs need INFERENCE_BASE_URL and INFERENCE_API_KEY/);
   });
 
-  it("gives Codex jobs the inference endpoint, as it gives Claude jobs", () => {
-    const settings = workerSettings("msg_1", "codex", config, "web");
+  it("gives Pi jobs the inference endpoint, as it gives Claude jobs", () => {
+    const settings = workerSettings("msg_1", "pi", config, "web");
     expect(settings.INFERENCE_BASE_URL).toBe(
       workerSettings("msg_1", "claude", config, "web").INFERENCE_BASE_URL,
     );
@@ -367,10 +365,20 @@ describe("workerSettings", () => {
 
 describe("setupScript", () => {
   it("downloads the pinned commit, locks down the settings file, and starts the worker in the background", () => {
-    const script = setupScript("https://codeload.github.com/acme/kiln/tar.gz/abc'123");
+    const script = setupScript("https://codeload.github.com/acme/kiln/tar.gz/abc'123", "claude");
     expect(script).toContain("curl -fsSL 'https://codeload.github.com/acme/kiln/tar.gz/abc'\\''123'");
     expect(script).toContain(`chmod 600 ~/${WORKER_SETTINGS_PATH}`);
     expect(script.trim().endsWith("nohup node worker/main.ts < /dev/null &")).toBe(true);
+  });
+
+  it("installs the pinned Pi on a Pi machine, before the worker starts, and only there", () => {
+    const pi = setupScript("https://example.com/kiln.tgz", "pi").split("\n");
+    const install = pi.findIndex((line) => line.includes(`${PI_PACKAGE}@${PI_VERSION}`));
+    expect(pi[install]).toBe(
+      `[ "$(~/${PI_PREFIX}/bin/pi --version 2>/dev/null)" = ${PI_VERSION} ] || npm i -g --prefix ~/${PI_PREFIX} --ignore-scripts ${PI_PACKAGE}@${PI_VERSION} > /dev/null`,
+    );
+    expect(install).toBeLessThan(pi.findIndex((line) => line.startsWith("nohup node worker/main.ts")));
+    expect(setupScript("https://example.com/kiln.tgz", "claude")).not.toContain(PI_PACKAGE);
   });
 });
 

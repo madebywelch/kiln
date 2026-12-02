@@ -57,7 +57,7 @@ Say the model in Slack, or don't:
 | "opus at max effort" | `claude opus/max` |
 | "deepseek v4.1 flash" | nothing: the agent says that harness is off and offers a Claude model |
 
-**Everything runs on your inference endpoint.** Set `INFERENCE_BASE_URL` and `INFERENCE_API_KEY` to an Anthropic-compatible endpoint: the agent's model and the workers' Claude Code run on it. `enabledHarnesses` in [lib/config.ts](lib/config.ts) lists the coding CLIs workers may use: Claude Code, and Codex when the same host also serves OpenAI's Responses API at `/v1`. Codex runs `gpt-6.2-sol` by default, at high effort for changes and medium for investigations, with the endpoint's key and no ChatGPT login. OpenCode is built in but switched off. Without an endpoint, as in local development, the agent runs on AI Gateway (`KILN_MODEL`) and no job can start. Evals always run on the endpoint: `pnpm eval` blocks AI Gateway and refuses to start without it. The cheap model that screens channel messages and voice-note transcription always use AI Gateway, through the Vercel project's OIDC login. An endpoint that spreads requests over several accounts works: a web search is encrypted for the account that ran it, so when a later turn reaches another account and the endpoint refuses it, the agent sends the turn again with its earlier searches as their queries, titles, and links, and its replies' search citations dropped ([agent/lib/search-history.ts](agent/lib/search-history.ts)).
+**Everything runs on your inference endpoint.** Set `INFERENCE_BASE_URL` and `INFERENCE_API_KEY` to an Anthropic-compatible endpoint: the agent's model and the workers' Claude Code run on it. `enabledHarnesses` in [lib/config.ts](lib/config.ts) lists the coding CLIs workers may use: Claude Code, and [Pi](https://pi.dev) for OpenAI models when the same host also serves OpenAI's Responses API at `/v1`. Pi runs `gpt-6.2-sol` by default, at high effort for changes and medium for investigations, with the endpoint's key. OpenCode is built in but switched off. Without an endpoint, as in local development, the agent runs on AI Gateway (`KILN_MODEL`) and no job can start. Evals always run on the endpoint: `pnpm eval` blocks AI Gateway and refuses to start without it. The cheap model that screens channel messages and voice-note transcription always use AI Gateway, through the Vercel project's OIDC login. An endpoint that spreads requests over several accounts works: a web search is encrypted for the account that ran it, so when a later turn reaches another account and the endpoint refuses it, the agent sends the turn again with its earlier searches as their queries, titles, and links, and its replies' search citations dropped ([agent/lib/search-history.ts](agent/lib/search-history.ts)).
 
 
 What you ask for wins over the repo's defaults for that kind of job, which win over the global ones. Once a job starts, its harness and model are fixed.
@@ -95,7 +95,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 | Agent setting | Default | |
 |---|---|---|
 | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | required | The Slack app's credentials, or `SLACK_CONNECTOR` for a Vercel Connect connector. |
-| `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | unset | Your Anthropic-compatible endpoint, with or without `/v1`: the agent's model and every Claude Code and Codex job run on it, up to `maxRunningJobs` jobs at once. The key goes as `x-api-key`. Required for jobs; set both or neither. |
+| `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | unset | Your Anthropic-compatible endpoint, with or without `/v1`: the agent's model and every Claude Code and Pi job run on it, up to `maxRunningJobs` jobs at once. The key goes as `x-api-key`. Required for jobs; set both or neither. |
 | `KILN_MODEL` | `anthropic/claude-fable-5.2` | The agent's own model: an AI Gateway ID, or on your inference endpoint its model ID (default `claude-fable-5-2`). No key is needed on Vercel for AI Gateway. |
 | `KILN_REASONING` | `high` | Its reasoning level: `low`, `medium`, `high`, or `xhigh`. |
 | `KILN_GH_TOKEN` | `WORKER_GH_TOKEN` | The agent's GitHub token, for `gh` in its sandbox (PRs, CI, merging; added at the sandbox firewall, it never enters the sandbox) and for watching job pull requests. See [docs/workers.md](docs/workers.md#github-credentials) for its permissions. |
@@ -150,8 +150,8 @@ pnpm eval         # the agent's real model on scripted conversations, on the inf
 
 - Board is experimental; its API and limits may change.
 - A job's result reaches Slack within a minute of settling.
-- A job waits about 20 seconds for its machine before it starts.
-- Five jobs run at a time, Claude and Codex together (`maxRunningJobs`). OpenCode is off (`enabledHarnesses`).
+- A job waits about 20 seconds for its machine before it starts, a Pi job about 50, while Pi installs.
+- Five jobs run at a time, Claude and Pi together (`maxRunningJobs`). OpenCode is off (`enabledHarnesses`).
 - A job's model never changes after it starts.
 - Reactions on the agent's messages don't reach it.
 - One repo or project per job. A project's repos are cloned side by side; each one the job changes gets its own draft PR.

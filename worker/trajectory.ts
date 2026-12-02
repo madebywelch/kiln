@@ -1,7 +1,7 @@
 /**
  * Saves a run's trajectory (lib/trajectories.ts): the coding CLI's session files, its output log, and a
  * summary, as one gzipped tarball uploaded to the presigned URL the agent gave this machine. Session
- * folders keep their paths under the home directory (`.claude/projects/...`, `.codex/sessions/...`), as
+ * folders keep their paths under the home directory (`.claude/projects/...`, `work/pi/sessions/...`), as
  * the CLIs and the tools that read their sessions expect. Runs after the files are masked, so a bundle
  * holds `[NAME hidden]` where a secret was. A trajectory that can't be saved is logged and skipped: it
  * never fails or delays the job beyond the upload's timeout.

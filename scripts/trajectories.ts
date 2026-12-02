@@ -1,7 +1,7 @@
 /**
  * Downloads job trajectories (lib/trajectories.ts) from the agent's Blob store and unpacks each into
  * `<out>/<repo>/<job ref>/<start>/`: `summary.json`, `output.log`, and the CLI's session folders under
- * their home-relative paths (`.claude/projects/...`, `.codex/sessions/...`).
+ * their home-relative paths (`.claude/projects/...`, `work/pi/sessions/...`).
  *
  *   pnpm trajectories [--days 7] [--repo <key>] [--job <ref>] [--out trajectories]
  *

@@ -107,8 +107,8 @@ describe("bundleTrajectory", () => {
 
   it("keeps session folders under their home paths, leaves out logins, missing folders, and folders outside home", async () => {
     const home = join(root, "home");
-    await mkdir(join(home, ".codex", "sessions", "2026", "11", "29"), { recursive: true });
-    await writeFile(join(home, ".codex", "sessions", "2026", "11", "29", "rollout-1.jsonl"), "{}\n");
+    await mkdir(join(home, "work", "pi", "sessions", "--work-jobs-1--"), { recursive: true });
+    await writeFile(join(home, "work", "pi", "sessions", "--work-jobs-1--", "s.jsonl"), "{}\n");
     await mkdir(join(home, ".local", "share", "opencode"), { recursive: true });
     await writeFile(join(home, ".local", "share", "opencode", "auth.json"), '{"key":"sk"}');
     await writeFile(join(home, ".local", "share", "opencode", "session.json"), "{}");
@@ -121,7 +121,7 @@ describe("bundleTrajectory", () => {
       home,
       sessionDirs: [
         join(home, ".claude", "projects"),
-        join(home, ".codex", "sessions"),
+        join(home, "work", "pi", "sessions"),
         join(home, ".local", "share", "opencode"),
         outside,
       ],
@@ -130,8 +130,8 @@ describe("bundleTrajectory", () => {
       summary,
     });
     const out = await unpack(bytes);
-    expect((await readdir(out)).sort()).toEqual([".codex", ".local", "output.log", "summary.json"]);
-    expect(await readdir(join(out, ".codex", "sessions", "2026", "11", "29"))).toEqual(["rollout-1.jsonl"]);
+    expect((await readdir(out)).sort()).toEqual([".local", "output.log", "summary.json", "work"]);
+    expect(await readdir(join(out, "work", "pi", "sessions", "--work-jobs-1--"))).toEqual(["s.jsonl"]);
     expect(await readdir(join(out, ".local", "share", "opencode"))).toEqual(["session.json"]);
     expect((await readdir(root)).filter((name) => name.startsWith("trajectory-"))).toEqual([]);
   });

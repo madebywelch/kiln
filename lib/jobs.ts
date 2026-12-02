@@ -221,7 +221,7 @@ export function inferHarness(model: string): Harness | undefined {
   if (name.includes("/")) return "opencode";
   if (/(claude|opus|sonnet|haiku|fable|mythos)/.test(name)) return "claude";
   if (/(deepseek|gemini|kimi|glm|qwen|grok|mistral|llama|luna)/.test(name)) return "opencode";
-  if (/(gpt|codex|^o\d)/.test(name)) return "codex";
+  if (/(gpt|codex|^o\d)/.test(name)) return "pi";
   return undefined;
 }
 
@@ -349,6 +349,9 @@ export function encodeJob(spec: JobSpec): EncodedJob {
   return { text: `## ${title}\n\n${brief}`, labels };
 }
 
+/** Harnesses kiln no longer runs, and the one that runs their jobs now: jobs started on Codex run on Pi. */
+const RETIRED_HARNESSES: ReadonlyMap<string, Harness> = new Map([["codex", "pi"]]);
+
 function oneOf<T extends string>(name: string, value: string | undefined, allowed: readonly T[]): T {
   if (value !== undefined && (allowed as readonly string[]).includes(value)) return value as T;
   throw new JobError(`label ${name}=${value ?? "(missing)"} is not one of ${allowed.join(", ")}`);
@@ -396,7 +399,7 @@ export function decodeJob(root: {
     brief,
     origin,
     kind: oneOf("kind", labels.kind, KINDS),
-    harness: oneOf("harness", labels.harness, HARNESSES),
+    harness: oneOf("harness", RETIRED_HARNESSES.get(labels.harness ?? "") ?? labels.harness, HARNESSES),
     effort: oneOf("effort", labels.effort, EFFORTS),
     model: labels.model,
     secrets:
@@ -433,7 +436,7 @@ export function decodeStackedOn(value: string): PullBranch {
   };
 }
 
-/** `claude opus/high`, or `codex default/xhigh` when the CLI picks the model. */
+/** `claude opus/high`, or `opencode default/xhigh` when the CLI picks the model. */
 export function describeSelection(selection: Selection): string {
   return `${selection.harness} ${selection.model ?? "default"}/${selection.effort}`;
 }

@@ -5,19 +5,27 @@
  * lib/deployment.ts), never here.
  */
 
-/** claude and codex run on the deployment's inference endpoint; opencode runs AI Gateway models. */
-export const HARNESSES = ["claude", "codex", "opencode"] as const;
+/** claude and pi run on the deployment's inference endpoint; opencode runs AI Gateway models. */
+export const HARNESSES = ["claude", "pi", "opencode"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 /**
  * The harnesses that run on the deployment's inference endpoint (INFERENCE_*): Claude Code through its
- * Anthropic API, Codex through its OpenAI Responses API at the same host's /v1.
+ * Anthropic API, Pi through its OpenAI Responses API at the same host's /v1.
  */
-export const endpointHarnesses: readonly Harness[] = ["claude", "codex"];
+export const endpointHarnesses: readonly Harness[] = ["claude", "pi"];
 
 /**
- * The union of effort levels the harnesses accept. Codex and OpenCode have no
- * `max`; their adapters send `xhigh` instead (see worker/harness.ts).
+ * The Pi release job machines install, into PI_PREFIX under the home directory (lib/machines.ts, setupScript),
+ * only for Pi jobs: with its provider SDKs it is 164 MB.
+ */
+export const PI_PACKAGE = "@earendil-works/pi-coding-agent";
+export const PI_VERSION = "1.7.0";
+export const PI_PREFIX = ".kiln/pi";
+
+/**
+ * The union of effort levels the harnesses accept. OpenCode has no `max`; its adapter sends `xhigh` instead
+ * (see worker/harness.ts). Pi takes them all and lowers one the model lacks to the nearest it has.
  */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
@@ -29,7 +37,7 @@ export type JobKind = (typeof KINDS)[number];
 export interface Selection {
   readonly harness: Harness;
   /**
-   * The harness's model name. Claude and Codex take their CLI's names or aliases (opus, gpt-6.2-sol);
+   * The harness's model name. Claude takes Claude Code's names or aliases (opus), Pi an OpenAI model (gpt-6.2-sol);
    * OpenCode takes an AI Gateway model ID (openai/gpt-6-luna-fast). Undefined: the CLI's default.
    */
   readonly model: string | undefined;
@@ -37,11 +45,11 @@ export interface Selection {
 }
 
 /**
- * The harnesses workers may run: Claude Code and Codex, both on the deployment's inference endpoint
+ * The harnesses workers may run: Claude Code and Pi, both on the deployment's inference endpoint
  * (INFERENCE_*). opencode runs AI Gateway models on WORKER_AI_GATEWAY_API_KEY, so it is off; add it
  * here to allow that.
  */
-export const enabledHarnesses: readonly Harness[] = ["claude", "codex"];
+export const enabledHarnesses: readonly Harness[] = ["claude", "pi"];
 
 /** The default when neither the request nor the repo says otherwise: a fast model researches, a heavy one implements. */
 export const defaultSelection: Readonly<Record<JobKind, Selection>> = {
@@ -52,16 +60,16 @@ export const defaultSelection: Readonly<Record<JobKind, Selection>> = {
 /** The model a harness runs when only the harness is named. Undefined: the CLI's configured default. */
 export const defaultModels: Readonly<Record<Harness, string | undefined>> = {
   claude: "opus",
-  codex: "gpt-6.2-sol",
+  pi: "gpt-6.2-sol",
   opencode: "openai/gpt-6-luna-fast",
 };
 
 /**
  * A harness's own effort by kind of job, for when it isn't the global default's harness and neither the
- * request nor the repo names an effort: Codex implements at high and researches at medium.
+ * request nor the repo names an effort: GPT models on Pi implement at high and research at medium.
  */
 export const harnessEfforts: Readonly<Partial<Record<Harness, Readonly<Record<JobKind, Effort>>>>> = {
-  codex: { change: "high", investigate: "medium" },
+  pi: { change: "high", investigate: "medium" },
 };
 
 /** How long Claude Code's prompt cache keeps a conversation's prefix after its last use. */

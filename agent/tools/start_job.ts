@@ -53,7 +53,7 @@ export default defineDynamic(() => {
   });
   const HARNESS_LINES: Readonly<Record<Harness, string>> = {
     claude: "claude (Claude Code: opus, sonnet, haiku)",
-    codex: `codex (Codex: OpenAI models such as ${defaultModels.codex}, its default; ${harnessEfforts.codex?.change} effort for change jobs and ${harnessEfforts.codex?.investigate} for investigations unless the user says otherwise)`,
+    pi: `pi (Pi: OpenAI models such as ${defaultModels.pi}, its default; ${harnessEfforts.pi?.change} effort for change jobs and ${harnessEfforts.pi?.investigate} for investigations unless the user says otherwise; the harness for a request for Codex or GPT)`,
     opencode: "opencode (any AI Gateway model ID, billed per token)",
   };
   const harnessLines = enabledHarnesses.map((harness) => HARNESS_LINES[harness]);

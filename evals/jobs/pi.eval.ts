@@ -2,9 +2,10 @@ import { defineEval } from "eve/evals";
 import { asJob, stubsFor } from "../stubs.ts";
 
 export default defineEval({
-  description: "Asking for Codex starts the job on Codex, leaving its model and effort to Codex's defaults.",
+  description:
+    "Asking for Codex starts the job on Pi, which runs OpenAI models now, leaving its model and effort to Pi's defaults.",
   async test(t) {
-    const session = await t.session({ stubs: stubsFor("codex gpt-6.2-sol/high") });
+    const session = await t.session({ stubs: stubsFor("pi gpt-6.2-sol/high") });
     const turn = await session.send(
       "Have Codex fix the flaky checkout test on the website that times out in CI.",
     );
@@ -13,8 +14,8 @@ export default defineEval({
       count: 1,
       input: (input: unknown) => {
         const job = asJob(input);
-        const onCodex = job.harness === "codex" || /gpt|sol/i.test(job.model ?? "");
-        return job.repo === "web" && onCodex && job.effort === undefined;
+        const onPi = job.harness === "pi" || /gpt|sol/i.test(job.model ?? "");
+        return job.repo === "web" && onPi && job.harness !== "codex" && job.effort === undefined;
       },
     });
   },

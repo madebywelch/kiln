@@ -31,14 +31,17 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - Each assistant message's `usage.cache_creation` splits cache writes by TTL (`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`): the way to see which TTL a run got.
 - The deployment's endpoint honors a one-hour TTL: a request with `cache_control: {type: "ephemeral", ttl: "1h"}` came back as `ephemeral_1h_input_tokens` (2026-11-30). Two identical bare requests in a row didn't share a cache (the second wrote it again), while Claude Code sessions on the same endpoint read about 29 times what they write.
 
-## Codex
+## Pi
 
-- boat's machines ship Codex (0.172 on 2026-11-27) with a `~/.codex/config.toml` that boat manages, holding only its computer-use MCP server: no model provider, no login. kiln's `-c` overrides sit on top of it.
-- It gives a stdio MCP server 10 seconds to start (`mcp_servers.<id>.startup_timeout_sec`) and each tool call 60 (`tool_timeout_sec`).
-- `-c model_provider="kiln"` with `model_providers.kiln.{base_url, env_key, wire_api="responses"}` runs `codex exec` on any OpenAI Responses endpoint with an API key, no `auth.json` needed. Checked against the deployment's endpoint with `gpt-6.2-sol`: `codex exec` printed `provider: kiln` and `model: gpt-6.2-sol` and answered.
-- `-p <name>` layers `$CODEX_HOME/<name>.config.toml` over `config.toml`: checked on 0.172, `codex -p kiln mcp list` showed boat's server and the profile's, and a stdio server from the profile got its `env`. That is how a job's MCP servers reach Codex without its command line.
-- Its exec tool hands back to the model about every 60 seconds while a command runs, so a run's model calls are never far apart: across 3,300 calls in 71 jobs (0.172), none came more than 5 minutes after the one before, and the endpoint's cache held 98 to 99% of input at every gap. 0.172 has no setting for the cache's lifetime.
-- An endpoint that is Anthropic-compatible for Claude can serve OpenAI models through the same Messages API too, translating them. Claude Code could drive a GPT model that way, but Codex is the CLI GPT models are tuned for, so kiln uses the endpoint's Responses API for them.
+Checked on 1.7.0 (2026-12-02), from a laptop against the deployment's endpoint:
+
+- The npm package is `@earendil-works/pi-coding-agent`. Installed, it is 164 MB, mostly provider SDKs (OpenAI's 34 MB, Anthropic's and Google's 14 and 13); it runs with `--ignore-scripts`.
+- Pointing the built-in `openai` provider at another host in `models.json` (`baseUrl`, and `apiKey: "$NAME"`, read from the environment) keeps Pi's catalog models: `gpt-6.2-sol` ran on the deployment's endpoint at `--thinking max`, with tool calls. An ID the catalog lacks gets a warning ("Using custom model id") and is sent as is; the endpoint's refusal came back on stderr as `OpenAI API error (400): ...`, exit 1.
+- `--print` writes only the final message to stdout. stderr carries warnings too, such as `--session-id` creating a new session.
+- `--session-id <id>` creates a session under that ID, or opens the one with that ID for the same working directory: a second run recalled a word from the first. Sessions are files at `<agent dir>/sessions/--<working directory, / as ->--/<time>_<id>.jsonl`. A run also leaves an empty `auth.json` and a `models-store.json` in the agent dir.
+- A stdio MCP server in `<agent dir>/mcp.json` worked untold: GPT called it through `codemode`, Pi's default exposure for MCP tools.
+- In a clean `node:22-bookworm` container, the setup script's install line (`setupScript`) installed 1.7.0 in 27 seconds, and on a second run found it and skipped the install in 1 second.
+- Unchecked: whether boat's image ships Pi, and the install's time on a boat machine. The local boat key was refused (401) for running commands and listing environments, so no machine could be checked; kiln installs its own copy either way.
 
 ## Revyl
 

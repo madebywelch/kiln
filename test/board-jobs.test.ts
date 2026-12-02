@@ -88,12 +88,12 @@ describe("posting and reading jobs", () => {
       from: ["board:client"],
     });
     expect(claim?.task.id).toBe(job.id);
-    const codex = await team.as("codex-1").tasks.claim({
+    const pi = await team.as("pi-1").tasks.claim({
       channel: JOBS_CHANNEL,
-      label: { kiln: "job", harness: "codex" },
+      label: { kiln: "job", harness: "pi" },
       from: ["board:client"],
     });
-    expect(codex).toBeNull();
+    expect(pi).toBeNull();
   });
 
   it("lists jobs and skips foreign tasks in the channel", async () => {

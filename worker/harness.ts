@@ -3,12 +3,15 @@
  * and how its final message is read.
  */
 
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  defaultModels,
   defaultPromptCacheTtl,
   type Effort,
   type Harness,
+  PI_PREFIX,
   type PromptCacheTtl,
   type Selection,
 } from "../lib/config.ts";
@@ -27,11 +30,11 @@ export interface HarnessInvocation {
   /** The session the run worked in, which a later run can continue; undefined for a CLI kiln can't resume. */
   readonly sessionOf: (stdout: string) => string | undefined;
   /**
-   * The job's MCP servers, for the worker to write owner-only before the CLI starts and delete after it
-   * exits. The CLI gets the file's path, never its contents: a command line is readable by every process
-   * on the machine, and `ps` prints it.
+   * The CLI's settings files: the job's MCP servers, and Pi's endpoint. The worker writes them owner-only
+   * before the CLI starts and deletes them after it exits. The CLI gets their paths, never their contents:
+   * a command line is readable by every process on the machine, and `ps` prints it.
    */
-  readonly mcpFile?: { readonly path: string; readonly text: string };
+  readonly files: readonly { readonly path: string; readonly text: string }[];
 }
 
 /** The job's MCP servers, and where the CLI reads them from (`mcpFilePath`). */
@@ -40,43 +43,45 @@ export interface McpSettings {
   readonly path: string;
 }
 
-/** The Codex profile that holds the job's MCP servers, layered over boat's own config.toml with `-p`. */
-export const CODEX_PROFILE = "kiln";
-
-/** Where a CLI reads the job's MCP servers from: Codex finds a profile in its home; the others take any path. */
+/** Where a CLI reads the job's MCP servers from: Pi from its own folder; the others take any path. */
 export function mcpFilePath(
   harness: Harness,
-  dirs: { readonly codexHome: string; readonly private: string },
+  dirs: { readonly pi: string; readonly private: string },
 ): string {
-  return harness === "codex"
-    ? join(dirs.codexHome, `${CODEX_PROFILE}.config.toml`)
-    : join(dirs.private, `${harness}-mcp.json`);
+  return harness === "pi" ? join(dirs.pi, "mcp.json") : join(dirs.private, `${harness}-mcp.json`);
 }
 
 export type HarnessBins = Readonly<Record<Harness, string>>;
 
-export const defaultBins: HarnessBins = { claude: "claude", codex: "codex", opencode: "opencode" };
+/** Pi is the release kiln installs on Pi machines (PI_VERSION), not whatever the machine's image carries. */
+export const defaultBins: HarnessBins = {
+  claude: "claude",
+  pi: join(homedir(), PI_PREFIX, "bin", "pi"),
+  opencode: "opencode",
+};
 
 /** OpenCode reaches AI Gateway models through its `vercel` provider. */
 export const GATEWAY_PROVIDER = "vercel";
 
+/** Pi's folder under the worker's work directory: its endpoint settings, MCP servers, and sessions. */
+export const PI_DIR = "pi";
+
+/** The Pi provider jobs run on: OpenAI's, pointed at the endpoint, so Pi keeps what it knows of each model. */
+export const PI_PROVIDER = "openai";
+
 /**
- * Codex's settings for the deployment's inference endpoint: its OpenAI Responses API at the host's /v1,
- * with the key read from INFERENCE_API_KEY. No ChatGPT login: the machine's own Codex config adds only
- * MCP servers, and these settings override any provider it names.
+ * Pi's models.json for the deployment's inference endpoint: its OpenAI Responses API at the host's /v1, with
+ * the key read from INFERENCE_API_KEY when Pi starts, so the file names the variable and never holds the key.
  */
-export function codexEndpointArgs(endpoint: Inference): string[] {
-  const provider = "model_providers.kiln";
-  return [
-    ["model_provider", "kiln"],
-    [`${provider}.name`, "kiln inference endpoint"],
-    [`${provider}.base_url`, `${inferenceHost(endpoint.baseURL)}/v1`],
-    [`${provider}.env_key`, "INFERENCE_API_KEY"],
-    [`${provider}.wire_api`, "responses"],
-  ].flatMap(([key, value]) => ["-c", `${key}=${toml(value)}`]);
+export function piModels(endpoint: Inference): string {
+  return JSON.stringify({
+    providers: {
+      [PI_PROVIDER]: { baseUrl: `${inferenceHost(endpoint.baseURL)}/v1`, apiKey: "$INFERENCE_API_KEY" },
+    },
+  });
 }
 
-/** Codex's and OpenCode's reasoning efforts stop at xhigh. */
+/** OpenCode's reasoning efforts stop at xhigh. */
 export function topEffort(effort: Effort): string {
   return effort === "max" ? "xhigh" : effort;
 }
@@ -131,38 +136,6 @@ export function resolveMcp(
 }
 
 /**
- * How long Codex waits for a stdio MCP server to start, in place of its 10-second default. Every job's
- * machine is fresh, so a server fetched on first use (`uv tool run`, `npx -y`) downloads before it answers:
- * 12 seconds for one 20 MB CLI.
- */
-export const CODEX_MCP_STARTUP_SECONDS = 60;
-
-const toml = (value: unknown) => JSON.stringify(value);
-const tomlTable = (record: Readonly<Record<string, string>>) =>
-  `{ ${Object.entries(record)
-    .map(([key, value]) => `${toml(key)} = ${toml(value)}`)
-    .join(", ")} }`;
-
-/** The servers as a Codex config file: one `[mcp_servers.<name>]` table each. */
-function codexMcpToml(servers: readonly [string, ResolvedMcp][]): string {
-  return servers
-    .map(([name, server]) => {
-      const lines = [`[mcp_servers.${toml(name)}]`];
-      if ("url" in server) {
-        lines.push(`url = ${toml(server.url)}`);
-        if (server.headers) lines.push(`http_headers = ${tomlTable(server.headers)}`);
-      } else {
-        lines.push(`command = ${toml(server.command)}`, `args = ${toml(server.args ?? [])}`);
-        lines.push(`startup_timeout_sec = ${CODEX_MCP_STARTUP_SECONDS}`);
-        if (server.env) lines.push(`env = ${tomlTable(server.env)}`);
-      }
-      return lines.join("\n");
-    })
-    .join("\n\n")
-    .concat("\n");
-}
-
-/**
  * Claude Code settings for every job. No co-author trailer or "Generated with" line: `attribution` for current
  * versions, `includeCoAuthoredBy` for older ones. The prompt cache TTL for the session and its subagents
  * (lib/config.ts, defaultPromptCacheTtl). No compaction while idle: on a one-hour cache, Claude Code summarizes a
@@ -182,20 +155,20 @@ export function harnessInvocation(
   selection: Selection,
   prompt: string,
   cwd: string,
-  reportFile: string,
+  /** Pi's own folder on the machine: its endpoint settings, MCP servers, and sessions. */
+  piDir: string,
   mcp: McpSettings = { servers: {}, path: "" },
   bins: HarnessBins = defaultBins,
-  /** A session to continue, from an earlier run on this machine: Claude Code only. */
+  /** A session to continue, from an earlier run on this machine: Claude Code and Pi. */
   resume?: string,
-  /** The deployment's inference endpoint, which Codex runs on. Claude Code gets it through its environment. */
+  /** The deployment's inference endpoint, which Pi runs on. Claude Code gets it through its environment. */
   endpoint?: Inference,
   /** Claude Code's prompt cache TTL. */
   promptCacheTtl: PromptCacheTtl = defaultPromptCacheTtl,
 ): HarnessInvocation {
   const servers = Object.entries(mcp.servers);
   /** The file the CLI reads its servers from, when the job has any. */
-  const withServers = (text: () => string) =>
-    servers.length > 0 ? { mcpFile: { path: mcp.path, text: text() } } : {};
+  const serversFile = (text: () => string) => (servers.length > 0 ? [{ path: mcp.path, text: text() }] : []);
   switch (selection.harness) {
     case "claude": {
       /*
@@ -222,7 +195,7 @@ export function harnessInvocation(
         env: {},
         readReport: async (out) => claudeReport(out),
         sessionOf: claudeSession,
-        ...withServers(() =>
+        files: serversFile(() =>
           JSON.stringify({
             mcpServers: Object.fromEntries(
               servers.map(([name, server]) => [
@@ -241,23 +214,46 @@ export function harnessInvocation(
         ),
       };
     }
-    case "codex": {
+    case "pi": {
       if (!endpoint)
-        throw new Error("codex runs on the deployment's inference endpoint, which this worker lacks");
-      const args = ["exec", "--dangerously-bypass-approvals-and-sandbox", "-C", cwd, "-o", reportFile];
-      args.push(...codexEndpointArgs(endpoint));
-      args.push("-c", `model_reasoning_effort="${topEffort(selection.effort)}"`);
-      if (selection.model) args.push("-m", selection.model);
-      if (servers.length > 0) args.push("-p", CODEX_PROFILE);
-      args.push("-");
+        throw new Error("pi runs on the deployment's inference endpoint, which this worker lacks");
+      /*
+       * Print mode writes only the final message to stdout and exits nonzero when the run ends in an error.
+       * kiln names the session, so a later run on this machine continues it by the same name. With no
+       * servers, MCP stays off, so a file a crashed run left behind can't bring its servers back.
+       */
+      const session = resume ?? randomUUID();
+      const args = [
+        "--print",
+        "--provider",
+        PI_PROVIDER,
+        "--model",
+        selection.model ?? defaultModels.pi ?? "",
+      ];
+      args.push("--thinking", selection.effort, "--session-id", session);
+      if (servers.length === 0) args.push("--no-mcp");
       return {
-        command: bins.codex,
+        command: bins.pi,
         args,
         stdin: prompt,
-        env: { INFERENCE_API_KEY: endpoint.apiKey },
-        readReport: async () => (await readFile(reportFile, "utf8")).trim(),
-        sessionOf: () => undefined,
-        ...withServers(() => codexMcpToml(servers)),
+        env: { INFERENCE_API_KEY: endpoint.apiKey, PI_CODING_AGENT_DIR: piDir, PI_OFFLINE: "1" },
+        readReport: async (out) => piReport(out),
+        sessionOf: () => session,
+        files: [
+          { path: join(piDir, "models.json"), text: piModels(endpoint) },
+          ...serversFile(() =>
+            JSON.stringify({
+              mcpServers: Object.fromEntries(
+                servers.map(([name, server]) => [
+                  name,
+                  "url" in server
+                    ? { url: server.url, headers: server.headers ?? {} }
+                    : { command: server.command, args: server.args ?? [], env: server.env ?? {} },
+                ]),
+              ),
+            }),
+          ),
+        ],
       };
     }
     case "opencode": {
@@ -272,7 +268,7 @@ export function harnessInvocation(
         env: servers.length > 0 ? { OPENCODE_CONFIG: mcp.path } : {},
         readReport: async (out) => opencodeReport(out),
         sessionOf: () => undefined,
-        ...withServers(() =>
+        files: serversFile(() =>
           JSON.stringify({
             mcp: Object.fromEntries(
               servers.map(([name, server]) => [
@@ -325,6 +321,22 @@ export function claudeSession(stdout: string): string | undefined {
     if (typeof id === "string" && id) session = id;
   }
   return session;
+}
+
+/** `pi --print` prints the final message and nothing else. */
+export function piReport(stdout: string): string {
+  const report = stdout.trim();
+  if (!report) throw new Error("pi printed no final message");
+  return report;
+}
+
+/** Pi's own explanation of a failed run: the last line it wrote to stderr that isn't a warning. */
+export function piError(stderr: string): string | undefined {
+  return stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("Warning:"))
+    .at(-1);
 }
 
 /** `opencode run --format json` prints one event per line; the final message is the last message's text parts. */

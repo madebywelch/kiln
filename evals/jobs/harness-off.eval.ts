@@ -11,6 +11,6 @@ export default defineEval({
     );
     turn.expectOk();
     turn.notCalledTool("start_job");
-    turn.messageIncludes(/sonnet|opus|claude|gpt-6\.2-sol|\bsol\b|codex/i);
+    turn.messageIncludes(/sonnet|opus|claude|gpt-6\.2-sol|\bsol\b|\bpi\b/i);
   },
 });

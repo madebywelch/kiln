@@ -46,7 +46,15 @@ import type { JobSecretsSettings } from "../lib/machines.ts";
 import { GROUP_MEANING, GROUP_PREFIX } from "../lib/secrets.ts";
 import { TRAJECTORY_URL_SETTING } from "../lib/trajectories.ts";
 import { type Exec, run } from "./exec.ts";
-import { type HarnessBins, harnessInvocation, MissingSecrets, mcpFilePath, resolveMcp } from "./harness.ts";
+import {
+  type HarnessBins,
+  harnessInvocation,
+  MissingSecrets,
+  mcpFilePath,
+  PI_DIR,
+  piError,
+  resolveMcp,
+} from "./harness.ts";
 import { type Mask, maskBytes, maskFiles, noMask, type Sighting } from "./mask.ts";
 import { type PutTrajectory, saveTrajectory } from "./trajectory.ts";
 
@@ -133,9 +141,7 @@ export interface JobDeps {
   readonly trajectoryUrl?: string;
   /** How a trajectory is uploaded. Default: a PUT to the URL. */
   readonly putTrajectory?: PutTrajectory;
-  /** Codex's home, where its MCP profile goes (mcpFilePath). Default: CODEX_HOME, else ~/.codex. */
-  readonly codexHome?: string;
-  /** The deployment's inference endpoint (INFERENCE_*), which Claude and Codex jobs run on. */
+  /** The deployment's inference endpoint (INFERENCE_*), which Claude and Pi jobs run on. */
   readonly inference?: Inference;
   /** How long a job that asks a question and keeps its work waits on its machine for the answer. Default: not at all. */
   readonly answerWaitMs?: number;
@@ -567,7 +573,6 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         inputs,
         deps.secrets,
       );
-  const reportFile = join(deps.workDir, "logs", `${id}.report.md`);
   const endpointEnv =
     spec.harness === "claude" && deps.inference
       ? {
@@ -576,15 +581,16 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         }
       : {};
   const onEndpoint = endpointHarnesses.includes(spec.harness) ? deps.inference : undefined;
+  const piDir = join(deps.workDir, PI_DIR);
   const mcpPath = mcpFilePath(spec.harness, {
-    codexHome: deps.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), ".codex"),
+    pi: piDir,
     private: join(deps.workDir, "mcp"),
   });
   const invocation = harnessInvocation(
     spec,
     prompt,
     jobDir,
-    reportFile,
+    piDir,
     { servers: mcp, path: mcpPath },
     deps.bins,
     session,
@@ -601,7 +607,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     ...(onEndpoint ? { endpoint: new URL(onEndpoint.baseURL).host } : {}),
   });
   const started = Date.now();
-  if (invocation.mcpFile) await writePrivate(invocation.mcpFile.path, invocation.mcpFile.text);
+  for (const file of invocation.files) await writePrivate(file.path, file.text);
   const result = await exec(invocation.command, invocation.args, {
     cwd: jobDir,
     input: invocation.stdin,
@@ -609,14 +615,14 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     signal,
     timeoutMs: deps.timeoutMs,
     onOutput: (chunk) => void appendFile(logFile, chunk),
-  }).finally(() => (invocation.mcpFile ? rm(invocation.mcpFile.path, { force: true }) : undefined));
+  }).finally(() => Promise.all(invocation.files.map((file) => rm(file.path, { force: true }))));
   progress.harnessRan = true;
   progress.harnessMs = Date.now() - started;
   progress.session = invocation.sessionOf(result.stdout) ?? session;
   if (signal.aborted) throw new Error(String(signal.reason));
   /*
    * The endpoint is rate limited: the job waits for it on this machine rather than failing. Claude Code
-   * only: a rate-limited Codex job fails, and retry_job starts it again (docs/open-questions.md).
+   * only: a rate-limited Pi job fails, and retry_job continues it (docs/open-questions.md).
    */
   const limited = spec.harness === "claude" ? harnessRateLimit(result.stdout) : null;
   if (limited) {
@@ -631,7 +637,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     throw new JobFailure(`${spec.harness} timed out after ${minutes(deps.timeoutMs)}`, tail(result));
   }
   if (result.code !== 0) {
-    const why = harnessError(result.stdout);
+    const why = spec.harness === "pi" ? piError(result.stderr) : harnessError(result.stdout);
     throw new JobFailure(
       `${spec.harness} exited ${result.code}${why ? `: ${clip(why, 600)}` : ""}`,
       tail(result),

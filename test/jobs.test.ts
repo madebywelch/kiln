@@ -22,7 +22,7 @@ const registry: Record<string, RepoConfig> = {
   api: {
     github: "acme/api",
     description: "the API",
-    defaults: { change: { harness: "codex", model: "gpt-5.5", effort: "xhigh" } },
+    defaults: { change: { harness: "pi", model: "gpt-5.5", effort: "xhigh" } },
   },
   docs: {
     github: "acme/docs",
@@ -51,8 +51,8 @@ describe("resolveSelection", () => {
 
   it("rejects a model that belongs to another harness", () => {
     expect(() =>
-      resolveSelection("web", "change", { harness: "codex", model: "opus" }, registry, HARNESSES),
-    ).toThrow(/runs on claude, not codex/);
+      resolveSelection("web", "change", { harness: "pi", model: "opus" }, registry, HARNESSES),
+    ).toThrow(/runs on claude, not pi/);
   });
 
   it("rejects a model whose harness it cannot tell", () => {
@@ -72,23 +72,23 @@ describe("resolveSelection", () => {
 
   it("accepts an unknown model when the harness is named", () => {
     expect(
-      resolveSelection("web", "change", { harness: "codex", model: "mystery-1" }, registry, HARNESSES),
+      resolveSelection("web", "change", { harness: "pi", model: "mystery-1" }, registry, HARNESSES),
     ).toEqual({
-      harness: "codex",
+      harness: "pi",
       model: "mystery-1",
       effort: "high",
     });
   });
 
-  it("runs workers on Claude Code and Codex by default, refusing other harnesses' models with the reason", () => {
+  it("runs workers on Claude Code and Pi by default, refusing other harnesses' models with the reason", () => {
     expect(() =>
       resolveSelection("web", "investigate", { model: "deepseek/deepseek-v4.1-flash" }, registry),
-    ).toThrow(/opencode \(deepseek\/deepseek-v4.1-flash\) is off: workers run claude, codex only/);
+    ).toThrow(/opencode \(deepseek\/deepseek-v4.1-flash\) is off: workers run claude, pi only/);
     expect(() => resolveSelection("web", "change", { harness: "opencode" }, registry)).toThrow(
       /opencode .* is off/,
     );
-    expect(resolveSelection("web", "change", { harness: "codex" }, registry).harness).toBe("codex");
-    expect(resolveSelection("api", "change", {}, registry).harness).toBe("codex");
+    expect(resolveSelection("web", "change", { harness: "pi" }, registry).harness).toBe("pi");
+    expect(resolveSelection("api", "change", {}, registry).harness).toBe("pi");
     expect(resolveSelection("web", "investigate", {}, registry)).toEqual({
       harness: "claude",
       model: "sonnet",
@@ -111,7 +111,7 @@ describe("resolveSelection", () => {
 
   it("uses the repo's defaults for that kind of job over the global ones", () => {
     expect(resolveSelection("api", "change", {}, registry, HARNESSES)).toEqual({
-      harness: "codex",
+      harness: "pi",
       model: "gpt-5.5",
       effort: "xhigh",
     });
@@ -134,7 +134,7 @@ describe("resolveSelection", () => {
 
   it("puts what was asked for over every default, field by field", () => {
     expect(resolveSelection("api", "change", { effort: "low" }, registry, HARNESSES)).toEqual({
-      harness: "codex",
+      harness: "pi",
       model: "gpt-5.5",
       effort: "low",
     });
@@ -158,8 +158,8 @@ describe("resolveSelection", () => {
   });
 
   it("gives a named harness its own default model", () => {
-    expect(resolveSelection("web", "change", { harness: "codex" }, registry, HARNESSES)).toEqual({
-      harness: "codex",
+    expect(resolveSelection("web", "change", { harness: "pi" }, registry, HARNESSES)).toEqual({
+      harness: "pi",
       model: "gpt-6.2-sol",
       effort: "high",
     });
@@ -170,27 +170,25 @@ describe("resolveSelection", () => {
       "sonnet",
     );
     expect(resolveSelection("api", "change", { harness: "claude" }, registry, HARNESSES).model).toBe("opus");
-    expect(resolveSelection("api", "change", { harness: "codex" }, registry, HARNESSES).model).toBe(
-      "gpt-5.5",
-    );
+    expect(resolveSelection("api", "change", { harness: "pi" }, registry, HARNESSES).model).toBe("gpt-5.5");
   });
 });
 
-describe("Codex's own efforts", () => {
+describe("Pi's own efforts", () => {
   it("implement at high and research at medium, unless the request or the repo names an effort", () => {
-    const sol = { harness: "codex", model: "gpt-6.2-sol" };
-    expect(resolveSelection("web", "change", { harness: "codex" }, registry)).toEqual({
+    const sol = { harness: "pi", model: "gpt-6.2-sol" };
+    expect(resolveSelection("web", "change", { harness: "pi" }, registry)).toEqual({
       ...sol,
       effort: "high",
     });
-    expect(resolveSelection("web", "investigate", { harness: "codex" }, registry)).toEqual({
+    expect(resolveSelection("web", "investigate", { harness: "pi" }, registry)).toEqual({
       ...sol,
       effort: "medium",
     });
     expect(resolveSelection("web", "investigate", { model: "gpt-6.2-sol" }, registry).effort).toBe("medium");
-    expect(
-      resolveSelection("web", "investigate", { harness: "codex", effort: "xhigh" }, registry).effort,
-    ).toBe("xhigh");
+    expect(resolveSelection("web", "investigate", { harness: "pi", effort: "xhigh" }, registry).effort).toBe(
+      "xhigh",
+    );
     expect(resolveSelection("api", "change", {}, registry).effort).toBe("xhigh");
   });
 
@@ -204,9 +202,9 @@ describe("inferHarness", () => {
     ["opus", "claude"],
     ["claude-opus-5-5", "claude"],
     ["Sonnet", "claude"],
-    ["gpt-5.5", "codex"],
-    ["gpt-5.5-codex", "codex"],
-    ["o4-mini", "codex"],
+    ["gpt-5.5", "pi"],
+    ["gpt-5.5-codex", "pi"],
+    ["o4-mini", "pi"],
     ["openai/gpt-6-luna-fast", "opencode"],
     ["anthropic/claude-opus-5.5", "opencode"],
     ["deepseek-v4.1-flash", "opencode"],
@@ -315,6 +313,14 @@ describe("encodeJob and decodeJob", () => {
     expect(() => decodeJob({ text: "hi", labels: {} })).toThrow(/not a kiln job/);
   });
 
+  it("runs a job started on Codex, which kiln no longer runs, on Pi", () => {
+    const { text, labels } = encodeJob(spec);
+    expect(decodeJob({ text, labels: { ...labels, harness: "codex" } }).harness).toBe("pi");
+    expect(() => decodeJob({ text, labels: { ...labels, harness: "constructor" } })).toThrow(
+      /harness=constructor/,
+    );
+  });
+
   it("refuses labels outside the contract", () => {
     const { text, labels } = encodeJob(spec);
     expect(() => decodeJob({ text, labels: { ...labels, harness: "cursor" } })).toThrow(/harness=cursor/);
@@ -327,8 +333,8 @@ describe("encodeJob and decodeJob", () => {
 
 describe("naming", () => {
   it("describes a selection", () => {
-    expect(describeSelection({ harness: "codex", model: undefined, effort: "xhigh" })).toBe(
-      "codex default/xhigh",
+    expect(describeSelection({ harness: "opencode", model: undefined, effort: "xhigh" })).toBe(
+      "opencode default/xhigh",
     );
   });
 
