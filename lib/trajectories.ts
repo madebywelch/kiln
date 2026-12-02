@@ -53,7 +53,7 @@ export interface TrajectorySummary {
   readonly job: string;
   readonly ref: string;
   readonly title: string;
-  /** The job's board labels: repo, kind, harness, model, effort, branch, and the rest. No credentials. */
+  /** The job's board labels: repo, kind, `runs` (harness, effort, model), branch, and the rest. No credentials. */
   readonly labels: Readonly<Record<string, string>>;
   readonly outcome: string;
   readonly reason?: string;

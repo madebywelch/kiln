@@ -110,7 +110,7 @@ kiln no longer posts job cards. From 2026-12-01, for a few hours, `start_job` po
 
 - The cards already posted keep being redrawn until their jobs finish: the `job-cards` schedule redraws each job labeled `card-live` once a minute, and kiln's job tools redraw at once. A redraw edits the message only when what it shows changed, so an edit notifies nobody.
 - Their buttons still work: **Answer** opens a form whose answer goes to the job as `answer_job` sends one, quoted in the thread, and **Retry** reruns a failed job. They go through `/slack/interactivity` (`agent/lib/job-card-actions.ts`). There is no Cancel: people ask the agent to cancel, and a click on an older card's Cancel does nothing.
-- The job's labels hold the state: `card` is where the card is and a digest of what it shows, and `card-live` marks a card that can still change. A card someone deletes is forgotten (`job_card.gone`).
+- The job's labels hold the state: `card` is where the card is and a digest of what it shows, and `card-live` marks a card that can still change. Once a redraw finds a finished job's card already drawn, both labels go, so a retried job's card stays as it was. A card someone deletes is forgotten (`job_card.gone`).
 
 ## Canvases
 

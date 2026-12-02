@@ -1,5 +1,4 @@
-import { type Board, board } from "@vercel/board";
-import { local } from "@vercel/board/backend-local";
+import type { Board } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   answerJob,
@@ -20,16 +19,19 @@ import {
   sweepReports,
 } from "../lib/board-jobs.ts";
 import {
+  FAILED_STARTS_LABEL,
   FULL_REPORT_FILE,
   INFERENCE_KIND,
   JOBS_CHANNEL,
   type JobSpec,
   KEPT_UNTIL_LABEL,
+  MAX_JOB_LABELS,
   REPORT_LABEL,
   REPORT_PENDING,
   RESUME_LABEL,
 } from "../lib/jobs.ts";
-import { FAILED_STARTS_LABEL } from "../lib/machines.ts";
+import { WATCH_LABEL } from "../lib/pull-watch.ts";
+import { testBoard } from "./fixtures/board.ts";
 
 const spec: JobSpec = {
   repo: "web",
@@ -46,7 +48,7 @@ let team: Board;
 let worker: Board;
 
 beforeEach(() => {
-  team = board({ backend: local({ memory: true }) });
+  team = testBoard();
   worker = team.as("claude-1");
 });
 
@@ -74,26 +76,17 @@ describe("posting and reading jobs", () => {
     expect([...bytes]).toEqual([255, 254]);
   });
 
-  it("posts a job a worker can claim by harness", async () => {
+  it("posts a job with its selection in one label", async () => {
     const job = await postJob(team, spec);
     expect(job).toMatchObject({
       state: "ready",
+      title: spec.title,
       repo: spec.repo,
       runsOn: "claude opus/high",
       origin: spec.origin,
     });
-    const claim = await worker.tasks.claim({
-      channel: JOBS_CHANNEL,
-      label: { kiln: "job", harness: "claude" },
-      from: ["board:client"],
-    });
-    expect(claim?.task.id).toBe(job.id);
-    const pi = await team.as("pi-1").tasks.claim({
-      channel: JOBS_CHANNEL,
-      label: { kiln: "job", harness: "pi" },
-      from: ["board:client"],
-    });
-    expect(pi).toBeNull();
+    const { message } = await team.thread(job.id, { limit: 1 });
+    expect(message.labels).toMatchObject({ kiln: "job", runs: "claude/high/opus" });
   });
 
   it("lists jobs and skips foreign tasks in the channel", async () => {
@@ -164,6 +157,29 @@ describe("sweepReports", () => {
     const second = await sweepReports(team, async () => sent.push({ origin: null, message: "", key: "" }));
     expect(second.delivered).toEqual([]);
     expect(sent).toHaveLength(1);
+  });
+
+  it("delivers a report and starts watching on a job already holding as many labels as the board takes", async () => {
+    const job = await postJob(team, spec);
+    const claim = await claimAs(worker);
+    await worker.reply(job.id, "**Done.** Draft PR: https://github.com/x/y/pull/1");
+    const held = Object.keys((await team.thread(job.id, { limit: 1 })).message.labels).filter(
+      (name) => !name.startsWith("board."),
+    );
+    const room = MAX_JOB_LABELS - held.length - 1;
+    await worker.label(job.id, {
+      set: {
+        ...Object.fromEntries(Array.from({ length: room }, (_, index) => [`filler-${index}`, "x"])),
+        [REPORT_LABEL]: REPORT_PENDING,
+      },
+    });
+    await claim.complete("Draft PR: https://github.com/x/y/pull/1");
+
+    const result = await sweepReports(team, async () => {});
+    expect(result).toMatchObject({ delivered: [job.id], failed: [] });
+    const { labels } = (await team.thread(job.id, { limit: 1 })).message;
+    expect(labels).not.toHaveProperty(REPORT_LABEL);
+    expect(labels).toHaveProperty(WATCH_LABEL);
   });
 
   it("keeps the worker's files before the agent's message, and names them as unposted", async () => {

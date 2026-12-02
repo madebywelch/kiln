@@ -1,5 +1,4 @@
-import { type Board, board, type MessageView } from "@vercel/board";
-import { local } from "@vercel/board/backend-local";
+import type { Board, MessageView } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import { postJob, retryJob } from "../lib/board-jobs.ts";
 import {
@@ -15,6 +14,7 @@ import {
   sweepJobCards,
 } from "../lib/job-card.ts";
 import {
+  FAILED_STARTS_LABEL,
   JOBS_CHANNEL,
   type JobSpec,
   NEEDS_SECRETS_LABEL,
@@ -22,8 +22,9 @@ import {
   REPORT_PENDING,
   RESUME_LABEL,
 } from "../lib/jobs.ts";
-import { FAILED_STARTS_LABEL, LAUNCHES_LABEL, START_ERROR_LABEL } from "../lib/machines.ts";
+import { LAUNCHES_LABEL } from "../lib/machines.ts";
 import { PULLS_ENDED_LABEL, WATCH_LABEL } from "../lib/pull-watch.ts";
+import { testBoard } from "./fixtures/board.ts";
 
 const THREAD = "1731712345.000100";
 const spec: JobSpec = {
@@ -51,7 +52,7 @@ let team: Board;
 let worker: Board;
 
 beforeEach(() => {
-  team = board({ backend: local({ memory: true }) });
+  team = testBoard();
   worker = team.as("claude-1");
 });
 
@@ -104,9 +105,7 @@ describe("drawing a job's card", () => {
     const job = await postJob(team, spec);
     await team.label(job.id, { set: { [LAUNCHES_LABEL]: "3" } });
     expect(plan(renderJobCard(await root(job.id))).tasks[0]).toMatchObject({ title: "Starting a machine" });
-    await team.label(job.id, {
-      set: { [FAILED_STARTS_LABEL]: "2", [START_ERROR_LABEL]: "setup: npm exploded" },
-    });
+    await team.label(job.id, { set: { [FAILED_STARTS_LABEL]: "2: setup: npm exploded" } });
     const row = plan(renderJobCard(await root(job.id))).tasks[0];
     expect(textOf(row?.details)).toBe(
       "2 of 3 machines failed to start. The last one said: setup: npm exploded",
@@ -309,19 +308,19 @@ describe("keeping a job's card current", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("stops redrawing a finished card once its final state is already drawn, and starts again on a retry", async () => {
+  it("forgets a finished card once its final state is already drawn, retried or not", async () => {
     const job = await postJob(team, spec);
     await posted(job.id);
     await (await claim()).fail("Claude Code exited 1");
     expect(await showJobCard(deps, await root(job.id))).toBe("updated");
     expect((await root(job.id)).labels[CARD_LIVE_LABEL]).toBe("1");
     expect(await showJobCard(deps, await root(job.id))).toBe("settled");
-    expect((await root(job.id)).labels[CARD_LIVE_LABEL]).toBeUndefined();
+    expect((await root(job.id)).labels).not.toHaveProperty(CARD_LABEL);
+    expect((await root(job.id)).labels).not.toHaveProperty(CARD_LIVE_LABEL);
     expect(await sweepJobCards(deps)).toEqual({ updated: [], settled: [], gone: [], failed: [] });
 
     await retryJob(team, job.id);
-    expect(await showJobCard(deps, await root(job.id))).toBe("updated");
-    expect((await root(job.id)).labels[CARD_LIVE_LABEL]).toBe("1");
+    expect(await showJobCard(deps, await root(job.id))).toBe("none");
   });
 
   it("draws the card without its plan block when Slack refuses one", async () => {

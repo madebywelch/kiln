@@ -28,6 +28,7 @@ import {
   jobBranch,
   jobBranchTaken,
   jobRef,
+  jobTitle,
   MAX_JOB_FILE_BYTES,
   MAX_JOB_FILES,
   NEEDS_SECRET_KIND,
@@ -37,6 +38,7 @@ import {
   REPORT_PENDING,
   RESUME_DISK,
   RESUME_LABEL,
+  RUN_LABELS,
   STACKED_ON_LABEL,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
@@ -377,7 +379,7 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
     summary: {
       job: id,
       ref: jobRef(id),
-      title: claim.task.labels.title ?? "",
+      title: jobTitle(claim.task) ?? "",
       labels: claim.task.labels,
       outcome: outcome.kind,
       ...(outcome.kind === "failed" ? { reason: outcome.reason } : {}),
@@ -1141,20 +1143,18 @@ async function settle(
       if (outcome.why === SHUTDOWN) await claim.release();
       return;
     }
-    if (keep !== undefined) await board.label(id, { set: { [RESUME_LABEL]: keep } });
-    else if (claim.task.labels[RESUME_LABEL] !== undefined) await board.label(id, { unset: [RESUME_LABEL] });
+    const resume: Record<string, string> = keep !== undefined ? { [RESUME_LABEL]: keep } : {};
     if (outcome.kind === "paused") {
       const until = new Date(outcome.until).toISOString();
       await board.reply(
         id,
         `**Paused:** inference is rate limited until about ${until}. The job continues on this machine once it's back.`,
       );
-      await board.label(id, {
-        set: {
-          [WAIT_UNTIL_LABEL]: until,
-          ...(claim.task.labels[WAIT_SINCE_LABEL] ? {} : { [WAIT_SINCE_LABEL]: new Date().toISOString() }),
-          ...(outcome.model ? { [WAIT_MODEL_LABEL]: outcome.model } : {}),
-        },
+      await settleLabels(deps, keep, {
+        ...resume,
+        [WAIT_UNTIL_LABEL]: until,
+        ...(claim.task.labels[WAIT_SINCE_LABEL] ? {} : { [WAIT_SINCE_LABEL]: new Date().toISOString() }),
+        ...(outcome.model ? { [WAIT_MODEL_LABEL]: outcome.model } : {}),
       });
       await claim.block(`Waiting for inference: rate limited until about ${until}`, { kind: INFERENCE_KIND });
       return;
@@ -1217,26 +1217,44 @@ async function settle(
       !outcome.secrets?.length &&
       keep !== undefined &&
       (deps.answerWaitMs ?? 0) > 0;
-    await board.label(id, {
-      set: {
-        [REPORT_LABEL]: REPORT_PENDING,
-        ...(waits
-          ? { [ANSWER_WAIT_LABEL]: new Date(Date.now() + (deps.answerWaitMs ?? 0)).toISOString() }
-          : {}),
-      },
+    const secrets = outcome.kind === "blocked" ? outcome.secrets : undefined;
+    await settleLabels(deps, keep, {
+      ...resume,
+      [REPORT_LABEL]: REPORT_PENDING,
+      ...(waits
+        ? { [ANSWER_WAIT_LABEL]: new Date(Date.now() + (deps.answerWaitMs ?? 0)).toISOString() }
+        : {}),
+      ...(secrets?.length ? { [NEEDS_SECRETS_LABEL]: secrets.join(",") } : {}),
     });
     if (outcome.kind === "completed") await claim.complete(settled);
     else if (outcome.kind === "failed") await claim.fail(settled);
-    else {
-      if (outcome.secrets?.length) {
-        await board.label(id, { set: { [NEEDS_SECRETS_LABEL]: outcome.secrets.join(",") } });
-      }
-      await claim.block(settled, {
-        kind: outcome.secrets?.length ? NEEDS_SECRET_KIND : "needs_input",
-      });
-    }
+    else await claim.block(settled, { kind: secrets?.length ? NEEDS_SECRET_KIND : "needs_input" });
   } catch (error) {
     log("job.settle_failed", { task: id, outcome: outcome.kind, error: String(error) });
+  }
+}
+
+/**
+ * Labels a settling run: first clears RUN_LABELS, and the resume label when nothing is kept, which can't take
+ * the job past Board's label limit; then sets what the run leaves. A refused set is logged and the run settles
+ * anyway: an unsettled claim's lease runs out, and the agent would take the job's finished run for a failed
+ * start and run it again.
+ */
+async function settleLabels(
+  deps: JobDeps,
+  keep: string | undefined,
+  set: Readonly<Record<string, string>>,
+): Promise<void> {
+  const { board, claim, log } = deps;
+  const id = claim.task.id;
+  const unset = [...RUN_LABELS, ...(keep === undefined ? [RESUME_LABEL] : [])].filter(
+    (name) => claim.task.labels[name] !== undefined,
+  );
+  if (unset.length) await board.label(id, { unset });
+  try {
+    await board.label(id, { set });
+  } catch (error) {
+    log("job.labels_refused", { task: id, labels: Object.keys(set), error: String(error) });
   }
 }
 

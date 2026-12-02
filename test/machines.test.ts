@@ -2,8 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, readlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Board, board, type ClaimedTask } from "@vercel/board";
-import { local } from "@vercel/board/backend-local";
+import type { Board, ClaimedTask } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import { postJob, prioritizeJob } from "../lib/board-jobs.ts";
 import { Boat } from "../lib/boat.ts";
@@ -11,6 +10,7 @@ import { maxRunningJobs, PI_PACKAGE, PI_PREFIX, PI_VERSION } from "../lib/config
 import type { ProbeResult } from "../lib/inference.ts";
 import {
   ANSWER_WAIT_LABEL,
+  FAILED_STARTS_LABEL,
   INFERENCE_KIND,
   type JobSpec,
   KEPT_UNTIL_LABEL,
@@ -25,7 +25,7 @@ import {
 } from "../lib/jobs.ts";
 import {
   discardKeptMachine,
-  FAILED_STARTS_LABEL,
+  failedStartsOf,
   harnessIssue,
   INFERENCE_RECHECK_MS,
   type InferenceNotices,
@@ -37,7 +37,6 @@ import {
   MAX_INFERENCE_WAIT_MS,
   type MachineDeps,
   reconcileMachines,
-  START_ERROR_LABEL,
   STARTUP_GRACE_MS,
   serversWithSecrets,
   setupScript,
@@ -51,6 +50,7 @@ import {
   workerTokenCheck,
 } from "../lib/machines.ts";
 import { setSecret } from "../lib/secrets.ts";
+import { testBoard } from "./fixtures/board.ts";
 import { FakeBoat } from "./fixtures/fake-boat.ts";
 
 const env = {
@@ -87,7 +87,7 @@ let now: number;
 const events: { event: string; fields?: Record<string, unknown> }[] = [];
 
 beforeEach(() => {
-  team = board({ backend: local({ memory: true }) });
+  team = testBoard();
   fake = new FakeBoat();
   now = Date.now();
   fake.now = () => new Date(now).toISOString();
@@ -553,10 +553,7 @@ describe("launchMachine", () => {
   it("gives up after the machine failed to start too often, saying what the last one said", async () => {
     const job = await postJob(team, spec);
     await team.label(job.id, {
-      set: {
-        [FAILED_STARTS_LABEL]: String(MAX_FAILED_STARTS),
-        [START_ERROR_LABEL]: "job.claim_refused: replace it",
-      },
+      set: { [FAILED_STARTS_LABEL]: `${MAX_FAILED_STARTS}: job.claim_refused: replace it` },
     });
     const { failed } = await launchMachine(deps, await message(job.id));
     expect(failed).toBe(
@@ -697,7 +694,7 @@ describe("reconcileMachines", () => {
       [LAUNCHES_LABEL]: "2",
       [FAILED_STARTS_LABEL]: "1",
     });
-    expect((await message(job.id)).labels[START_ERROR_LABEL]).toBeUndefined();
+    expect(failedStartsOf((await message(job.id)).labels)).toEqual({ count: 1 });
   });
 
   it("fails the job on the pass that deletes its last failed machine, with that machine's error", async () => {
@@ -747,8 +744,8 @@ describe("reconcileMachines", () => {
       ].join("\n");
     now += STARTUP_GRACE_MS + 1;
     await reconcileMachines(deps);
-    expect((await message(job.id)).labels[START_ERROR_LABEL]).toBe(
-      "job.claim_refused: replace WORKER_BOARD_TOKEN",
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBe(
+      "1: job.claim_refused: replace WORKER_BOARD_TOKEN",
     );
     expect(events).toContainEqual({
       event: "machines.start_failed",

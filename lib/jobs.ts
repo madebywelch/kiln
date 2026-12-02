@@ -25,6 +25,19 @@ export { type JobKind, KINDS };
 
 export const JOBS_CHANNEL = "jobs";
 
+/**
+ * The most labels Board keeps on a message; it refuses a write that would make one more. Its own `board.`
+ * labels don't count. A job's labels are budgeted to fit at every point of its life (test/job-labels.test.ts):
+ * past it, a worker can't settle its run and the job runs again.
+ */
+export const MAX_JOB_LABELS = 16;
+/**
+ * A job's harness, effort, and model in one label: `claude/high/opus`, or `pi/max` for the CLI's default
+ * model. The model goes last, since an AI Gateway ID has a slash of its own. Jobs from before it have
+ * `harness`, `effort`, and `model` labels instead.
+ */
+export const RUNS_LABEL = "runs";
+
 /** Set by a worker when it settles a job; cleared by the agent once the result reached Slack. */
 export const REPORT_LABEL = "report";
 export const REPORT_PENDING = "pending";
@@ -76,6 +89,16 @@ export const NOTICE_LABEL = "notice";
 export const KEPT_UNTIL_LABEL = "kept-until";
 /** When the agent last resumed the job's machine, as an ISO time. */
 export const RESUMED_AT_LABEL = "resumed-at";
+/**
+ * The machines in a row that never got the job's worker through a run, with what the last one said when it said
+ * anything (its setup error, or its worker's last error): `2` or `2: <error>` (failedStartsOf in lib/machines.ts).
+ */
+export const FAILED_STARTS_LABEL = "failed-starts";
+/**
+ * Labels about one run, cleared when it settles: a priority is spent once the job has started, and the failed
+ * starts and the last resume belong to the run that ended. Clearing them keeps a settled job's labels in budget.
+ */
+export const RUN_LABELS: readonly string[] = [PRIORITY_LABEL, FAILED_STARTS_LABEL, RESUMED_AT_LABEL];
 /** Until when a job that asked a question waits on its running machine for the answer, as an ISO time. */
 export const ANSWER_WAIT_LABEL = "answer-wait";
 
@@ -312,19 +335,21 @@ export function encodeJob(spec: JobSpec): EncodedJob {
   const title = spec.title.trim();
   const brief = spec.brief.trim();
   if (!title) throw new JobError("a job needs a title");
+  if (/[\p{Cc}]/u.test(title)) throw new JobError("title must be one line");
   if (title.length > MAX_TITLE_CHARS) throw new JobError(`title is over ${MAX_TITLE_CHARS} characters`);
   if (!brief) throw new JobError("a job needs a brief");
   if (brief.length > MAX_BRIEF_CHARS) throw new JobError(`brief is over ${MAX_BRIEF_CHARS} characters`);
 
+  if (spec.model !== undefined && /\s/.test(spec.model)) throw new JobError("a model name has no spaces");
   const labels: Record<string, string> = {
     kiln: "job",
     repo: labelValue("repo", spec.repo),
     kind: spec.kind,
-    harness: spec.harness,
-    effort: spec.effort,
-    title: labelValue("title", title),
+    [RUNS_LABEL]: labelValue(
+      "model",
+      [spec.harness, spec.effort, ...(spec.model ? [spec.model] : [])].join("/"),
+    ),
   };
-  if (spec.model !== undefined) labels.model = labelValue("model", spec.model);
   if (spec.origin)
     labels.slack = labelValue("slack origin", `${spec.origin.channelId}/${spec.origin.threadTs}`);
   if (spec.origin?.asker) labels.asker = labelValue("asker", JSON.stringify(spec.origin.asker));
@@ -352,6 +377,30 @@ export function encodeJob(spec: JobSpec): EncodedJob {
 /** Harnesses kiln no longer runs, and the one that runs their jobs now: jobs started on Codex run on Pi. */
 const RETIRED_HARNESSES: ReadonlyMap<string, Harness> = new Map([["codex", "pi"]]);
 
+/** A job's text starts with its title as a heading, then its brief. */
+const JOB_HEADING = /^## (.+)\n\n/;
+
+/** A job's title, from its text's heading; jobs from before that kept it in a `title` label as well. */
+export function jobTitle(root: {
+  readonly text: string;
+  readonly labels: Readonly<Record<string, string>>;
+}): string | undefined {
+  return JOB_HEADING.exec(root.text)?.[1] ?? root.labels.title;
+}
+
+/** A job's harness, effort, and model, from its `runs` label, or from the three labels jobs had before it. */
+function decodeRuns(labels: Readonly<Record<string, string>>): Pick<JobSpec, "harness" | "effort" | "model"> {
+  const [harness, effort, ...model] =
+    labels[RUNS_LABEL] !== undefined
+      ? labels[RUNS_LABEL].split("/")
+      : [labels.harness, labels.effort, ...(labels.model ? [labels.model] : [])];
+  return {
+    harness: oneOf("harness", RETIRED_HARNESSES.get(harness ?? "") ?? harness, HARNESSES),
+    effort: oneOf("effort", effort, EFFORTS),
+    model: model.length > 0 ? model.join("/") : undefined,
+  };
+}
+
 function oneOf<T extends string>(name: string, value: string | undefined, allowed: readonly T[]): T {
   if (value !== undefined && (allowed as readonly string[]).includes(value)) return value as T;
   throw new JobError(`label ${name}=${value ?? "(missing)"} is not one of ${allowed.join(", ")}`);
@@ -365,9 +414,11 @@ export function decodeJob(root: {
   const { labels } = root;
   if (labels.kiln !== "job") throw new JobError("not a kiln job (label kiln=job missing)");
   const repo = labels.repo;
-  const title = labels.title;
   if (!repo) throw new JobError("label repo is missing");
-  if (!title) throw new JobError("label title is missing");
+  const heading = JOB_HEADING.exec(root.text);
+  const title = jobTitle(root);
+  if (!title) throw new JobError("the job's text has no `## title` heading");
+  const runs = decodeRuns(labels);
 
   let origin: SlackOrigin | undefined;
   if (labels.slack) {
@@ -390,8 +441,7 @@ export function decodeJob(root: {
 
   const stackedOn = labels[STACKED_ON_LABEL] ? decodeStackedOn(labels[STACKED_ON_LABEL]) : undefined;
 
-  const heading = `## ${title}\n\n`;
-  const brief = root.text.startsWith(heading) ? root.text.slice(heading.length) : root.text;
+  const brief = heading ? root.text.slice(heading[0].length) : root.text;
 
   return {
     repo,
@@ -399,9 +449,7 @@ export function decodeJob(root: {
     brief,
     origin,
     kind: oneOf("kind", labels.kind, KINDS),
-    harness: oneOf("harness", RETIRED_HARNESSES.get(labels.harness ?? "") ?? labels.harness, HARNESSES),
-    effort: oneOf("effort", labels.effort, EFFORTS),
-    model: labels.model,
+    ...runs,
     secrets:
       labels[SECRETS_LABEL] === undefined ? "none" : oneOf(SECRETS_LABEL, labels[SECRETS_LABEL], JOB_SECRETS),
     ...(continues ? { continues } : {}),

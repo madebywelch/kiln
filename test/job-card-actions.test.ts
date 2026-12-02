@@ -1,6 +1,5 @@
 import { createHmac } from "node:crypto";
-import { type Board, board } from "@vercel/board";
-import { local } from "@vercel/board/backend-local";
+import type { Board } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   ANSWER_CALLBACK_ID,
@@ -11,6 +10,7 @@ import {
 import { postJob, viewJob } from "../lib/board-jobs.ts";
 import { ANSWER_ACTION_ID, LINK_ACTION_ID, RETRY_ACTION_ID } from "../lib/job-card.ts";
 import { JOBS_CHANNEL, type JobSpec } from "../lib/jobs.ts";
+import { testBoard } from "./fixtures/board.ts";
 
 const SECRET = "signing-secret";
 const NOW = 1_800_000_000;
@@ -70,7 +70,7 @@ let calls: {
 let deps: JobActionDeps;
 
 beforeEach(() => {
-  team = board({ backend: local({ memory: true }) });
+  team = testBoard();
   worker = team.as("claude-1");
   calls = { views: [], posts: [], ephemeral: [], refreshed: [], launched: 0, logs: [], pending: [] };
   deps = {

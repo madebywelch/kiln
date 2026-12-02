@@ -1,9 +1,9 @@
-import { type Board, board } from "@vercel/board";
-import { local } from "@vercel/board/backend-local";
+import type { Board } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import { answerJob, postJob } from "../lib/board-jobs.ts";
 import { ANSWER_WAIT_LABEL, type JobSpec, RESUME_LABEL } from "../lib/jobs.ts";
 import { awaitAnswer } from "../worker/main.ts";
+import { testBoard } from "./fixtures/board.ts";
 
 const spec: JobSpec = {
   repo: "web",
@@ -22,7 +22,7 @@ let now: number;
 let sleeps: number;
 
 beforeEach(() => {
-  team = board({ backend: local({ memory: true }) });
+  team = testBoard();
   worker = team.as("claude");
   now = Date.parse("2026-11-29T03:00:00.000Z");
   sleeps = 0;

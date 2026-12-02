@@ -1,12 +1,12 @@
-import { type Board, board } from "@vercel/board";
-import { local } from "@vercel/board/backend-local";
+import type { Board } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import { listWishes, makeWish, WISHES_CHANNEL } from "../lib/wishes.ts";
+import { testBoard } from "./fixtures/board.ts";
 
 let team: Board;
 
 beforeEach(() => {
-  team = board({ backend: local({ memory: true }) });
+  team = testBoard();
 });
 
 const wish = {

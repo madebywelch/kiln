@@ -39,6 +39,7 @@ import {
   ANSWER_WAIT_LABEL,
   type Asker,
   decodeJob,
+  FAILED_STARTS_LABEL,
   INFERENCE_KIND,
   JOBS_CHANNEL,
   type JobSpec,
@@ -51,6 +52,7 @@ import {
   REPORT_PENDING,
   RESUME_LABEL,
   RESUMED_AT_LABEL,
+  RUN_LABELS,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
@@ -65,15 +67,26 @@ export const MACHINE_LABEL = { kiln: "worker" } as const;
 export const SNAPSHOTS_OFF_LABEL = { snapshots: "off" } as const;
 /** Board label counting the machines launched for a job; part of each launch's idempotency key. */
 export const LAUNCHES_LABEL = "launches";
-/** Board label counting the machines that never got a job's worker running. */
-export const FAILED_STARTS_LABEL = "failed_starts";
-/** What the last machine that failed to start a job's worker said: its setup error, or its worker's last error. */
-export const START_ERROR_LABEL = "start-error";
+export interface FailedStarts {
+  readonly count: number;
+  readonly error?: string;
+}
+
+export function failedStartsOf(labels: Readonly<Record<string, string>>): FailedStarts {
+  const match = /^(\d+)(?:: (.*))?$/s.exec(labels[FAILED_STARTS_LABEL] ?? "");
+  if (!match) return { count: 0 };
+  return { count: Number(match[1]), ...(match[2] ? { error: match[2] } : {}) };
+}
+
+export function encodeFailedStarts({ count, error }: FailedStarts): string {
+  return error ? `${count}: ${error}` : String(count);
+}
 /** Board label on a ready job held because the board refuses the workers' token: the notice that told its asker, or "held". */
 export const TOKEN_HELD_LABEL = "token-held";
 const TOKEN_HELD = "held";
 const TOKEN_REFUSED_WHY = "the board refuses the workers' token, so its worker can't claim the job";
-const START_ERROR_CHARS = 240;
+/** The most a failed start's error takes of its label: Board's 256 bytes, less the count before it. */
+const START_ERROR_BYTES = 240;
 export const MAX_FAILED_STARTS = 3;
 /** A machine whose job is still unclaimed after this long never got its worker running. */
 export const STARTUP_GRACE_MS = 10 * 60_000;
@@ -441,10 +454,11 @@ const shortId = (jobId: string) =>
     .replace(/[^a-zA-Z0-9]/g, "")
     .slice(0, 8);
 
-/** Fails a job kiln can't run, so its thread hears why instead of waiting. */
+/** Fails a job kiln can't run, so its thread hears why instead of waiting. It settles no run, so it clears RUN_LABELS. */
 async function failJob(team: Board, id: string, reason: string): Promise<void> {
   const claim = await team.tasks.claim(id, { lease: 60 });
   await claim.fail(reason);
+  await team.label(id, { unset: [...RUN_LABELS] });
   await team.label(id, { set: { [REPORT_LABEL]: REPORT_PENDING } });
 }
 
@@ -462,16 +476,16 @@ export async function launchMachine(
     log("machines.unconfigured", { job: job.id, problem: config });
     return {};
   }
-  const failedStarts = Number(job.labels[FAILED_STARTS_LABEL] ?? 0);
+  const failedStarts = failedStartsOf(job.labels);
   const reason =
     (projectsOf(config.deployment)[spec.repo]
       ? null
       : `${spec.repo} is no longer a repo or project in kiln.config.yaml`) ??
     harnessIssue(spec.harness, config) ??
-    (failedStarts >= MAX_FAILED_STARTS
-      ? `its worker machine failed to start ${failedStarts} times${
-          job.labels[START_ERROR_LABEL]
-            ? `; the last one said: ${job.labels[START_ERROR_LABEL]}`
+    (failedStarts.count >= MAX_FAILED_STARTS
+      ? `its worker machine failed to start ${failedStarts.count} times${
+          failedStarts.error
+            ? `; the last one said: ${failedStarts.error}`
             : ", and the last one logged no error"
         }`
       : null);
@@ -615,8 +629,18 @@ async function failedStartError(boat: Boat, machine: Machine): Promise<string | 
       .then(startError, () => undefined);
   }
   if (!said) return undefined;
-  const line = said.replace(/[\p{Cc}]+/gu, " ").trim();
-  return line.length > START_ERROR_CHARS ? `${line.slice(0, START_ERROR_CHARS - 1)}…` : line;
+  return clipBytes(said.replace(/[\p{Cc}]+/gu, " ").trim(), START_ERROR_BYTES);
+}
+
+/** The text cut to at most `max` UTF-8 bytes, ending in an ellipsis when it was cut. */
+export function clipBytes(text: string, max: number): string {
+  if (Buffer.byteLength(text) <= max) return text;
+  let kept = "";
+  for (const char of text) {
+    if (Buffer.byteLength(kept + char) > max - Buffer.byteLength("…")) break;
+    kept += char;
+  }
+  return `${kept}…`;
 }
 const since = (job: MessageView, label: string) => Date.parse(job.labels[label] ?? "") || undefined;
 const waitsForInference = (job: MessageView) =>
@@ -951,20 +975,13 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
           await team.label(jobId, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL] });
         }
         if (action.failedStart && job) {
-          const { [START_ERROR_LABEL]: _, ...rest } = job.labels;
-          const labels = {
-            ...rest,
-            [FAILED_STARTS_LABEL]: String(Number(job.labels[FAILED_STARTS_LABEL] ?? 0) + 1),
-            ...(said ? { [START_ERROR_LABEL]: said } : {}),
-          };
-          await team.label(jobId, {
-            set: {
-              [FAILED_STARTS_LABEL]: labels[FAILED_STARTS_LABEL],
-              ...(said ? { [START_ERROR_LABEL]: said } : {}),
-            },
-            ...(said ? {} : { unset: [START_ERROR_LABEL] }),
+          const failed = encodeFailedStarts({
+            count: failedStartsOf(job.labels).count + 1,
+            ...(said ? { error: said } : {}),
           });
-          if (jobs.has(jobId)) jobs.set(jobId, { ...job, labels });
+          await team.label(jobId, { set: { [FAILED_STARTS_LABEL]: failed } });
+          if (jobs.has(jobId))
+            jobs.set(jobId, { ...job, labels: { ...job.labels, [FAILED_STARTS_LABEL]: failed } });
           log("machines.start_failed", { job: jobId, machine: machine.id, error: said ?? null });
         }
       }

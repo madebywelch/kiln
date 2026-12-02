@@ -11,6 +11,7 @@ import {
   decodeJob,
   describeSelection,
   encodeJob,
+  FAILED_STARTS_LABEL,
   FULL_REPORT_FILE,
   INFERENCE_KIND,
   JOBS_CHANNEL,
@@ -27,7 +28,7 @@ import {
   RESUME_LABEL,
   type SlackOrigin,
 } from "./jobs.ts";
-import { FAILED_STARTS_LABEL, START_ERROR_LABEL } from "./machines.ts";
+import { failedStartsOf } from "./machines.ts";
 import { startWatching, WATCH_LABEL } from "./pull-watch.ts";
 import type { JobSecrets } from "./secrets.ts";
 
@@ -86,7 +87,7 @@ export function viewJob(root: MessageView): JobView {
     keptUntil: root.labels[KEPT_UNTIL_LABEL] ?? null,
     priority: root.labels[PRIORITY_LABEL] === PRIORITY_HIGH,
     secrets: spec.secrets ?? "none",
-    startError: root.labels[START_ERROR_LABEL] ?? null,
+    startError: failedStartsOf(root.labels).error ?? null,
   };
 }
 
@@ -189,7 +190,7 @@ export async function readJob(
 
 export async function cancelJob(team: Board, id: string, reason: string): Promise<JobView> {
   await team.tasks.cancel(id, reason);
-  await team.label(id, { unset: [REPORT_LABEL] });
+  await team.label(id, { unset: [...REPORT_LABELS] });
   const { message } = await team.thread(id, { limit: 1 });
   return viewJob(message);
 }
@@ -213,14 +214,7 @@ export async function retryJob(
   }
   const thread = await reportTo?.();
   await team.label(id, {
-    unset: [
-      REPORT_LABEL,
-      REPORT_RETRY_LABEL,
-      REPORT_AFTER_LABEL,
-      FAILED_STARTS_LABEL,
-      START_ERROR_LABEL,
-      KEPT_UNTIL_LABEL,
-    ],
+    unset: [...REPORT_LABELS, FAILED_STARTS_LABEL, KEPT_UNTIL_LABEL],
     ...(thread ? { set: { slack: `${thread.channelId}/${thread.threadTs}` } } : {}),
   });
   return viewJob(await team.tasks.reopen(id));
@@ -246,7 +240,7 @@ export async function answerJob(team: Board, id: string, answer: string): Promis
     throw new JobError(`job #${job.ref} waits for inference, not for an answer: it continues on its own`);
   }
   await team.reply(id, `Answer from Slack:\n\n${answer}`);
-  await team.label(id, { unset: [REPORT_LABEL] });
+  await team.label(id, { unset: [...REPORT_LABELS] });
   await team.tasks.unblock(id);
   return { ...job, state: "ready", question: null };
 }
@@ -263,6 +257,8 @@ export type DeliverReport = (
 /** How many times a report whose turn failed was handed to the agent again, and when the next try may run. */
 export const REPORT_RETRY_LABEL = "report-retry";
 export const REPORT_AFTER_LABEL = "report-after";
+/** A report's labels, cleared together whenever it is delivered or no longer due. */
+export const REPORT_LABELS: readonly string[] = [REPORT_LABEL, REPORT_RETRY_LABEL, REPORT_AFTER_LABEL];
 /** A day of retries at most: 1, 2, 4, 8, 16, then every 30 minutes. */
 export const MAX_REPORT_RETRIES = 50;
 
@@ -334,12 +330,12 @@ export async function sweepReports(
       try {
         job = viewJob(message);
       } catch {
-        await team.label(id, { unset: [REPORT_LABEL] });
+        await team.label(id, { unset: [...REPORT_LABELS] });
         result.skipped.push(id);
         continue;
       }
       if (job.state === "canceled") {
-        await team.label(id, { unset: [REPORT_LABEL] });
+        await team.label(id, { unset: [...REPORT_LABELS] });
         result.skipped.push(id);
         continue;
       }
@@ -377,11 +373,8 @@ export async function sweepReports(
         job.origin && job.kind === "change" && job.state === "completed"
           ? startWatching(job.result, now)
           : undefined;
-      await team.label(id, {
-        unset: [REPORT_LABEL],
-        ...(watch ? { set: { [WATCH_LABEL]: watch } } : {}),
-        if: { [REPORT_LABEL]: REPORT_PENDING },
-      });
+      await team.label(id, { unset: [...REPORT_LABELS], if: { [REPORT_LABEL]: REPORT_PENDING } });
+      if (watch) await team.label(id, { set: { [WATCH_LABEL]: watch } });
       result.delivered.push(id);
     } catch (error) {
       result.failed.push({ id, error: error instanceof Error ? error.message : String(error) });
@@ -450,7 +443,7 @@ export async function resumeAfterSecrets(
   if (job.state !== "blocked" || !job.secretsNeeded?.length) return undefined;
   const missing = job.secretsNeeded.filter((name) => !repoSecrets.includes(name));
   if (missing.length > 0) return { resumed: false, missing };
-  await team.label(id, { unset: [NEEDS_SECRETS_LABEL, REPORT_LABEL] });
+  await team.label(id, { unset: [NEEDS_SECRETS_LABEL, ...REPORT_LABELS] });
   await team.tasks.unblock(id);
   return { resumed: true, missing: [] };
 }

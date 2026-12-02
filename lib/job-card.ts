@@ -10,19 +10,15 @@
  * can still change also carries CARD_LIVE_LABEL: the job-cards schedule redraws those every minute, and kiln's
  * own job actions redraw at once. A card stops being live only when a redraw finds its final state already
  * drawn, so an older redraw that lands after the final one is undone by the next sweep instead of staying.
+ * Then both labels go: a job holds at most 16 labels (lib/jobs.ts, MAX_JOB_LABELS), and a finished card
+ * needs none.
  */
 
 import { createHash } from "node:crypto";
 import type { Board, MessageView } from "@vercel/board";
 import { type JobView, viewJob } from "./board-jobs.ts";
 import { JOBS_CHANNEL, JobError, REPORT_LABEL, REPORT_PENDING } from "./jobs.ts";
-import {
-  FAILED_STARTS_LABEL,
-  LAUNCHES_LABEL,
-  type Log,
-  MAX_FAILED_STARTS,
-  TOKEN_HELD_LABEL,
-} from "./machines.ts";
+import { failedStartsOf, LAUNCHES_LABEL, type Log, MAX_FAILED_STARTS, TOKEN_HELD_LABEL } from "./machines.ts";
 import {
   decodeEnded,
   decodeWatch,
@@ -129,7 +125,7 @@ function jobRow(job: MessageView, view: JobView): Row {
         });
       if (view.workKept) return row("Resuming its kept work", "in_progress");
       if (Number(labels[LAUNCHES_LABEL] ?? 0) > 0) {
-        const failed = Number(labels[FAILED_STARTS_LABEL] ?? 0);
+        const failed = failedStartsOf(labels).count;
         return row(
           "Starting a machine",
           "in_progress",
@@ -405,7 +401,7 @@ export async function showJobCard(deps: CardDeps, job: MessageView): Promise<Car
   const live = job.labels[CARD_LIVE_LABEL] !== undefined;
   if (card.digest === place.digest) {
     if (card.final && live) {
-      await deps.team.label(job.id, { unset: [CARD_LIVE_LABEL] });
+      await deps.team.label(job.id, { unset: [CARD_LABEL, CARD_LIVE_LABEL] });
       return "settled";
     }
     if (!card.final && !live) await deps.team.label(job.id, { set: { [CARD_LIVE_LABEL]: LIVE } });

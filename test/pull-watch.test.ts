@@ -1,5 +1,4 @@
-import { type Board, board } from "@vercel/board";
-import { local } from "@vercel/board/backend-local";
+import type { Board } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import { postJob, sweepReports } from "../lib/board-jobs.ts";
 import { PULL_REQUEST_EVENTS, pullRequestEvents } from "../lib/config.ts";
@@ -22,6 +21,7 @@ import {
   WATCH_LABEL,
   type Watched,
 } from "../lib/pull-watch.ts";
+import { testBoard } from "./fixtures/board.ts";
 
 const NOW = Date.parse("2026-11-28T12:00:00.000Z");
 const SEEN = Math.floor(NOW / 1000);
@@ -489,7 +489,7 @@ describe("sweepPullRequests", () => {
   const labels = async (id: string) => (await team.thread(id, { limit: 1 })).message.labels;
 
   beforeEach(() => {
-    team = board({ backend: local({ memory: true }) });
+    team = testBoard();
     pulls = new Map();
     restacks = [];
     restackOutcome = { kind: "moved" };

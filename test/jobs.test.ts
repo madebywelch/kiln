@@ -14,6 +14,7 @@ import {
   jobBranch,
   jobBranchTaken,
   jobRef,
+  jobTitle,
   resolveSelection,
 } from "../lib/jobs.ts";
 
@@ -221,16 +222,36 @@ describe("encodeJob and decodeJob", () => {
     expect(encoded.labels).toMatchObject({
       kiln: "job",
       repo: "web",
-      harness: "claude",
+      runs: `claude/${spec.effort}/${spec.model}`,
       slack: "C0123/1731712345.000100",
     });
+    expect(encoded.text).toBe(`## ${spec.title}\n\n${spec.brief}`);
+    for (const name of ["title", "harness", "effort", "model"])
+      expect(encoded.labels).not.toHaveProperty(name);
     expect(decodeJob(encoded)).toEqual({ ...spec, secrets: "none" });
+  });
+
+  it("reads a job from before its title moved into its text and its selection into one label", () => {
+    const { runs: _runs, ...rest } = encodeJob(spec).labels;
+    const legacy = {
+      text: spec.brief,
+      labels: { ...rest, title: spec.title, harness: "claude", effort: spec.effort, model: spec.model ?? "" },
+    };
+    expect(decodeJob(legacy)).toEqual({ ...spec, secrets: "none" });
+    expect(jobTitle(legacy)).toBe(spec.title);
+  });
+
+  it("keeps a model's own slashes in its runs label", () => {
+    const encoded = encodeJob({ ...spec, model: "anthropic/claude-opus-5-5" });
+    expect(encoded.labels.runs).toBe(`claude/${spec.effort}/anthropic/claude-opus-5-5`);
+    expect(decodeJob(encoded).model).toBe("anthropic/claude-opus-5-5");
+    expect(() => encodeJob({ ...spec, model: "two words" })).toThrow(/no spaces/);
   });
 
   it("round-trips a job without a model or an origin", () => {
     const bare = { ...spec, model: undefined, origin: undefined };
     const encoded = encodeJob(bare);
-    expect(encoded.labels.model).toBeUndefined();
+    expect(encoded.labels.runs).toBe(`claude/${spec.effort}`);
     expect(encoded.labels.slack).toBeUndefined();
     expect(decodeJob(encoded)).toEqual({ ...bare, secrets: "none" });
   });
@@ -315,16 +336,21 @@ describe("encodeJob and decodeJob", () => {
 
   it("runs a job started on Codex, which kiln no longer runs, on Pi", () => {
     const { text, labels } = encodeJob(spec);
-    expect(decodeJob({ text, labels: { ...labels, harness: "codex" } }).harness).toBe("pi");
-    expect(() => decodeJob({ text, labels: { ...labels, harness: "constructor" } })).toThrow(
+    expect(decodeJob({ text, labels: { ...labels, runs: "codex/high" } }).harness).toBe("pi");
+    const { runs: _runs, ...legacy } = labels;
+    expect(decodeJob({ text, labels: { ...legacy, harness: "codex", effort: "high" } }).harness).toBe("pi");
+    expect(() => decodeJob({ text, labels: { ...labels, runs: "constructor/high" } })).toThrow(
       /harness=constructor/,
     );
   });
 
   it("refuses labels outside the contract", () => {
     const { text, labels } = encodeJob(spec);
-    expect(() => decodeJob({ text, labels: { ...labels, harness: "cursor" } })).toThrow(/harness=cursor/);
-    expect(() => decodeJob({ text, labels: { ...labels, effort: "extreme" } })).toThrow(/effort=extreme/);
+    expect(() => decodeJob({ text, labels: { ...labels, runs: "cursor/high" } })).toThrow(/harness=cursor/);
+    expect(() => decodeJob({ text, labels: { ...labels, runs: "claude/extreme" } })).toThrow(
+      /effort=extreme/,
+    );
+    expect(() => decodeJob({ text: "no heading", labels })).toThrow(/heading/);
     expect(() => decodeJob({ text, labels: { ...labels, slack: "C0123" } })).toThrow(/malformed/);
     const { repo: _repo, ...noRepo } = labels;
     expect(() => decodeJob({ text, labels: noRepo })).toThrow(/repo is missing/);

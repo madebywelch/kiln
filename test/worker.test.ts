@@ -3,8 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Board, board, type ClaimedTask } from "@vercel/board";
-import { local } from "@vercel/board/backend-local";
+import type { Board, ClaimedTask } from "@vercel/board";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { answerJob, postJob, readJob } from "../lib/board-jobs.ts";
 import type { McpServer, RepoConfig } from "../lib/deployment.ts";
@@ -12,13 +11,17 @@ import {
   ANSWER_WAIT_LABEL,
   artifactPath,
   BRANCH_LABEL,
+  FAILED_STARTS_LABEL,
   FULL_REPORT_FILE,
   INFERENCE_KIND,
   JOBS_CHANNEL,
   type JobSpec,
   jobRef,
+  MAX_JOB_LABELS,
   REPORT_LABEL,
   RESUME_LABEL,
+  RESUMED_AT_LABEL,
+  RUN_LABELS,
   STACKED_ON_LABEL,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
@@ -54,6 +57,7 @@ import {
   sinceLastRun,
 } from "../worker/job.ts";
 import { type Mask, secretMask } from "../worker/mask.ts";
+import { testBoard } from "./fixtures/board.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-harness.mjs");
 const registry: Record<string, RepoConfig> = { web: { github: "acme/web", description: "the website" } };
@@ -97,7 +101,7 @@ beforeEach(async () => {
   git(["commit", "--quiet", "-m", "init"], seed);
   git(["push", "--quiet", "origin", "HEAD:main"], seed);
 
-  team = board({ backend: local({ memory: true }) });
+  team = testBoard();
   worker = team.as("claude-1");
   pullRequests = [];
 });
@@ -141,6 +145,7 @@ interface RunOptions {
   promptCacheTtl?: "5m" | "1h";
   /** What GitHub says of the pull request a stacked job stacks on. Default: open, on main. */
   pullRequestState?: PullRequestState;
+  events?: { event: string; fields: Record<string, unknown> }[];
 }
 
 interface Record_ {
@@ -191,7 +196,7 @@ async function work(
     pullRequestState: options.pullRequestState ?? (async () => ({ state: "open", base: "main" })),
     timeoutMs: options.timeoutMs ?? 30_000,
     signal: options.signal ?? new AbortController().signal,
-    log: () => {},
+    log: (event, fields = {}) => options.events?.push({ event, fields }),
     branchOwner: "octo",
     registry: options.registry ?? registry,
     ...(options.harnessEnv ? { harnessEnv: options.harnessEnv } : {}),
@@ -276,6 +281,36 @@ describe("failure paths", () => {
     const root = await rootOf(job.id);
     expect(root.task?.state).toBe("claimed");
     expect(root.labels[REPORT_LABEL]).toBeUndefined();
+  });
+
+  it("clears what belonged to the run when it settles: a spent priority, its failed starts, its last resume", async () => {
+    const job = await postJob(team, { ...spec, priority: true });
+    await team.label(job.id, {
+      set: { [FAILED_STARTS_LABEL]: "2: setup: npm exploded", [RESUMED_AT_LABEL]: new Date().toISOString() },
+    });
+    await work({ mode: "change" });
+    const { labels } = await rootOf(job.id);
+    for (const name of RUN_LABELS) expect(labels).not.toHaveProperty(name);
+    expect(labels[REPORT_LABEL]).toBe("pending");
+  });
+
+  it("settles a finished run when the board refuses its labels, so the job doesn't run again", async () => {
+    const job = await postJob(team, { ...spec, kind: "investigate" });
+    const held = Object.keys((await rootOf(job.id)).labels).filter((name) => !name.startsWith("board."));
+    const room = MAX_JOB_LABELS - held.length - 1;
+    const filler = Array.from({ length: room }, (_, index) => [`filler-${index}`, "x"]);
+    await team.label(job.id, { set: Object.fromEntries(filler) });
+    const events: { event: string; fields: Record<string, unknown> }[] = [];
+    const { outcome } = await work({ mode: "nothing", events });
+    expect(outcome.kind).toBe("completed");
+    const settled = await rootOf(job.id);
+    expect(settled.task?.state).toBe("completed");
+    expect(settled.labels[REPORT_LABEL]).toBeUndefined();
+    expect(events).toContainEqual({
+      event: "job.labels_refused",
+      fields: expect.objectContaining({ task: job.id, labels: [REPORT_LABEL] }),
+    });
+    expect(events.map((entry) => entry.event)).not.toContain("job.settle_failed");
   });
 
   it("hands a job back to the queue on shutdown", async () => {
