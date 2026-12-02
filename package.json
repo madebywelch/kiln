@@ -29,7 +29,7 @@
     "@vercel/connect": "^2.9.6",
     "@vercel/sandbox": "4.0.0",
     "ai": "^7.0.179",
-    "eve": "1.6.0",
+    "eve": "1.6.1",
     "libsodium-wrappers": "0.7.15",
     "zod": "^4.6.7"
   },
