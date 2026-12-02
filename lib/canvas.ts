@@ -11,6 +11,20 @@ export function canvasId(ref: string): string | undefined {
   return /\/docs\/[A-Z0-9]+\/(F[A-Z0-9]{6,})/.exec(trimmed)?.[1];
 }
 
+/**
+ * The canvas behind a mention typed into one, and the app it mentioned. Slack sends that mention as an
+ * `app_mention` saying only "<@app> was mentioned in a canvas", in a conversation whose ID is the canvas's with
+ * `C` for `F` (docs/field-notes.md, Slack).
+ */
+export function canvasMentioned(
+  text: string,
+  channelId: string,
+): { readonly canvas: string; readonly app: string } | undefined {
+  const app = /^<@([A-Z0-9]+)> was mentioned in a canvas$/.exec(text.trim())?.[1];
+  if (!app || !/^C[A-Z0-9]{6,}$/.test(channelId)) return undefined;
+  return { canvas: `F${channelId.slice(1)}`, app };
+}
+
 /** Whether a file Slack lists is a canvas: Slack files canvases as `quip` documents. */
 export function isCanvasFile(file: { readonly filetype?: unknown; readonly mimetype?: unknown }): boolean {
   return (
@@ -86,7 +100,9 @@ const INLINE: Readonly<Record<string, string>> = {
 
 /**
  * Canvas HTML as Markdown: headings, paragraphs, bulleted, numbered, and checklist items (nested), tables,
- * quotes, code, links, and bold, italic, and struck text. Anything else keeps its text and loses its markup.
+ * quotes, code, links, mentions of people, and bold, italic, and struck text. Anything else keeps its text and
+ * loses its markup. A mention comes back as the `![](@U0123ABCD)` the canvas tools write, so changing a section
+ * keeps it.
  */
 export function canvasMarkdown(html: string): string {
   const body = html.replace(/<(head|style|script)\b[\s\S]*?<\/\1\s*>/gi, "");
@@ -200,5 +216,6 @@ export function canvasMarkdown(html: string): string {
     .map((line) => line.replace(/[ \t]+$/, ""))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
+    .replace(/(?<!!)\[@([UW][A-Z0-9]{6,})\](?!\()/g, "![](@$1)")
     .trim();
 }

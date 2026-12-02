@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasId, canvasIdsIn, canvasMarkdown, isCanvasFile } from "../lib/canvas.ts";
+import { canvasId, canvasIdsIn, canvasMarkdown, canvasMentioned, isCanvasFile } from "../lib/canvas.ts";
 
 describe("naming a canvas", () => {
   it("takes an ID or a link to one", () => {
@@ -7,6 +7,20 @@ describe("naming a canvas", () => {
     expect(canvasId(" https://acme.slack.com/docs/T0123ABC/F0456DEFG ")).toBe("F0456DEFG");
     expect(canvasId("https://acme.slack.com/archives/C0123/p1700000000000100")).toBeUndefined();
     expect(canvasId("roadmap")).toBeUndefined();
+  });
+
+  it("finds the canvas behind a mention typed into one, and nothing else", () => {
+    expect(canvasMentioned("<@U0BOT1234> was mentioned in a canvas", "C0CANVAS01")).toEqual({
+      canvas: "F0CANVAS01",
+      app: "U0BOT1234",
+    });
+    expect(canvasMentioned(" <@U0BOT1234> was mentioned in a canvas\n", "C0CANVAS01")?.canvas).toBe(
+      "F0CANVAS01",
+    );
+    expect(canvasMentioned("<@U0BOT1234> was mentioned in a canvas", "D0CANVAS01")).toBeUndefined();
+    expect(canvasMentioned("<@U0BOT1234> was mentioned in a canvas, see?", "C0CANVAS01")).toBeUndefined();
+    expect(canvasMentioned("<@U0BOT1234> can you read the canvas?", "C0CANVAS01")).toBeUndefined();
+    expect(canvasMentioned("<@U0BOT1234|bot> was mentioned in a canvas", "C0CANVAS01")).toBeUndefined();
   });
 
   it("tells a canvas from other files", () => {
@@ -103,6 +117,18 @@ if (x &lt; 2) go();</code></pre>
         "",
         "Use `pnpm check`.",
       ].join("\n"),
+    );
+  });
+
+  it("reads a mention of a person back as the Markdown that writes one, so an edit keeps it", () => {
+    expect(canvasMarkdown("<p><a>@U0BOT1234</a> can you read this line?</p>")).toBe(
+      "![](@U0BOT1234) can you read this line?",
+    );
+    expect(canvasMarkdown("<p>[@W0ENTERP1] and [@U0BOT1234]</p>")).toBe(
+      "![](@W0ENTERP1) and ![](@U0BOT1234)",
+    );
+    expect(canvasMarkdown("<p>[@ana] and [@U0BOT1234](https://acme.example)</p>")).toBe(
+      "[@ana] and [@U0BOT1234](https://acme.example)",
     );
   });
 

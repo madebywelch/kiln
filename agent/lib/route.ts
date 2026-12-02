@@ -5,6 +5,7 @@
 
 import type { SessionHistoryMessage } from "eve/channels";
 import type { defaultSlackAuth, SlackMentionResult } from "eve/channels/slack";
+import { canvasMentioned } from "../../lib/canvas.ts";
 
 export const THREAD_GUIDANCE =
   "You are part of this Slack thread, so you see replies people send each other. This reply doesn't " +
@@ -14,6 +15,22 @@ export const CHANNEL_GUIDANCE =
   "This message was posted in a channel you are in, without mentioning you. The messages before it are " +
   "in your history. Take part only if you are spoken to by name, or you have something specific and " +
   "useful to add; otherwise call `no_reply`.";
+
+/**
+ * What a mention typed into a canvas asks of the agent. Slack sends none of the words and refuses replies in
+ * the canvas's conversation, and each mention starts its own session, so the canvas itself records which
+ * mentions are answered.
+ */
+export function canvasGuidance(canvas: string, app: string): string {
+  return (
+    `Someone typed a mention of you into canvas ${canvas}. Slack sends only this notice, never their words, and ` +
+    "refuses messages in this conversation. Read the canvas with `canvas_read` and find the line with " +
+    `\`![](@${app})\`; none means they took it out. Do what the line asks, in the canvas when it wants a change ` +
+    "there, then take your mention out of the line (or the whole line, if it was only the request), so the " +
+    "mentions left are the ones not yet answered. Answer with `slack_post`: in a DM to the sender (`channel_id` " +
+    "set to their user ID), or in the canvas's channel when everyone there needs it."
+  );
+}
 
 /**
  * Whether a message is marked as people talking among themselves: it starts with `aside:` or `!aside`, after
@@ -27,6 +44,7 @@ export interface RouteInput {
   readonly fromBot: boolean;
   /** The message's text, as Slack sent it. */
   readonly text: string;
+  readonly channelId: string;
   readonly topLevel: boolean;
   readonly directMessage: boolean;
   readonly mentioned: boolean;
@@ -44,6 +62,7 @@ export type RouteReason =
   | "bot"
   | "aside"
   | "edit"
+  | "canvas-mention"
   | "addressed"
   | "followed-thread"
   | "unfollowed-thread"
@@ -60,6 +79,13 @@ export async function route(input: RouteInput): Promise<RouteDecision> {
   if (input.fromBot) return { result: null, reason: "bot" };
   if (isAside(input.text)) return { result: null, reason: "aside" };
   if (input.edit) return { result: { auth, status: "deferred", guidance: THREAD_GUIDANCE }, reason: "edit" };
+
+  const canvas = input.mentioned ? canvasMentioned(input.text, input.channelId) : undefined;
+  if (canvas)
+    return {
+      result: { auth, guidance: canvasGuidance(canvas.canvas, canvas.app) },
+      reason: "canvas-mention",
+    };
 
   if (input.mentioned || input.directMessage) {
     const result = input.topLevel ? { auth, history: await input.history() } : { auth };
@@ -96,6 +122,7 @@ export function withRoute(
  * Whether a failed turn tells the thread. Only when a person spoke to the agent: a mention, a DM, or a reply in
  * a thread it is part of. A message it overheard, an edit, or a turn a schedule started (a job's report, a
  * check-back) fails quietly, in the log: when inference is down, every one of them would otherwise post an error.
+ * So does a mention typed into a canvas: Slack refuses posts in its conversation.
  */
 export function announcesFailure(turn: { readonly scheduled: boolean; readonly route: unknown }): boolean {
   return !turn.scheduled && (turn.route === "addressed" || turn.route === "followed-thread");

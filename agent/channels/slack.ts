@@ -43,6 +43,7 @@ export default slackChannel({
     const { result, reason } = await route({
       fromBot: message.author?.isBot !== false,
       text: message.text,
+      channelId: message.channelId,
       topLevel,
       directMessage: message.raw.channel_type === "im",
       mentioned: ctx.isBotMentioned(),
@@ -64,6 +65,7 @@ export default slackChannel({
     );
     if (!result) return null;
     const routed = withRoute(result, reason);
+    if (reason === "canvas-mention") return routed;
     const where = await conversationContext(message.channelId, message.teamId);
     return where ? { ...routed, context: [...(routed.context ?? []), where] } : routed;
   },

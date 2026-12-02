@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   announcesFailure,
   CHANNEL_GUIDANCE,
+  canvasGuidance,
   isAside,
   ROUTE_ATTRIBUTE,
   type RouteInput,
@@ -19,6 +20,7 @@ function input(overrides: Partial<RouteInput> = {}): RouteInput & { calls: strin
     calls,
     fromBot: false,
     text: "should we theme the site for christmas?",
+    channelId: "C0123ABCD",
     topLevel: true,
     directMessage: false,
     mentioned: false,
@@ -85,6 +87,25 @@ describe("route", () => {
     const i = input({ mentioned: true, topLevel: false });
     expect((await route(i)).result).toEqual({ auth });
     expect(i.calls).toEqual([]);
+  });
+
+  it("sends a mention typed into a canvas to that canvas, with no channel history it can't have", async () => {
+    const i = input({
+      mentioned: true,
+      text: "<@U0BOT1234> was mentioned in a canvas",
+      channelId: "C0CANVAS01",
+    });
+    expect(await route(i)).toEqual({
+      result: { auth, guidance: canvasGuidance("F0CANVAS01", "U0BOT1234") },
+      reason: "canvas-mention",
+    });
+    expect(i.calls).toEqual([]);
+    expect(canvasGuidance("F0CANVAS01", "U0BOT1234")).toContain("`![](@U0BOT1234)`");
+  });
+
+  it("treats the canvas notice's words as an ordinary message when Slack didn't mark them a mention", async () => {
+    const i = input({ text: "<@U0BOT1234> was mentioned in a canvas", channelId: "C0CANVAS01" });
+    expect((await route(i)).reason).toBe("ambient");
   });
 
   it("follows a thread the agent is part of, quietly, and lets it choose to stay out", async () => {
@@ -158,6 +179,7 @@ describe("failed turns", () => {
     expect(announcesFailure({ scheduled: false, route: "followed-thread" })).toBe(true);
     expect(announcesFailure({ scheduled: false, route: "ambient" })).toBe(false);
     expect(announcesFailure({ scheduled: false, route: "edit" })).toBe(false);
+    expect(announcesFailure({ scheduled: false, route: "canvas-mention" })).toBe(false);
     expect(announcesFailure({ scheduled: false, route: undefined })).toBe(false);
     expect(announcesFailure({ scheduled: true, route: "addressed" })).toBe(false);
   });

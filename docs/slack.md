@@ -83,9 +83,10 @@ After changing scopes or events, reinstall the app from **Install App**.
 | A reply in a thread the agent is not part of | Doesn't see it, unless mentioned. `slack_history` can read the thread later. |
 | A top-level message in a channel the agent is in | A decision model screens it (fails open). If it passes, the agent sees it with the channel's recent messages and takes part only if it has something useful to add. Its name in the text, or an audio attachment, skips the screen. |
 | A message that starts with `aside:` or `!aside`, after any mentions | Never sees it as a turn, wherever it is: people talking among themselves in a thread the agent follows cost nothing and get no reply. It can still read it later in the thread's history. "Aside from that, ..." is an ordinary message. |
+| A mention typed into a canvas's text | Answered. Slack sends only "was mentioned in a canvas", from a conversation no one sees and the app can't post in, so kiln tells the agent which canvas it was (the conversation's ID with `F` for `C`): it reads the canvas, does what the line mentioning it asks, takes its mention out of that line so the mentions left are the ones not yet answered, and answers the sender in a DM. A failed turn stays quiet, since there is nowhere to say so. |
 | A message from a bot or app, such as an alert a monitoring tool posts | Ignored, including in channels the agent is in: nothing outside Slack can start a turn except kiln's own schedules. |
 
-Every message that reaches the agent carries the conversation's name, such as "#guaca" or "a direct message", looked up once per channel with `conversations.info` (`channels:read`, `groups:read`). eve itself passes only the channel's ID, and a channel named after a project tells the agent which project a message is about.
+Every message that reaches the agent, except a canvas mention, carries the conversation's name, such as "#guaca" or "a direct message", looked up once per channel with `conversations.info` (`channels:read`, `groups:read`). eve itself passes only the channel's ID, and a channel named after a project tells the agent which project a message is about.
 
 A silent turn leaves no trace in Slack: no status, no reply. Screening decisions are logged as `ambient.screen` with the probability and outcome, never the text.
 
@@ -117,7 +118,8 @@ The agent keeps Slack canvases: documents that open as tabs at the top of a chan
 
 - `canvas_create` makes one as a tab in a conversation (this one by default) and returns its ID and link. `canvas_list` lists a conversation's canvases: its tabs and those shared in it. `canvas_read` reads one as Markdown. `canvas_edit` rewrites one whole, adds to its start or end, inserts, replaces, or deletes one section (a heading, paragraph, list, or table, found by text it contains), or renames it.
 - They need the `canvases:read` and `canvases:write` scopes, in the manifest above; an app made before canvases needs them added and a reinstall. Without them each tool says so instead of failing silently. Reading also uses `files:read`.
-- Slack has no method that returns a canvas's content. `canvas_read` downloads the canvas's file, which is HTML, with the bot token (only ever to a `slack.com` host), and turns it back into the Markdown the tools write (`lib/canvas.ts`). Formatting that Markdown can't hold is read as plain text.
+- Slack has no method that returns a canvas's content. `canvas_read` downloads the canvas's file, which is HTML, with the bot token (only ever to a `slack.com` host), and turns it back into the Markdown the tools write (`lib/canvas.ts`), a mention of a person included. Formatting that Markdown can't hold is read as plain text.
+- Typing a mention of the app into a canvas asks it for something; see the table above. A mention in a comment on a canvas is unchecked.
 - The app can change a canvas only where it may write: one it made, a channel's canvas in a channel it is in, or one shared with it for editing.
 - On Slack's free plan, each channel has one canvas tab and there are no standalone canvases.
 
