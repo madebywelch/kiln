@@ -3,7 +3,7 @@ import { z } from "zod";
 import { resolveJobId, retryJob } from "../../lib/board-jobs.ts";
 import { discardKeptMachine } from "../../lib/machines.ts";
 import { team } from "../lib/board.ts";
-import { JOB_CARD, refreshCard } from "../lib/job-cards.ts";
+import { refreshCard } from "../lib/job-cards.ts";
 import { boatClient, launchNow } from "../lib/machines.ts";
 import { reportsTo, reportThread, slackHere } from "../lib/slack.ts";
 
@@ -54,14 +54,13 @@ export default defineTool({
         : undefined,
     );
     await launchNow();
-    const card = await refreshCard(id, { post: true });
+    await refreshCard(id);
     return {
       job: `#${job.ref}`,
       state: job.state,
       runsOn: job.runsOn,
       continues: job.workKept ? "from its kept work" : "from the start",
       reportsTo: reportsTo(job.origin, here),
-      ...(card === "posted" ? { card: JOB_CARD } : {}),
     };
   },
 });

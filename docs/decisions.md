@@ -48,6 +48,7 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 
 ## Showing work in Slack
 
+- kiln stopped posting job cards drawn as Slack's `plan` block. Slack built that block for an agent's steps during a turn, so beside the thread status above the composer it read as the agent being busy a second time, not as the state of a job that outlives the turn. A job's place in chat should be an object people recognize as the job: a Slack Work Object, when it is built.
 - A job's progress is a card that code draws from the job's board task and edits in place, not messages the model writes. Each model turn costs money and a minute or more, and what it posts scrolls away; the card costs neither and stays where the job started. The model keeps what needs judgment: what came of the job, and whether a pull request update needs anyone.
 - The card is drawn from the task alone, so the same task always draws the same card. Its redraws are idempotent and come from one schedule plus kiln's own actions, instead of a hook at every place a job changes: a worker, the machine schedule, a person, and GitHub all change jobs, and a hook missed is a card stuck.
 - How a watched pull request ended is a label (`pulls-ended`), because watching ends when it merges and the card is drawn from labels. GitHub is asked once a minute by the pull request watcher, never by the card.

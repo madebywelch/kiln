@@ -27,7 +27,6 @@ import {
 import { JOB_SECRETS } from "../../lib/secrets.ts";
 import { team } from "../lib/board.ts";
 import { drive } from "../lib/drive.ts";
-import { JOB_CARD, refreshCard } from "../lib/job-cards.ts";
 import { launchNow } from "../lib/machines.ts";
 import { reportsTo, reportThread, slackHere } from "../lib/slack.ts";
 
@@ -219,9 +218,7 @@ export default defineDynamic(() => {
         },
         files,
       );
-      const card = await refreshCard(job.id, { post: true });
       await launchNow();
-      if (card === "posted") await refreshCard(job.id);
       return {
         job: `#${job.ref}`,
         state: job.state,
@@ -234,7 +231,6 @@ export default defineDynamic(() => {
           : {}),
         ...(stackedOn ? { stackedOn: `#${stackedOn.number} (${stackedOn.branch})` } : {}),
         ...(files.length ? { files: files.map((file) => file.name) } : {}),
-        ...(card === "posted" ? { card: JOB_CARD } : {}),
       };
     },
   });

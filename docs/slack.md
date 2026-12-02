@@ -105,13 +105,11 @@ Every top-level message in a busy channel costs one screening call, and the ones
 
 ## Job cards
 
-Every job started from Slack gets a card in its thread: one message that shows where the job is, kept current by code, not written by the model (`lib/job-card.ts`).
+kiln no longer posts job cards. From 2026-12-01, for a few hours, `start_job` posted one in each job's thread: Slack's `plan` block, drawn by code from the job's board task and edited in place as the job queued, worked, and settled, with a row per pull request for its CI (`lib/job-card.ts`). In Slack it read as a second sign that the agent itself was busy, beside the thread status above the composer, not as the job's own state. Its replacement is a job shown as a Slack Work Object, a task card that opens Slack's side panel; it isn't built yet.
 
-- It is Slack's `plan` block, which Slack shows collapsed to its title, so the title leads with the job's state (`Working · #b799fe5c Add a christmas theme`). Expanded, it has a row for the job (Queued, Starting a machine, Working, Waiting for an answer, Paused for secrets, Waiting for inference, Done, Failed, Canceled) and, once a change job finishes, a row per pull request with its CI, any conflict, and whether it merged or closed. Below it, the repo, kind, harness, model, effort, and who asked. A Slack that refuses plan blocks gets the same card as a plain section (`job_card.plan_refused` in the logs).
-- Its buttons act at once, without a model turn: **Answer** opens a form whose answer goes to the job as `answer_job` sends one, and the answer is quoted in the thread; **Retry** reruns a failed job. There is no Cancel: people ask the agent to cancel. Anyone who can see the card may use them, as anyone may ask the agent to. They go through `/slack/interactivity` (`agent/lib/job-card-actions.ts`), so they need `SLACK_SIGNING_SECRET`, as the secret form does.
-- `start_job` and `retry_job` post it. The `job-cards` schedule redraws each live card once a minute, and kiln's job tools and the card's own buttons redraw it at once. A redraw edits the message only when what it shows changed, so an edit notifies nobody and a quiet job costs nothing.
-- The job's labels hold the state: `card` is where the card is and a digest of what it shows, and `card-live` marks a card that can still change. A card stays live until its job settled, its report was delivered, and its pull requests stopped being watched, and then until one more redraw finds that final state already drawn, so an older redraw that lands late is put right.
-- A card someone deletes is forgotten (`job_card.gone`), not posted again. Jobs started before cards existed have none.
+- The cards already posted keep being redrawn until their jobs finish: the `job-cards` schedule redraws each job labeled `card-live` once a minute, and kiln's job tools redraw at once. A redraw edits the message only when what it shows changed, so an edit notifies nobody.
+- Their buttons still work: **Answer** opens a form whose answer goes to the job as `answer_job` sends one, quoted in the thread, and **Retry** reruns a failed job. They go through `/slack/interactivity` (`agent/lib/job-card-actions.ts`). There is no Cancel: people ask the agent to cancel, and a click on an older card's Cancel does nothing.
+- The job's labels hold the state: `card` is where the card is and a digest of what it shows, and `card-live` marks a card that can still change. A card someone deletes is forgotten (`job_card.gone`).
 
 ## Canvases
 

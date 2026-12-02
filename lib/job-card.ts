@@ -3,6 +3,9 @@
  * board task and edited in place as the task changes. Following a job costs no model turn and posts nothing
  * new; the agent still tells the thread what came of a job in its own words.
  *
+ * kiln no longer posts new cards: drawn as Slack's plan block, a card read as the agent's own activity rather
+ * than the job's. The cards already posted are redrawn here until their jobs finish.
+ *
  * The card's place and a digest of what it last showed are a label on the job (CARD_LABEL). A job whose card
  * can still change also carries CARD_LIVE_LABEL: the job-cards schedule redraws those every minute, and kiln's
  * own job actions redraw at once. A card stops being live only when a redraw finds its final state already
@@ -355,16 +358,19 @@ const REFUSED_BLOCKS = new Set(["invalid_blocks", "invalid_blocks_format"]);
 /** The Slack workspace a job's asker is in, for a deployment that serves several. */
 const teamOf = (view: JobView) => view.origin?.asker?.issuer?.replace(/^slack:/, "") || undefined;
 
-/** Posts or updates the card with its plan block, or as plain blocks when Slack refuses that. */
+/** Updates the card with its plan block, or as plain blocks when Slack refuses that. */
 async function sendCard(
   deps: CardDeps,
-  operation: "chat.postMessage" | "chat.update",
-  body: Record<string, unknown>,
+  place: CardPlace,
   card: JobCard,
   teamId: string | undefined,
 ): Promise<Record<string, unknown>> {
   const send = (blocks: Block[]) =>
-    deps.slack(operation, { ...body, text: card.text, blocks: JSON.stringify(blocks) }, teamId);
+    deps.slack(
+      "chat.update",
+      { channel: place.channelId, ts: place.ts, text: card.text, blocks: JSON.stringify(blocks) },
+      teamId,
+    );
   try {
     return await send(card.blocks);
   } catch (error) {
@@ -375,18 +381,13 @@ async function sendCard(
   }
 }
 
-export type CardOutcome = "posted" | "updated" | "unchanged" | "settled" | "gone" | "none";
+export type CardOutcome = "updated" | "unchanged" | "settled" | "gone" | "none";
 
 /**
  * Brings a job's card up to date with its task, as the job is now: redraws it when what it shows changed, and
- * ends its redrawing once its final state is drawn. With `post`, a job with no card in its thread gets one:
- * a new job, or one retried into another thread.
+ * ends its redrawing once its final state is drawn. A job with no card is left alone.
  */
-export async function showJobCard(
-  deps: CardDeps,
-  job: MessageView,
-  options: { readonly post?: boolean } = {},
-): Promise<CardOutcome> {
+export async function showJobCard(deps: CardDeps, job: MessageView): Promise<CardOutcome> {
   let view: JobView;
   try {
     view = viewJob(job);
@@ -398,30 +399,8 @@ export async function showJobCard(
     return "none";
   }
   const place = decodeCard(job.labels[CARD_LABEL]);
-  const origin = view.origin;
-  const here = place && origin && place.channelId === origin.channelId && place.threadTs === origin.threadTs;
+  if (!place) return "none";
   const card = renderJobCard(job);
-  const teamId = teamOf(view);
-
-  if (!here) {
-    if (!options.post || !origin) return "none";
-    const posted = await sendCard(
-      deps,
-      "chat.postMessage",
-      { channel: origin.channelId, thread_ts: origin.threadTs, unfurl_links: false, unfurl_media: false },
-      card,
-      teamId,
-    );
-    if (typeof posted.ts !== "string") throw new Error("Slack posted the job's card without a timestamp");
-    await deps.team.label(job.id, {
-      set: {
-        [CARD_LABEL]: encodeCard({ ...origin, ts: posted.ts, digest: card.digest }),
-        [CARD_LIVE_LABEL]: LIVE,
-      },
-    });
-    deps.log("job_card.posted", { job: job.id, channel: origin.channelId, ts: posted.ts });
-    return "posted";
-  }
 
   const live = job.labels[CARD_LIVE_LABEL] !== undefined;
   if (card.digest === place.digest) {
@@ -433,7 +412,7 @@ export async function showJobCard(
     return "unchanged";
   }
   try {
-    await sendCard(deps, "chat.update", { channel: place.channelId, ts: place.ts }, card, teamId);
+    await sendCard(deps, place, card, teamOf(view));
   } catch (error) {
     const code = slackCode(error);
     if (!code || !GONE.has(code)) throw error;

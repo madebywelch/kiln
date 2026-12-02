@@ -268,7 +268,7 @@ describe("keeping a job's card current", () => {
           delete fail[op];
           throw Object.assign(new Error(`Slack ${op} failed: ${code}`), { code });
         }
-        return { ok: true, ...(op === "chat.postMessage" ? { ts: "1731712399.000200" } : {}) };
+        return { ok: true };
       },
     };
   });
@@ -276,50 +276,42 @@ describe("keeping a job's card current", () => {
   const blocksOf = (call: { body: Record<string, unknown> } | undefined) =>
     JSON.parse(String(call?.body.blocks)) as Block[];
 
-  it("posts the card in the job's thread, in the asker's workspace, and keeps redrawing it", async () => {
-    const job = await postJob(team, spec);
-    expect(await showJobCard(deps, job.message, { post: true })).toBe("posted");
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({
-      op: "chat.postMessage",
-      teamId: "T1",
-      body: { channel: "C0123", thread_ts: THREAD, unfurl_links: false },
+  /** A card as kiln posted it for the job as it is now: what start_job did before kiln stopped posting cards. */
+  async function posted(id: string): Promise<MessageView> {
+    const digest = renderJobCard(await root(id)).digest;
+    await team.label(id, {
+      set: {
+        [CARD_LABEL]: encodeCard({ channelId: "C0123", threadTs: THREAD, ts: "1731712399.000200", digest }),
+        [CARD_LIVE_LABEL]: "1",
+      },
     });
-    expect(blocksOf(calls[0])[0]?.type).toBe("plan");
-    const labels = (await root(job.id)).labels;
-    expect(decodeCard(labels[CARD_LABEL])).toEqual({
-      channelId: "C0123",
-      threadTs: THREAD,
-      ts: "1731712399.000200",
-      digest: renderJobCard(job.message).digest,
-    });
-    expect(labels[CARD_LIVE_LABEL]).toBe("1");
-  });
+    return root(id);
+  }
 
-  it("posts nothing unless asked to, or for a job with no thread", async () => {
+  it("leaves a job with no card alone: kiln posts no new ones", async () => {
     const job = await postJob(team, spec);
     expect(await showJobCard(deps, job.message)).toBe("none");
-    const quiet = await postJob(team, { ...spec, origin: undefined });
-    expect(await showJobCard(deps, quiet.message, { post: true })).toBe("none");
+    await claim();
+    expect(await showJobCard(deps, await root(job.id))).toBe("none");
     expect(calls).toEqual([]);
   });
 
-  it("edits the card only when what it shows changed", async () => {
+  it("edits a card only when what it shows changed, in the asker's workspace", async () => {
     const job = await postJob(team, spec);
-    await showJobCard(deps, job.message, { post: true });
-    expect(await showJobCard(deps, await root(job.id))).toBe("unchanged");
+    expect(await showJobCard(deps, await posted(job.id))).toBe("unchanged");
     await claim();
     expect(await showJobCard(deps, await root(job.id))).toBe("updated");
-    expect(calls.map((c) => c.op)).toEqual(["chat.postMessage", "chat.update"]);
-    expect(calls[1]?.body).toMatchObject({ channel: "C0123", ts: "1731712399.000200" });
-    expect(calls[1]?.body.text).toContain("Working");
+    expect(calls.map((c) => c.op)).toEqual(["chat.update"]);
+    expect(calls[0]).toMatchObject({ teamId: "T1", body: { channel: "C0123", ts: "1731712399.000200" } });
+    expect(calls[0]?.body.text).toContain("Working");
+    expect(blocksOf(calls[0])[0]?.type).toBe("plan");
     expect(await showJobCard(deps, await root(job.id))).toBe("unchanged");
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
   it("stops redrawing a finished card once its final state is already drawn, and starts again on a retry", async () => {
     const job = await postJob(team, spec);
-    await showJobCard(deps, job.message, { post: true });
+    await posted(job.id);
     await (await claim()).fail("Claude Code exited 1");
     expect(await showJobCard(deps, await root(job.id))).toBe("updated");
     expect((await root(job.id)).labels[CARD_LIVE_LABEL]).toBe("1");
@@ -334,8 +326,10 @@ describe("keeping a job's card current", () => {
 
   it("draws the card without its plan block when Slack refuses one", async () => {
     const job = await postJob(team, spec);
-    fail["chat.postMessage"] = "invalid_blocks";
-    expect(await showJobCard(deps, job.message, { post: true })).toBe("posted");
+    await posted(job.id);
+    await claim();
+    fail["chat.update"] = "invalid_blocks";
+    expect(await showJobCard(deps, await root(job.id))).toBe("updated");
     expect(blocksOf(calls[0])[0]?.type).toBe("plan");
     expect(blocksOf(calls[1])[0]?.type).toBe("section");
     expect(logs).toContain("job_card.plan_refused");
@@ -343,7 +337,7 @@ describe("keeping a job's card current", () => {
 
   it("forgets a card someone deleted instead of trying it every minute", async () => {
     const job = await postJob(team, spec);
-    await showJobCard(deps, job.message, { post: true });
+    await posted(job.id);
     await claim();
     fail["chat.update"] = "message_not_found";
     expect(await showJobCard(deps, await root(job.id))).toBe("gone");
@@ -355,29 +349,28 @@ describe("keeping a job's card current", () => {
 
   it("throws other Slack errors, so the sweep tries again", async () => {
     const job = await postJob(team, spec);
-    await showJobCard(deps, job.message, { post: true });
+    await posted(job.id);
     await claim();
     fail["chat.update"] = "ratelimited";
     expect(await sweepJobCards(deps)).toMatchObject({ updated: [], failed: [{ id: job.id }] });
     expect(await sweepJobCards(deps)).toMatchObject({ updated: [job.id], failed: [] });
   });
 
-  it("posts a new card when a retry moves the job to another thread", async () => {
+  it("keeps redrawing a card in its own thread when a retry sends the job's updates elsewhere", async () => {
     const job = await postJob(team, spec);
-    await showJobCard(deps, job.message, { post: true });
+    await posted(job.id);
     await team.label(job.id, { set: { slack: "C0999/1731719999.000300" } });
-    expect(await showJobCard(deps, await root(job.id))).toBe("none");
-    expect(await showJobCard(deps, await root(job.id), { post: true })).toBe("posted");
-    expect(calls[1]?.body).toMatchObject({ channel: "C0999", thread_ts: "1731719999.000300" });
-    expect(decodeCard((await root(job.id)).labels[CARD_LABEL])?.channelId).toBe("C0999");
+    await claim();
+    expect(await showJobCard(deps, await root(job.id))).toBe("updated");
+    expect(calls[0]?.body).toMatchObject({ channel: "C0123", ts: "1731712399.000200" });
   });
 
   it("sweeps only live cards, redrawing the ones whose jobs changed", async () => {
     const changed = await postJob(team, spec);
     const still = await postJob(team, { ...spec, title: "Another" });
     const none = await postJob(team, { ...spec, title: "No card" });
-    await showJobCard(deps, changed.message, { post: true });
-    await showJobCard(deps, still.message, { post: true });
+    await posted(changed.id);
+    await posted(still.id);
     await team.tasks.cancel(changed.id, "not needed");
     await team.tasks.cancel(none.id, "not needed");
     calls = [];
@@ -388,7 +381,7 @@ describe("keeping a job's card current", () => {
 
   it("stops redrawing a card whose task is no longer a readable job", async () => {
     const job = await postJob(team, spec);
-    await showJobCard(deps, job.message, { post: true });
+    await posted(job.id);
     await team.label(job.id, { unset: ["repo"] });
     expect(await sweepJobCards(deps)).toEqual({ updated: [], settled: [], gone: [], failed: [] });
     expect((await root(job.id)).labels[CARD_LIVE_LABEL]).toBeUndefined();
