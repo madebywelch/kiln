@@ -71,7 +71,11 @@ From Slack's docs and others' published tests, not yet checked against kiln's wo
 - No API method returns a canvas's content. `files.info` on a canvas ID gives `url_private_download`, and a `GET` of it with the bot token returns the canvas as HTML (Slack files canvases as `quip`, `application/vnd.slack-docs`). `canvases.sections.lookup` returns only section IDs.
 - `canvases.create` with `channel_id` adds the canvas as a tab in that channel; if the tab can't be added, the canvas is still made and the answer carries the warning `failed_adding_canvas_to_tab`. Free workspaces must pass `channel_id`, and get one canvas tab per channel (`free_team_canvas_tab_already_exists`).
 - `canvases.edit` takes one change per call; a section is one block (a heading, a paragraph, a list), so replacing a heading's section replaces the heading alone. A refused change says why in `detail` (`canvas_editing_failed`).
-- `plan` and `task_card` blocks render in messages, updated with `chat.update`; Slack asks for a new `block_id` on each update. Their task statuses are `in_progress`, `complete`, and `error`.
+
+Checked in kiln's workspace (2026-12-02):
+
+- A bot without Slack's agent features can post `plan` blocks: kiln's job cards went out with `chat.postMessage` and were edited with `chat.update`, a new `block_id` each time as Slack asks. Slack shows a plan collapsed to its title.
+- Typing a mention of the app into a canvas's text reaches it as `app_mention` in a conversation whose ID is the canvas's with `F` swapped for `C` (`F0ABC` becomes `C0ABC`), named after the canvas. Its text is only `<@app> was mentioned in a canvas`: not the line, nor where it is. Deleting the line afterwards doesn't take the event back. The bot can't see that conversation: `conversations.history` returns no messages, `conversations.replies` on the mention answers `thread_not_found`, and `chat.postMessage` into it answers `restricted_action`. Unchecked: whether a mention in a canvas comment does the same, and how a mention looks in the canvas's downloaded HTML. Slack's own way to read comments, `agents.conversations.getCanvas`, works only on canvases of Slack code channels.
 
 ## Anthropic web search
 
