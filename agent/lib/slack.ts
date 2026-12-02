@@ -7,7 +7,7 @@
  */
 
 import { connectSlackCredentials } from "@vercel/connect/eve";
-import { callSlackApi } from "eve/channels/slack";
+import { callSlackApi, resolveSlackBotToken } from "eve/channels/slack";
 
 const connector = process.env.SLACK_CONNECTOR;
 
@@ -16,9 +16,12 @@ export const slackCredentials = connector ? connectSlackCredentials(connector) :
 export class SlackApiError extends Error {
   override readonly name = "SlackApiError";
   readonly code: string;
-  constructor(operation: string, code: string) {
-    super(`Slack ${operation} failed: ${code}`);
+  /** Slack's own explanation, when it gives one: why a canvas's Markdown was refused, say. */
+  readonly detail: string | undefined;
+  constructor(operation: string, code: string, detail?: string) {
+    super(`Slack ${operation} failed: ${code}${detail ? ` (${detail})` : ""}`);
     this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -36,7 +39,26 @@ export async function slackApi(
     operation,
     body,
   })) as SlackResponse;
-  if (!response.ok) throw new SlackApiError(operation, String(response.error ?? "unknown_error"));
+  if (!response.ok)
+    throw new SlackApiError(
+      operation,
+      String(response.error ?? "unknown_error"),
+      typeof response.detail === "string" ? response.detail : undefined,
+    );
+  return response;
+}
+
+/**
+ * Downloads a private Slack file, such as a canvas's HTML, with the bot token. Only from Slack's own hosts,
+ * so a URL from anywhere else never gets the token.
+ */
+export async function downloadSlackFile(url: string, teamId?: string): Promise<Response> {
+  const { protocol, hostname } = new URL(url);
+  if (protocol !== "https:" || (hostname !== "slack.com" && !hostname.endsWith(".slack.com")))
+    throw new Error(`not a Slack file URL: ${hostname}`);
+  const token = await resolveSlackBotToken(slackCredentials?.botToken, teamId ? { teamId } : {});
+  const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  if (!response.ok) throw new Error(`Slack refused the file download: HTTP ${response.status}`);
   return response;
 }
 

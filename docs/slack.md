@@ -23,6 +23,8 @@ The agent receives Slack's Events API at `https://<deployment>/eve/v1/slack` and
      scopes:
        bot:
          - app_mentions:read
+         - canvases:read
+         - canvases:write
          - channels:history
          - channels:read
          - chat:write
@@ -109,6 +111,16 @@ Every job started from Slack gets a card in its thread: one message that shows w
 - `start_job` and `retry_job` post it. The `job-cards` schedule redraws each live card once a minute, and kiln's job tools and the card's own buttons redraw it at once. A redraw edits the message only when what it shows changed, so an edit notifies nobody and a quiet job costs nothing.
 - The job's labels hold the state: `card` is where the card is and a digest of what it shows, and `card-live` marks a card that can still change. A card stays live until its job settled, its report was delivered, and its pull requests stopped being watched, and then until one more redraw finds that final state already drawn, so an older redraw that lands late is put right.
 - A card someone deletes is forgotten (`job_card.gone`), not posted again. Jobs started before cards existed have none.
+
+## Canvases
+
+The agent keeps Slack canvases: documents that open as tabs at the top of a channel or DM, which people and the agent keep editing. It makes one for something people will come back to and change, such as a plan, a spec, or a status board, and not for a reply.
+
+- `canvas_create` makes one as a tab in a conversation (this one by default) and returns its ID and link. `canvas_list` lists a conversation's canvases: its tabs and those shared in it. `canvas_read` reads one as Markdown. `canvas_edit` rewrites one whole, adds to its start or end, inserts, replaces, or deletes one section (a heading, paragraph, list, or table, found by text it contains), or renames it.
+- They need the `canvases:read` and `canvases:write` scopes, in the manifest above; an app made before canvases needs them added and a reinstall. Without them each tool says so instead of failing silently. Reading also uses `files:read`.
+- Slack has no method that returns a canvas's content. `canvas_read` downloads the canvas's file, which is HTML, with the bot token (only ever to a `slack.com` host), and turns it back into the Markdown the tools write (`lib/canvas.ts`). Formatting that Markdown can't hold is read as plain text.
+- The app can change a canvas only where it may write: one it made, a channel's canvas in a channel it is in, or one shared with it for editing.
+- On Slack's free plan, each channel has one canvas tab and there are no standalone canvases.
 
 ## Files
 

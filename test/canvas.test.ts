@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { canvasId, canvasIdsIn, canvasMarkdown, isCanvasFile } from "../lib/canvas.ts";
+
+describe("naming a canvas", () => {
+  it("takes an ID or a link to one", () => {
+    expect(canvasId("F0123ABCD")).toBe("F0123ABCD");
+    expect(canvasId(" https://acme.slack.com/docs/T0123ABC/F0456DEFG ")).toBe("F0456DEFG");
+    expect(canvasId("https://acme.slack.com/archives/C0123/p1700000000000100")).toBeUndefined();
+    expect(canvasId("roadmap")).toBeUndefined();
+  });
+
+  it("tells a canvas from other files", () => {
+    expect(isCanvasFile({ filetype: "quip", mimetype: "application/vnd.slack-docs" })).toBe(true);
+    expect(isCanvasFile({ filetype: "canvas" })).toBe(true);
+    expect(isCanvasFile({ filetype: "png", mimetype: "image/png" })).toBe(false);
+  });
+
+  it("finds the canvases in a channel's properties, wherever Slack keeps them", () => {
+    expect(
+      canvasIdsIn({
+        canvas: { file_id: "F0CHANNEL1", is_empty: false },
+        tabs: [
+          { id: "Ct01", type: "canvas", data: { file_id: "F0TABBED22" } },
+          { id: "Ct02", type: "files" },
+          { id: "Ct03", type: "canvas", data: { file_id: "F0CHANNEL1" } },
+        ],
+      }),
+    ).toEqual(["F0CHANNEL1", "F0TABBED22"]);
+    expect(canvasIdsIn(undefined)).toEqual([]);
+  });
+});
+
+describe("reading a canvas back as Markdown", () => {
+  it("keeps headings, paragraphs, inline styles, and links", () => {
+    const html = `<html><head><title>x</title><style>p{}</style></head><body>
+      <h1 id="temp:C:1">Launch plan</h1>
+      <p id="temp:C:2">Ship <b>Friday</b>, <i>maybe</i> <del>Thursday</del>. See <a href="https://acme.example/spec?a=1&amp;b=2">the spec</a>.</p>
+      <h2>Risks &amp; owners</h2>
+      <h4>Small heading</h4>
+    </body></html>`;
+    expect(canvasMarkdown(html)).toBe(
+      [
+        "# Launch plan",
+        "",
+        "Ship **Friday**, _maybe_ ~~Thursday~~. See [the spec](https://acme.example/spec?a=1&b=2).",
+        "",
+        "## Risks & owners",
+        "",
+        "### Small heading",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps bulleted, numbered, nested, and checklist items", () => {
+    const html = `<ul><li>One</li><li>Two<ul><li>Two a</li></ul></li></ul>
+      <ol><li>First</li><li><p>Second</p></li></ol>
+      <ul data-section-style="7"><li class="checked">Done</li><li>Not yet</li></ul>
+      <p>After</p>`;
+    expect(canvasMarkdown(html)).toBe(
+      [
+        "- One",
+        "- Two",
+        "  - Two a",
+        "",
+        "1. First",
+        "2. Second",
+        "",
+        "- [x] Done",
+        "- [ ] Not yet",
+        "",
+        "After",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps tables, quotes, and code", () => {
+    const html = `<table><tr><th>Who</th><th>What</th></tr><tr><td>Ana</td><td>a | b<br>c</td></tr><tr><td>Bo</td></tr></table>
+      <blockquote><p>Quoted line</p><p>Second</p></blockquote>
+      <pre><code>const x = 1;
+if (x &lt; 2) go();</code></pre>
+      <p class="prettyprint">npm  test</p><p class="prettyprint">npm run build</p>
+      <p>Use <code>pnpm check</code>.</p>`;
+    expect(canvasMarkdown(html)).toBe(
+      [
+        "| Who | What |",
+        "| --- | --- |",
+        "| Ana | a \\| b<br>c |",
+        "| Bo |  |",
+        "",
+        "> Quoted line",
+        ">",
+        "> Second",
+        "",
+        "```",
+        "const x = 1;",
+        "if (x < 2) go();",
+        "```",
+        "",
+        "```",
+        "npm  test",
+        "npm run build",
+        "```",
+        "",
+        "Use `pnpm check`.",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps the text of markup it doesn't know, and survives broken HTML", () => {
+    expect(canvasMarkdown(`<p>Hi <span class="x">there</span> <control><img src="x">@ana</control>`)).toBe(
+      "Hi there @ana",
+    );
+    expect(canvasMarkdown("<p>unclosed <b>bold")).toBe("unclosed **bold");
+    expect(canvasMarkdown("")).toBe("");
+  });
+});

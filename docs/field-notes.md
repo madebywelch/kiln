@@ -64,6 +64,15 @@ Facts about the services kiln runs on, found against the real thing rather than 
 - `decide()` with no model uses a Gateway model. Channel screening (`agent/lib/ambient.ts`) still does, as does voice-note transcription.
 - Its MCP client (the bundled `@ai-sdk/mcp`) never follows a redirect. A connection whose server redirects fails to load its tools with `fetch failed`; only the function's log (`failed to load connection tools`) shows the cause, `unexpected redirect`. A server's `url` must be its final address. Mem0's is `https://mcp.mem0.ai/mcp/`: an authenticated request to `/mcp` is redirected there, but a bad key gets its 401 first, so probing with a fake key doesn't show it.
 
+## Slack
+
+From Slack's docs and others' published tests, not yet checked against kiln's workspace (2026-12-01):
+
+- No API method returns a canvas's content. `files.info` on a canvas ID gives `url_private_download`, and a `GET` of it with the bot token returns the canvas as HTML (Slack files canvases as `quip`, `application/vnd.slack-docs`). `canvases.sections.lookup` returns only section IDs.
+- `canvases.create` with `channel_id` adds the canvas as a tab in that channel; if the tab can't be added, the canvas is still made and the answer carries the warning `failed_adding_canvas_to_tab`. Free workspaces must pass `channel_id`, and get one canvas tab per channel (`free_team_canvas_tab_already_exists`).
+- `canvases.edit` takes one change per call; a section is one block (a heading, a paragraph, a list), so replacing a heading's section replaces the heading alone. A refused change says why in `detail` (`canvas_editing_failed`).
+- `plan` and `task_card` blocks render in messages, updated with `chat.update`; Slack asks for a new `block_id` on each update. Their task statuses are `in_progress`, `complete`, and `error`.
+
 ## Anthropic web search
 
 - Search results (`encrypted_content`) and citations of them (`encrypted_index`) are encrypted for the account that ran the search. An endpoint that spreads requests over several accounts refuses a later turn that lands on another one. `agent/lib/search-history.ts` resends that turn with earlier searches as text.

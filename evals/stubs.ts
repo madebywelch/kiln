@@ -111,6 +111,33 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
   { id: "drive-search", tool: "drive_search", outcome: { response: { hits: [], searched: 0, files: 0 } } },
   { id: "drive-share", tool: "drive_share", outcome: { response: { shared: "x", bytes: 1 } } },
   {
+    id: "canvas-create",
+    tool: "canvas_create",
+    outcome: {
+      response: {
+        canvas: "F0CANVAS01",
+        title: "Holiday theme launch",
+        channel: "C0123",
+        link: "https://acme.slack.com/docs/T0123/F0CANVAS01",
+        tab: true,
+      },
+    },
+  },
+  { id: "canvas-list", tool: "canvas_list", outcome: { response: { channel: "C0123", canvases: [] } } },
+  {
+    id: "canvas-read",
+    tool: "canvas_read",
+    outcome: {
+      response: {
+        canvas: "F0CANVAS01",
+        title: "Holiday theme launch",
+        markdown:
+          "# Holiday theme launch\n\n## Goals\n\n- Ship snow on the landing page\n\n## Risks\n\n- None yet",
+      },
+    },
+  },
+  { id: "canvas-edit", tool: "canvas_edit", outcome: { response: { canvas: "F0CANVAS01", done: "append" } } },
+  {
     id: "transcribe",
     tool: "transcribe_audio",
     outcome: { response: { transcript: "Can you add a dark mode toggle to the website?" } },
