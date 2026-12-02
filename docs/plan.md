@@ -2,18 +2,7 @@
 
 Work decided and not yet built, in build order. When an item ships, its reasoning moves into [decisions.md](decisions.md) and it is deleted here. Several shapes come from Capy (capy.ai), another platform for background coding agents; what kiln took from it, and what it left, is in decisions.md.
 
-## 1. Steering a running job
-
-A person reaches a running job only by canceling it; `answer_job` reaches a job only once it blocks on a question. A job going the wrong way runs to the end.
-
-- `steer_job` sends a message to a running job. It is a reply on the job's thread, as an answer is, never a label: the fullest job already holds 16.
-- The worker reads its thread each time it renews its lease (every 100 seconds).
-- `next`: when the CLI finishes, the worker continues the same session with the steer before it settles the run.
-- `now`: the worker stops the CLI and continues the session at once with the steer, through the path kept work already uses (`--resume`, Pi's `--session-id`). No streaming input, so Claude Code and Pi work the same way.
-- A queued job needs nothing new: a worker already reads the job's thread when it starts.
-- Check first: that a session stopped mid-tool-call resumes cleanly on both CLIs. A new tool means `pnpm eval`.
-
-## 2. Job rules in the drive
+## 1. Job rules in the drive
 
 Every job gets kiln's house rules (`worker/instructions.md`) and the repo's own `AGENTS.md`. What a deployment wants on every job, or on one project's jobs, rides only in the brief the model writes each time, so it drifts.
 
@@ -21,7 +10,7 @@ Every job gets kiln's house rules (`worker/instructions.md`) and the repo's own 
 - The agent reads them when it launches or resumes a machine and puts them in the worker's settings file, so a retried or resumed job gets the rules as they are then.
 - People and the agent edit them from Slack; the drive keeps their history.
 
-## 3. Inbound webhooks
+## 2. Inbound webhooks
 
 Nothing outside Slack starts a turn: only a person's message, a schedule's firing, or a job's report. Deployments want alerts (Grafana, CI) to reach the agent as a message it can act on; the stopgap polls from a scheduled task, late and a turn per check.
 

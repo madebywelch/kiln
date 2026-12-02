@@ -16,6 +16,7 @@ import {
   resumeAfterSecrets,
   retryJob,
   retryReport,
+  steerJob,
   sweepReports,
 } from "../lib/board-jobs.ts";
 import {
@@ -29,6 +30,7 @@ import {
   REPORT_LABEL,
   REPORT_PENDING,
   RESUME_LABEL,
+  STEER_LABEL,
 } from "../lib/jobs.ts";
 import { WATCH_LABEL } from "../lib/pull-watch.ts";
 import { testBoard } from "./fixtures/board.ts";
@@ -131,6 +133,35 @@ describe("answerJob", () => {
     const { log } = await readJob(team, job.id);
     expect(log.at(-1)?.text).toContain("Red and green.");
     expect((await claimAs(worker)).task.id).toBe(job.id);
+  });
+});
+
+describe("steerJob", () => {
+  it("posts new instructions to a running job as a reply labeled with when to act on them", async () => {
+    const job = await postJob(team, spec);
+    await claimAs(worker);
+    const steered = await steerJob(team, job.id, "Use red and green.", "now");
+    expect(steered.state).toBe("claimed");
+    const { replies } = await team.thread(job.id, { limit: 100 });
+    expect(replies.at(-1)).toMatchObject({
+      text: "Steer from Slack:\n\nUse red and green.",
+      labels: { [STEER_LABEL]: "now" },
+    });
+    expect((await team.thread(job.id, { limit: 1 })).message.labels).not.toHaveProperty(STEER_LABEL);
+  });
+
+  it("steers a queued job, which reads it when it starts", async () => {
+    const job = await postJob(team, spec);
+    expect((await steerJob(team, job.id, "Keep it subtle.", "next")).state).toBe("ready");
+  });
+
+  it("sends a job waiting on its question to answer_job, and refuses a finished one", async () => {
+    const asked = await postJob(team, spec);
+    await (await claimAs(worker)).block("Red or green?", { kind: "needs_input" });
+    await expect(steerJob(team, asked.id, "Red.", "next")).rejects.toThrow(/answer_job/);
+    const done = await postJob(team, spec);
+    await (await claimAs(worker)).complete("No changes made.");
+    await expect(steerJob(team, done.id, "More snow.", "next")).rejects.toThrow(/is completed/);
   });
 });
 

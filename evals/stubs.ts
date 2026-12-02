@@ -24,6 +24,11 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
   { id: "cancel-job", tool: "cancel_job", outcome: { response: { job: "#b799fe5c", state: "canceled" } } },
   { id: "answer-job", tool: "answer_job", outcome: { response: { job: "#b799fe5c", state: "ready" } } },
   {
+    id: "steer-job",
+    tool: "steer_job",
+    outcome: { response: { job: "#b799fe5c", state: "claimed", reaches: "within 30 seconds" } },
+  },
+  {
     id: "retry-job",
     tool: "retry_job",
     outcome: { response: { job: "#b799fe5c", state: "ready", runsOn, continues: "from the start" } },

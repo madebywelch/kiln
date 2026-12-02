@@ -43,6 +43,16 @@ When the job is ready again (answered, its secrets set, inference back, or `retr
 - When the machine is gone (deleted, expired, or a resume that fails), the job starts over on a fresh clone with its brief and the replies in its thread, as before.
 - The worker's settings file is written again at each resume, through boat's file API, never in a command, which boat keeps in the machine's history. The worker deletes it once read, and again once it holds the job.
 
+## Steering
+
+A person can give a job new instructions without canceling it (`steer_job`). The steer is a reply on the job's thread labeled `steer=next` or `steer=now`; while the CLI runs, the worker reads the thread's new replies every 30 seconds.
+
+- `next` adds to the job: when the CLI exits cleanly, the worker runs it again on the same session with the new instructions, before it pushes or reports. The last pass's final message is the report.
+- `now` corrects it: the worker stops the CLI (the whole process group, as a timeout does) and continues the session at once, told that its last step was cut short. Claude Code and Pi both resume a session stopped mid-tool-call and know what they were running (docs/field-notes.md).
+- Each pass continues the same session, so the job keeps its context and its cache; the job timeout covers all of them together.
+- A queued job, or one paused for secrets or inference, reads steers with the rest of its thread when it starts or resumes. A job waiting on its question takes `answer_job`.
+- A pass that fails, times out, or hits a rate limit settles as it would have, and its steers stay in the thread for the next run. A steer that arrives after the CLI's last pass, while the worker pushes and reports, is too late for that job.
+
 ## Waiting for inference
 
 When the inference endpoint refuses a Claude job for a rate limit, the job doesn't fail. The worker blocks it with kind `inference`, keeps its work, and labels it with when to check again (`wait-until`: the reset the endpoint gave, or 15 minutes), when it started waiting (`wait-since`), and the model it was refused (`wait-model`). There is no report.
@@ -212,3 +222,5 @@ Agent logs (`pnpm exec vercel logs`) carry the `machines.*` and `pull_requests.*
 | A job failed with `invalid_json_schema` | The model's provider refused one of the repo's MCP tool schemas. OpenAI models reject regex lookaround, which zod's `.email()` produces. Run that repo's jobs on claude (`defaults` in `kiln.config.yaml`), or loosen the schema in the MCP server. |
 | `config.invalid` in a machine's log | A worker setting is missing or malformed; the field is named. |
 | `job.unavailable` in a machine's log | Another machine had the job, or it was canceled before this one came up. Harmless. |
+| `job.steered` in a machine's log | The worker continued the session with a steer: `when` is `now` (it stopped the CLI) or `next` (after the CLI's pass). |
+| `job.steer_read_failed` in a machine's log | The worker couldn't read the job's thread for steers; the next read, 30 seconds on, tries again. The job carries on. |

@@ -40,6 +40,11 @@ import {
   RESUME_LABEL,
   RUN_LABELS,
   STACKED_ON_LABEL,
+  STEER_LABEL,
+  STEER_POLL_MS,
+  STEER_PREFIX,
+  STEER_WHEN,
+  type SteerWhen,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
@@ -47,9 +52,10 @@ import {
 import type { JobSecretsSettings } from "../lib/machines.ts";
 import { GROUP_MEANING, GROUP_PREFIX } from "../lib/secrets.ts";
 import { TRAJECTORY_URL_SETTING } from "../lib/trajectories.ts";
-import { type Exec, run } from "./exec.ts";
+import { type Exec, type ExecResult, run } from "./exec.ts";
 import {
   type HarnessBins,
+  type HarnessInvocation,
   harnessInvocation,
   MissingSecrets,
   mcpFilePath,
@@ -149,6 +155,8 @@ export interface JobDeps {
   readonly answerWaitMs?: number;
   /** Claude Code's prompt cache TTL (KILN_PROMPT_CACHE_TTL). Default: defaultPromptCacheTtl. */
   readonly promptCacheTtl?: PromptCacheTtl;
+  /** How often the worker looks for steers while the CLI runs. Default: STEER_POLL_MS. */
+  readonly steerPollMs?: number;
 }
 
 /** Credentials only the worker holds: its push token, its board login, and its trajectory upload URL. */
@@ -537,7 +545,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   const thread = await board.thread(id, { limit: 100 });
   const earlier = thread.replies.filter((reply) => !reply.text.startsWith(STARTED));
   const session = progress.continued && kept !== RESUME_DISK ? kept : undefined;
-  const prompt = session
+  let prompt = session
     ? resumePrompt(sinceLastRun(thread.replies))
     : buildPrompt(
         spec,
@@ -588,40 +596,79 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     pi: piDir,
     private: join(deps.workDir, "mcp"),
   });
-  const invocation = harnessInvocation(
-    spec,
-    prompt,
-    jobDir,
-    piDir,
-    { servers: mcp, path: mcpPath },
-    deps.bins,
-    session,
-    onEndpoint,
-    deps.promptCacheTtl,
-  );
-  deps.log("job.harness", {
-    task: id,
-    harness: spec.harness,
-    model: spec.model ?? "default",
-    effort: spec.effort,
-    ...(spec.harness === "claude" ? { promptCacheTtl: deps.promptCacheTtl ?? defaultPromptCacheTtl } : {}),
-    ...(session ? { continuing: session } : {}),
-    ...(onEndpoint ? { endpoint: new URL(onEndpoint.baseURL).host } : {}),
-  });
   const started = Date.now();
-  for (const file of invocation.files) await writePrivate(file.path, file.text);
-  const result = await exec(invocation.command, invocation.args, {
-    cwd: jobDir,
-    input: invocation.stdin,
-    env: { ...(deps.harnessEnv ?? harnessEnv(process.env)), ...invocation.env, ...endpointEnv },
-    signal,
-    timeoutMs: deps.timeoutMs,
-    onOutput: (chunk) => void appendFile(logFile, chunk),
-  }).finally(() => Promise.all(invocation.files.map((file) => rm(file.path, { force: true }))));
-  progress.harnessRan = true;
-  progress.harnessMs = Date.now() - started;
-  progress.session = invocation.sessionOf(result.stdout) ?? session;
-  if (signal.aborted) throw new Error(String(signal.reason));
+  const deadline = started + deps.timeoutMs;
+  const steers = watchSteers(board, id, thread.replies.at(-1)?.id ?? thread.message.id, deps.log);
+  let continuing = session;
+  let invocation: HarnessInvocation;
+  let result: ExecResult;
+  /*
+   * One pass of the CLI, then another on the same session for each steer: at once, stopping the CLI, for a
+   * `now` steer; after it exits cleanly for a `next` one. A pass that fails leaves its steers in the thread,
+   * where a retry's resume prompt finds them.
+   */
+  for (;;) {
+    invocation = harnessInvocation(
+      spec,
+      prompt,
+      jobDir,
+      piDir,
+      { servers: mcp, path: mcpPath },
+      deps.bins,
+      continuing,
+      onEndpoint,
+      deps.promptCacheTtl,
+    );
+    deps.log("job.harness", {
+      task: id,
+      harness: spec.harness,
+      model: spec.model ?? "default",
+      effort: spec.effort,
+      ...(spec.harness === "claude" ? { promptCacheTtl: deps.promptCacheTtl ?? defaultPromptCacheTtl } : {}),
+      ...(continuing ? { continuing } : {}),
+      ...(onEndpoint ? { endpoint: new URL(onEndpoint.baseURL).host } : {}),
+    });
+    const stop = new AbortController();
+    const resumes = invocation.resumes;
+    const watching = setInterval(() => {
+      void steers.poll().then((found) => {
+        if (resumes && found.some((steer) => steer.when === "now")) stop.abort();
+      });
+    }, deps.steerPollMs ?? STEER_POLL_MS);
+    const passStarted = Date.now();
+    const files = invocation.files;
+    for (const file of files) await writePrivate(file.path, file.text);
+    result = await exec(invocation.command, invocation.args, {
+      cwd: jobDir,
+      input: invocation.stdin,
+      env: { ...(deps.harnessEnv ?? harnessEnv(process.env)), ...invocation.env, ...endpointEnv },
+      signal: AbortSignal.any([signal, stop.signal]),
+      timeoutMs: Math.max(1, deadline - Date.now()),
+      onOutput: (chunk) => void appendFile(logFile, chunk),
+    }).finally(() => {
+      clearInterval(watching);
+      return Promise.all(files.map((file) => rm(file.path, { force: true })));
+    });
+    progress.harnessRan = true;
+    progress.harnessMs += Date.now() - passStarted;
+    progress.session = invocation.sessionOf(result.stdout) ?? continuing;
+    if (signal.aborted) throw new Error(String(signal.reason));
+    const stopped = stop.signal.aborted;
+    if (!stopped && (result.code !== 0 || result.timedOut)) break;
+    if (!stopped) await steers.poll();
+    const next = steers.take();
+    if (next.length === 0) break;
+    if (!resumes || !progress.session) {
+      deps.log("job.steer_unsupported", { task: id, harness: spec.harness, steers: next.length });
+      break;
+    }
+    deps.log("job.steered", { task: id, when: stopped ? "now" : "next", steers: next.length });
+    prompt = steerPrompt(
+      next.map((steer) => steer.text),
+      stopped,
+    );
+    continuing = progress.session;
+  }
   /*
    * The endpoint is rate limited: the job waits for it on this machine rather than failing. Claude Code
    * only: a rate-limited Pi job fails, and retry_job continues it (docs/open-questions.md).
@@ -1038,6 +1085,66 @@ export function resumePrompt(since: readonly { readonly text: string }[]): strin
     "Continue the job from where you stopped. Everything you were told at the start still applies, including how to finish: your final message is the report, or `QUESTION: ` or `SECRET: ` as before.",
   );
   return lines.join("\n");
+}
+
+/**
+ * What a pass continuing the session is told when someone steered the job: the new instructions, and whether
+ * its last step was cut short to follow them.
+ */
+export function steerPrompt(steers: readonly string[], stopped: boolean): string {
+  return [
+    stopped
+      ? "You were stopped mid-step: a person sent this job new instructions. Check what your last step left before you go on."
+      : "Before this job finishes, a person sent it new instructions.",
+    "",
+    "# New instructions",
+    "",
+    ...steers.map((steer) => `- ${clip(steer, 2_000)}`),
+    "",
+    "Follow them, and carry on with the job from there. Everything you were told at the start still applies, including how to finish: your final message is the report, or `QUESTION: ` or `SECRET: ` as before.",
+  ].join("\n");
+}
+
+interface Steer {
+  readonly text: string;
+  readonly when: SteerWhen;
+}
+
+/**
+ * Finds the steers posted on a job's thread after `after`, a message of the thread (Board refuses a read's
+ * `cursor` there): `poll` reads what is new since the last read and keeps it until `take`. Overlapping polls
+ * share one read; a failed read is logged and finds nothing, so the next one tries again.
+ */
+function watchSteers(board: Board, id: string, after: string, log: Logger) {
+  let last = after;
+  const pending: Steer[] = [];
+  let reading: Promise<Steer[]> | undefined;
+  const read = async (): Promise<Steer[]> => {
+    try {
+      const page = await board.thread(id, { after: last });
+      last = page.replies.at(-1)?.id ?? last;
+      const found = page.replies.flatMap((reply): Steer[] => {
+        const when = reply.labels[STEER_LABEL];
+        if (!(STEER_WHEN as readonly (string | undefined)[]).includes(when)) return [];
+        const text = reply.text.startsWith(STEER_PREFIX) ? reply.text.slice(STEER_PREFIX.length) : reply.text;
+        return [{ text, when: when as SteerWhen }];
+      });
+      pending.push(...found);
+      return found;
+    } catch (error) {
+      log("job.steer_read_failed", { task: id, error: String(error) });
+      return [];
+    } finally {
+      reading = undefined;
+    }
+  };
+  return {
+    poll: (): Promise<Steer[]> => {
+      reading ??= read();
+      return reading;
+    },
+    take: (): Steer[] => pending.splice(0),
+  };
 }
 
 /** The thread's replies since the last run started, without the worker's own start lines. */

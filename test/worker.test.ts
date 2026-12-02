@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Board, ClaimedTask } from "@vercel/board";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { answerJob, postJob, readJob } from "../lib/board-jobs.ts";
+import { answerJob, postJob, readJob, steerJob } from "../lib/board-jobs.ts";
 import type { McpServer, RepoConfig } from "../lib/deployment.ts";
 import {
   ANSWER_WAIT_LABEL,
@@ -146,6 +146,9 @@ interface RunOptions {
   /** What GitHub says of the pull request a stacked job stacks on. Default: open, on main. */
   pullRequestState?: PullRequestState;
   events?: { event: string; fields: Record<string, unknown> }[];
+  /** How long the fake CLI's first pass takes in `steerable` mode. */
+  passMs?: number;
+  steerPollMs?: number;
 }
 
 interface Record_ {
@@ -178,6 +181,7 @@ async function work(
         ...(execOptions.env ?? process.env),
         FAKE_MODE: options.mode,
         FAKE_RECORD: recordFile,
+        ...(options.passMs ? { FAKE_PASS_MS: String(options.passMs) } : {}),
       },
     });
   };
@@ -211,6 +215,7 @@ async function work(
     ...(options.trajectoryUrl ? { trajectoryUrl: options.trajectoryUrl } : {}),
     ...(options.putTrajectory ? { putTrajectory: options.putTrajectory } : {}),
     ...(options.promptCacheTtl ? { promptCacheTtl: options.promptCacheTtl } : {}),
+    ...(options.steerPollMs ? { steerPollMs: options.steerPollMs } : {}),
   });
   let record: Record_ = { args: [], stdin: "", env: { GH_TOKEN: null, BOARD_TOKEN: null } };
   try {
@@ -320,6 +325,77 @@ describe("failure paths", () => {
     const { outcome } = await work({ mode: "hang", signal: stop.signal });
     expect(outcome).toEqual({ kind: "abandoned", why: SHUTDOWN });
     expect((await rootOf(job.id)).task?.state).toBe("ready");
+  });
+});
+
+describe("steering", () => {
+  /** Sends a steer once the fake CLI has started, as a person would while it works. */
+  function steerOnce(id: () => string, message: string, when: "now" | "next", afterMs: number) {
+    let sent = false;
+    return (command: string) => {
+      if (command !== FAKE || sent) return;
+      sent = true;
+      setTimeout(() => void steerJob(team, id(), message, when), afterMs);
+    };
+  }
+
+  it("stops the CLI for a `now` steer and continues its session with the new instructions", async () => {
+    const job = await postJob(team, spec);
+    const events: { event: string; fields: Record<string, unknown> }[] = [];
+    const { outcome, record, runs } = await work({
+      mode: "steerable",
+      steerPollMs: 50,
+      events,
+      beforeExec: steerOnce(() => job.id, "Use red and green.", "now", 200),
+    });
+    expect(outcome).toMatchObject({ kind: "completed", report: "Followed: - Use red and green." });
+    expect(runs).toHaveLength(2);
+    expect(runs[1]?.args).toEqual(expect.arrayContaining(["--resume", "ses-claude-1"]));
+    expect(record.stdin).toContain("You were stopped mid-step");
+    expect(events).toContainEqual({ event: "job.steered", fields: { task: job.id, when: "now", steers: 1 } });
+  });
+
+  it("lets the CLI finish its pass for a `next` steer, then continues its session with it", async () => {
+    const job = await postJob(team, spec);
+    const events: { event: string; fields: Record<string, unknown> }[] = [];
+    const { outcome, record, runs } = await work({
+      mode: "steerable",
+      passMs: 800,
+      steerPollMs: 50,
+      events,
+      beforeExec: steerOnce(() => job.id, "Also update the docs.", "next", 100),
+    });
+    expect(outcome).toMatchObject({ kind: "completed", report: "Followed: - Also update the docs." });
+    expect(runs).toHaveLength(2);
+    expect(record.stdin).toContain("Before this job finishes, a person sent it new instructions.");
+    expect(events).toContainEqual({
+      event: "job.steered",
+      fields: { task: job.id, when: "next", steers: 1 },
+    });
+  });
+
+  it("continues a Pi session the same way, by the name it gave it", async () => {
+    const job = await postJob(team, { ...spec, harness: "pi", model: undefined });
+    const { outcome, runs } = await work({
+      mode: "steerable",
+      steerPollMs: 50,
+      inference: { baseURL: "https://inference.example/v1", apiKey: "k" },
+      beforeExec: steerOnce(() => job.id, "Use red and green.", "now", 200),
+    });
+    expect(outcome).toMatchObject({ kind: "completed", report: "Followed: - Use red and green." });
+    const sessions = runs.map((run) => run.args[run.args.indexOf("--session-id") + 1]);
+    expect(sessions).toHaveLength(2);
+    expect(sessions[1]).toBe(sessions[0]);
+  });
+
+  it("reads a steer sent while the job was queued in its first prompt, with no second pass", async () => {
+    const job = await postJob(team, spec);
+    await steerJob(team, job.id, "Keep it subtle.", "next");
+    const events: { event: string; fields: Record<string, unknown> }[] = [];
+    const { record, runs } = await work({ mode: "change", steerPollMs: 50, events });
+    expect(runs).toHaveLength(1);
+    expect(record.stdin).toContain("Keep it subtle.");
+    expect(events.map((entry) => entry.event)).not.toContain("job.steered");
   });
 });
 

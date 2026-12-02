@@ -29,6 +29,8 @@ export interface HarnessInvocation {
   readonly readReport: (stdout: string) => Promise<string>;
   /** The session the run worked in, which a later run can continue; undefined for a CLI kiln can't resume. */
   readonly sessionOf: (stdout: string) => string | undefined;
+  /** Whether a later run can continue this one's session: what lets a steer stop the CLI mid-run. */
+  readonly resumes: boolean;
   /**
    * The CLI's settings files: the job's MCP servers, and Pi's endpoint. The worker writes them owner-only
    * before the CLI starts and deletes them after it exits. The CLI gets their paths, never their contents:
@@ -195,6 +197,7 @@ export function harnessInvocation(
         env: {},
         readReport: async (out) => claudeReport(out),
         sessionOf: claudeSession,
+        resumes: true,
         files: serversFile(() =>
           JSON.stringify({
             mcpServers: Object.fromEntries(
@@ -239,6 +242,7 @@ export function harnessInvocation(
         env: { INFERENCE_API_KEY: endpoint.apiKey, PI_CODING_AGENT_DIR: piDir, PI_OFFLINE: "1" },
         readReport: async (out) => piReport(out),
         sessionOf: () => session,
+        resumes: true,
         files: [
           { path: join(piDir, "models.json"), text: piModels(endpoint) },
           ...serversFile(() =>
@@ -268,6 +272,7 @@ export function harnessInvocation(
         env: servers.length > 0 ? { OPENCODE_CONFIG: mcp.path } : {},
         readReport: async (out) => opencodeReport(out),
         sessionOf: () => undefined,
+        resumes: false,
         files: serversFile(() =>
           JSON.stringify({
             mcp: Object.fromEntries(

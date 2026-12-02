@@ -101,6 +101,17 @@ export const FAILED_STARTS_LABEL = "failed-starts";
 export const RUN_LABELS: readonly string[] = [PRIORITY_LABEL, FAILED_STARTS_LABEL, RESUMED_AT_LABEL];
 /** Until when a job that asked a question waits on its running machine for the answer, as an ISO time. */
 export const ANSWER_WAIT_LABEL = "answer-wait";
+/**
+ * A reply on a job's thread that steers it: new instructions from a person, labeled with when the worker acts
+ * on them. A label on the reply, not the job, so it costs the job's own labels nothing.
+ */
+export const STEER_LABEL = "steer";
+/** `next`: once the coding CLI finishes, the worker continues its session with the steer. `now`: it stops the CLI and continues at once. */
+export const STEER_WHEN = ["next", "now"] as const;
+export type SteerWhen = (typeof STEER_WHEN)[number];
+export const STEER_PREFIX = "Steer from Slack:\n\n";
+/** How often a running job's worker looks for steers. */
+export const STEER_POLL_MS = 30_000;
 
 export const MAX_BRIEF_CHARS = 9_000;
 export const MAX_TITLE_CHARS = 120;

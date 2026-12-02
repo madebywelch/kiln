@@ -227,6 +227,20 @@ switch (mode) {
     process.stderr.write("working...\nboom: rate limited\n");
     process.exit(3);
     break;
+  case "steerable":
+    if (!resumed) {
+      writeFileSync(join(cwd, "draft.css"), "/* first pass */\n");
+      setTimeout(() => finish("First pass done."), Number(process.env.FAKE_PASS_MS ?? 60_000));
+      break;
+    }
+    writeFileSync(join(cwd, "theme.css"), "body { background: snow; }\n");
+    finish(
+      `Followed: ${stdin
+        .split("\n")
+        .filter((line) => line.startsWith("- "))
+        .join(" ")}`,
+    );
+    break;
   case "hang":
     setTimeout(() => finish("too late"), 60_000);
     break;

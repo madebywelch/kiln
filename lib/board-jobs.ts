@@ -27,6 +27,9 @@ import {
   REPORT_PENDING,
   RESUME_LABEL,
   type SlackOrigin,
+  STEER_LABEL,
+  STEER_PREFIX,
+  type SteerWhen,
 } from "./jobs.ts";
 import { failedStartsOf } from "./machines.ts";
 import { startWatching, WATCH_LABEL } from "./pull-watch.ts";
@@ -243,6 +246,25 @@ export async function answerJob(team: Board, id: string, answer: string): Promis
   await team.label(id, { unset: [...REPORT_LABELS] });
   await team.tasks.unblock(id);
   return { ...job, state: "ready", question: null };
+}
+
+/**
+ * Gives a job new instructions without stopping it: a reply on its thread labeled STEER_LABEL with when to act
+ * on them. A running job's worker finds it within STEER_POLL_MS; a queued one, or one paused for secrets or
+ * inference, reads it with the rest of its thread when it starts or resumes. A job waiting for an answer takes
+ * answer_job instead, and a finished one can't be steered.
+ */
+export async function steerJob(team: Board, id: string, message: string, when: SteerWhen): Promise<JobView> {
+  const { message: root } = await team.thread(id, { limit: 1 });
+  const job = viewJob(root);
+  if (job.state === "blocked" && !job.waitingForInference && !job.secretsNeeded?.length) {
+    throw new JobError(`#${job.ref} is waiting for an answer to its question: send this with answer_job`);
+  }
+  if (!["ready", "claimed", "blocked"].includes(job.state)) {
+    throw new JobError(`#${job.ref} is ${job.state}: only a job that hasn't finished can be steered`);
+  }
+  await team.reply(id, { text: `${STEER_PREFIX}${message}`, labels: { [STEER_LABEL]: when } });
+  return job;
 }
 
 const SETTLED_STATES = new Set(["completed", "failed", "blocked"]);
