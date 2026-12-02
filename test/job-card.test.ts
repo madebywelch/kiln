@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { postJob, retryJob } from "../lib/board-jobs.ts";
 import {
   ANSWER_ACTION_ID,
-  CANCEL_ACTION_ID,
   CARD_LABEL,
   CARD_LIVE_LABEL,
   type CardDeps,
@@ -84,7 +83,7 @@ const textOf = (rich: unknown) =>
     .join("");
 
 describe("drawing a job's card", () => {
-  it("draws a queued job as a plan, with who asked and a Cancel button that asks first", async () => {
+  it("draws a queued job as a plan, with who asked and no buttons: canceling is asked of the agent", async () => {
     const job = await postJob(team, spec);
     const card = renderJobCard(job.message);
     expect(plan(card)).toMatchObject({
@@ -96,9 +95,7 @@ describe("drawing a job's card", () => {
       type: "context",
       elements: [{ type: "mrkdwn", text: "*web* · change · claude opus/high · asked by <@U123>" }],
     });
-    const cancel = elementsOf(card.blocks[2])[0];
-    expect(cancel).toMatchObject({ action_id: CANCEL_ACTION_ID, value: job.id, style: "danger" });
-    expect(cancel?.confirm).toBeDefined();
+    expect(card.blocks).toHaveLength(2);
     expect(card.text).toBe(`#${job.ref} Add a christmas theme: Queued`);
     expect(card.final).toBe(false);
   });
@@ -123,7 +120,7 @@ describe("drawing a job's card", () => {
     expect(plan(card).tasks[0]).toMatchObject({ title: "Waiting for an answer", status: "in_progress" });
     expect(plan(card).title).toBe(`Waiting for an answer · #${job.ref} Add a christmas theme`);
     expect(textOf(plan(card).tasks[0]?.details)).toBe("Red or green snow?");
-    expect(actions(card)).toEqual([ANSWER_ACTION_ID, CANCEL_ACTION_ID]);
+    expect(actions(card)).toEqual([ANSWER_ACTION_ID]);
   });
 
   it("says which secrets a paused job needs, and offers no Answer", async () => {
@@ -135,7 +132,7 @@ describe("drawing a job's card", () => {
     expect(textOf(plan(card).tasks[0]?.details)).toBe(
       "It needs STRIPE_KEY, DB_URL in web's staging secrets, and continues once they're saved.",
     );
-    expect(actions(card)).toEqual([CANCEL_ACTION_ID]);
+    expect(actions(card)).toEqual([]);
     expect(elementsOf(card.blocks[1])[0]?.text).toContain("staging secrets");
   });
 
@@ -144,7 +141,7 @@ describe("drawing a job's card", () => {
     await (await claim()).block("Waiting for inference", { kind: "inference" });
     const card = renderJobCard(await root(job.id));
     expect(plan(card).tasks[0]).toMatchObject({ title: "Waiting for inference" });
-    expect(actions(card)).toEqual([CANCEL_ACTION_ID]);
+    expect(actions(card)).toEqual([]);
   });
 
   it("offers Retry on a failed job, saying whether it continues its kept work", async () => {

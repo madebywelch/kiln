@@ -1,13 +1,14 @@
 /**
- * The buttons on a job's card (lib/job-card.ts). Cancel and Retry act on the job at once; Answer opens a form
- * whose answer reaches the job as answer_job sends one. Anyone who can see the card may use them, as anyone
- * who can talk to the agent may ask it to. Slack's interactivity URL reaches them through
+ * The buttons on a job's card (lib/job-card.ts). Retry reruns a failed job at once; Answer opens a form whose
+ * answer reaches the job as answer_job sends one. Anyone who can see the card may use them, as anyone who can
+ * talk to the agent may ask it to. Canceling has no button: it is one misclick from losing work, and people ask
+ * the agent instead; a click on an older card's Cancel is acknowledged and does nothing. Slack's interactivity URL reaches them through
  * agent/channels/slack-interactivity.ts, after kiln's secret buttons and before eve.
  */
 
 import type { Board } from "@vercel/board";
-import { answerJob, cancelJob, type JobView, retryJob, viewJob } from "../../lib/board-jobs.ts";
-import { ANSWER_ACTION_ID, CANCEL_ACTION_ID, LINK_ACTION_ID, RETRY_ACTION_ID } from "../../lib/job-card.ts";
+import { answerJob, type JobView, retryJob, viewJob } from "../../lib/board-jobs.ts";
+import { ANSWER_ACTION_ID, LINK_ACTION_ID, RETRY_ACTION_ID } from "../../lib/job-card.ts";
 import type { Log } from "../../lib/machines.ts";
 import { noticeModal, verifySlackSignature } from "./secret-prompt.ts";
 
@@ -142,22 +143,6 @@ export async function handleJobAction(
         .catch((error: unknown) => deps.log("job_card.action_failed", { job: id, error: messageOf(error) }))
         .then(() => deps.refreshCard(id)),
     );
-
-  if (action.action_id === CANCEL_ACTION_ID) {
-    after(async () => {
-      try {
-        const job = await readJob(deps.team, id);
-        if (["completed", "failed", "canceled"].includes(job.state))
-          return tell(`#${job.ref} is already ${job.state}.`);
-        await cancelJob(deps.team, id, `Canceled in Slack by <@${user}>`);
-        deps.log("job_card.canceled", { job: id, user });
-      } catch (error) {
-        deps.log("job_card.cancel_failed", { job: id, error: messageOf(error) });
-        return tell(`Canceling the job failed: ${messageOf(error)}`);
-      }
-    });
-    return ack();
-  }
 
   if (action.action_id === RETRY_ACTION_ID) {
     after(async () => {

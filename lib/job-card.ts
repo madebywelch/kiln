@@ -36,7 +36,6 @@ export const CARD_LIVE_LABEL = "card-live";
 const LIVE = "1";
 
 /** Action IDs of the card's buttons, handled by kiln's Slack interactivity route. */
-export const CANCEL_ACTION_ID = "kiln_job_cancel";
 export const RETRY_ACTION_ID = "kiln_job_retry";
 export const ANSWER_ACTION_ID = "kiln_job_answer";
 /** A link button: Slack still sends its click, which needs only an acknowledgment. */
@@ -291,22 +290,6 @@ function buttons(view: JobView, rows: readonly Row[]): Block[] {
       url: link.url,
     });
   });
-  if (!SETTLED.has(view.state))
-    elements.push(
-      button(CANCEL_ACTION_ID, "Cancel", {
-        style: "danger",
-        confirm: {
-          title: { type: "plain_text", text: "Cancel this job?" },
-          text: {
-            type: "mrkdwn",
-            text: "Its worker stops within two minutes and its machine is deleted, with any kept work. Work it already pushed stays on its branch.",
-          },
-          confirm: { type: "plain_text", text: "Cancel job" },
-          deny: { type: "plain_text", text: "Keep it" },
-          style: "danger",
-        },
-      }),
-    );
   return elements.length ? [{ type: "actions", elements }] : [];
 }
 

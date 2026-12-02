@@ -9,7 +9,7 @@ import {
   type JobActionDeps,
 } from "../agent/lib/job-card-actions.ts";
 import { postJob, viewJob } from "../lib/board-jobs.ts";
-import { ANSWER_ACTION_ID, CANCEL_ACTION_ID, LINK_ACTION_ID, RETRY_ACTION_ID } from "../lib/job-card.ts";
+import { ANSWER_ACTION_ID, LINK_ACTION_ID, RETRY_ACTION_ID } from "../lib/job-card.ts";
 import { JOBS_CHANNEL, type JobSpec } from "../lib/jobs.ts";
 
 const SECRET = "signing-secret";
@@ -111,31 +111,20 @@ const stateOf = async (id: string) => viewJob((await team.thread(id, { limit: 1 
 describe("a job card's buttons", () => {
   it("leaves payloads that aren't signed, or aren't a card's, to the next handler", async () => {
     const job = await postJob(team, spec);
-    expect(await handle(click(CANCEL_ACTION_ID, job.id), "another-secret")).toBeUndefined();
+    expect(await handle(click(RETRY_ACTION_ID, job.id), "another-secret")).toBeUndefined();
     expect(await handle(click("kiln_secret_open", "{}"))).toBeUndefined();
     expect(await handle({ type: "view_submission", view: { callback_id: "kiln_secret" } })).toBeUndefined();
     deps = { ...deps, signingSecret: undefined };
-    expect(await handle(click(CANCEL_ACTION_ID, job.id))).toBeUndefined();
-    expect(await stateOf(job.id)).toBe("ready");
+    expect(await handle(click(RETRY_ACTION_ID, job.id))).toBeUndefined();
+    expect(calls.ephemeral).toEqual([]);
   });
 
-  it("cancels the job, saying who did, and redraws its card", async () => {
+  it("acknowledges a click on an older card's Cancel and leaves the job running", async () => {
     const job = await postJob(team, spec);
-    const response = await handle(click(CANCEL_ACTION_ID, job.id));
+    const response = await handle(click("kiln_job_cancel", job.id));
     expect(response?.status).toBe(200);
-    const { message } = await team.thread(job.id, { limit: 1 });
-    expect(message.task).toMatchObject({ state: "canceled", reason: "Canceled in Slack by <@U555>" });
-    expect(calls.refreshed).toEqual([job.id]);
-    expect(calls.logs).toContain("job_card.canceled");
-  });
-
-  it("tells only the clicker when the job already finished", async () => {
-    const job = await postJob(team, spec);
-    await (await claim()).complete("Draft PR: https://github.com/acme/web/pull/12");
-    await handle(click(CANCEL_ACTION_ID, job.id));
-    expect(calls.ephemeral).toEqual([`#${job.ref} is already completed.`]);
-    expect(await stateOf(job.id)).toBe("completed");
-    expect(calls.refreshed).toEqual([job.id]);
+    expect(await stateOf(job.id)).toBe("ready");
+    expect(calls.refreshed).toEqual([]);
   });
 
   it("retries a failed job and starts its machine now", async () => {
