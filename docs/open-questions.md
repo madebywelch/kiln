@@ -38,13 +38,13 @@ A coding CLI can read every secret its job gets, and what it prints goes to the 
 
 Pi runs on the same endpoint as Claude, but only Claude Code's output is read for a rate limit (`harnessRateLimit`), and the wait, the probe, and the hold on new jobs are built for Claude (`waiting for inference` in AGENTS.md). Pi retries a failed request a few times itself; past that, a rate-limited Pi job fails, and `retry_job` continues its kept session. Worth building once it happens: whether the endpoint's OpenAI side is limited separately from its Anthropic side decides whether a Pi limit should hold Claude jobs, and the probe would need an OpenAI model. Pi's error line on stderr (`piError`) is where a limit would show.
 
-## Waking the agent from outside Slack
+## Repo setup before a job runs
 
-Nothing outside Slack starts a turn: only a person's message, a schedule firing, or a job report. A deployment wants outside alerts (Grafana, a CI alert forwarder) to reach the agent as a message, so it can start jobs and schedules from them. Its stopgap polls an alert API from a scheduled job: late by the schedule's interval, and a job per check.
+A job's machine starts with a fresh clone and nothing installed; the coding CLI installs dependencies and works out how to run the checks on its own, every job, and a setup that fails looks like the CLI failing. A setup step the worker runs before the CLI would make that fast and visible. Not measured yet: how long CLIs spend on it (`pnpm trajectories --days 7`, then look at the first minutes of each run).
 
-- **An inbound webhook per project:** a URL with a shared secret that kiln turns into a message to the agent in a chosen channel or thread, as whoever set it up, with a cap on how often it fires. Needs a public endpoint on the agent's function, which kiln has avoided for GitHub (decisions.md, Workers).
-- **Slack as the inbox:** an incoming webhook or an alerting tool's Slack contact point posts in a channel the agent hears. Unchecked: whether eve delivers a message another app posted as a turn, and whether ambient screening (`agent/lib/ambient.ts`) would answer it.
-- Not decided.
+- **Where Capy keeps it:** in its app by default, edited by people and by the agent, every save a version; or, for a repo that commits `.capy/setup.json`, in that file, which then wins. The agent edits the file in a pull request like any other change, and its setup skill tests each command on a machine before saving it. Phases: `initialize` on a fresh clone, `refresh` when a restored checkout moves, `startup` services on every boot, named `commands` (test, lint) that never run on their own. A failed phase warns and the agent carries on in a degraded workspace. Snapshots of a finished setup boot in seconds and rebuild hourly when the repo or the setup moved.
+- **Leaning:** committed in each repo, written and kept current by jobs, reviewed by people in those jobs' pull requests. Setup changes with the code, and `kiln.config.yaml` never reaches the repos. A job on a repo without one would be asked to add it in its pull request.
+- **Open:** the file's name and place (`.kiln/` is the job's scratch, excluded from git, so not there); whether named commands earn their place next to the repo's own `AGENTS.md`; whether boat can boot a machine from a snapshot of a finished setup, and what keeping one current costs.
 
 ## Gateway left in production
 
