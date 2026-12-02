@@ -84,7 +84,7 @@ After changing scopes or events, reinstall the app from **Install App**.
 | A top-level message in a channel the agent is in | A decision model screens it (fails open). If it passes, the agent sees it with the channel's recent messages and takes part only if it has something useful to add. Its name in the text, or an audio attachment, skips the screen. |
 | A message that starts with `aside:` or `!aside`, after any mentions | Never sees it as a turn, wherever it is: people talking among themselves in a thread the agent follows cost nothing and get no reply. It can still read it later in the thread's history. "Aside from that, ..." is an ordinary message. |
 | A mention typed into a canvas's text | Answered. Slack sends only "was mentioned in a canvas", from a conversation no one sees and the app can't post in, so kiln tells the agent which canvas it was (the conversation's ID with `F` for `C`): it reads the canvas, does what the line mentioning it asks, takes its mention out of that line so the mentions left are the ones not yet answered, and answers the sender in a DM. A failed turn stays quiet, since there is nowhere to say so. |
-| A message from a bot or app, such as an alert a monitoring tool posts | Ignored, including in channels the agent is in: nothing outside Slack can start a turn except kiln's own schedules. |
+| A message from a bot or app, such as an alert a monitoring tool posts | Ignored, including in channels the agent is in. A service reaches the agent through a webhook instead (below). |
 
 Every message that reaches the agent, except a canvas mention, carries the conversation's name, such as "#guaca" or "a direct message", looked up once per channel with `conversations.info` (`channels:read`, `groups:read`). eve itself passes only the channel's ID, and a channel named after a project tells the agent which project a message is about.
 
@@ -104,6 +104,23 @@ Every top-level message in a busy channel costs one screening call, and the ones
 - A turn that fails, such as when inference is down or out of credit, posts eve's error notice only where a person spoke to the agent: a mention, a DM, or a reply in a thread it is part of. A message it overheard, an edit, or a turn a schedule started (a job's report, a check-back) fails quietly, logged as `turn.failed_quietly`, so an outage doesn't post an error in every thread (`agent/channels/slack.ts`). A job report whose turn failed goes back in the outbox and is handed over again with backoff (`job_reports.turn_failed`).
 - What GitHub says about a job's pull request afterwards (failed CI, a conflict, a person's review or comment, a close without merging) reaches the agent as a "[pull request update from GitHub]" turn in the job's thread, as the job's asker.
 - A run acts as a person only while they are in the workspace. Before a job's report or pull request update runs as its asker, and before a scheduled task fires as the person who set it, kiln asks Slack (`users.info`): deactivated, or not found, is gone. A report or update then runs as the app (`reports.asker_left`), which can't set a check-back. A task is disabled and its thread or channel told once (`tasks.creator_left`). A lookup that fails retries the run, so an outage never reads as a departure. The agent posts only when someone needs to hear it, and ends the turn silently otherwise ([workers.md](workers.md#pull-request-updates)).
+
+## Webhooks
+
+A service outside Slack (alerts, CI, a cron somewhere else) reaches the agent through an inbound webhook (`lib/hooks.ts`). Someone asks the agent to set one up in a thread or channel, with instructions for what to do with what arrives; `set_hook` makes it there, running as that person.
+
+- The agent answers with the hook's URL, `https://<agent>/eve/v1/webhooks/hk_<id>`, which is safe to share. kiln shows the token once, as an ephemeral message only that person sees; the agent never sees it, and kiln keeps only its hash. A lost token is replaced with `set_hook` and `newToken`.
+- The sender POSTs any body up to 100 KB with `Authorization: Bearer <token>`, or Basic auth with the token as the password (Grafana's and Alertmanager's webhook settings both take one). Never in the URL: Vercel logs every request's path. An `Idempotency-Key` header makes a retry harmless. A wrong token and an unknown hook both get 404.
+- Within a minute, the `hooks` schedule hands everything a hook received since the last minute to the agent as one message, in its thread or channel, as its person, with its instructions; JSON is shown pretty-printed. The agent answers there, or calls `no_reply`.
+- Each hook starts at most `perDay` turns a day (UTC; default 50). Past that, deliveries are logged (`hooks.capped`) and the conversation is told once that day.
+- Before each hand-over, kiln checks that the hook's person is still in the workspace (`users.info`). Once they've left, the hook is turned off and its conversation told; its URL then answers 410.
+- `list_hooks` shows them; `delete_hook` removes one and its URL stops working.
+
+```sh
+curl -X POST https://<agent>/eve/v1/webhooks/hk_0123456789ab \
+  -H "Authorization: Bearer $HOOK_TOKEN" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: deploy-4812" -d '{"alert":"error rate over 5%","service":"api"}'
+```
 
 ## Job cards
 

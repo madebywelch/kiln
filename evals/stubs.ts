@@ -24,6 +24,21 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
   { id: "cancel-job", tool: "cancel_job", outcome: { response: { job: "#b799fe5c", state: "canceled" } } },
   { id: "answer-job", tool: "answer_job", outcome: { response: { job: "#b799fe5c", state: "ready" } } },
   {
+    id: "set-hook",
+    tool: "set_hook",
+    outcome: {
+      response: {
+        hook: "grafana-alerts",
+        url: "https://agent.example.com/eve/v1/webhooks/hk_0123456789ab",
+        token: "shown once, only to <@U123>",
+        posts: "in this thread",
+        perDay: 50,
+      },
+    },
+  },
+  { id: "list-hooks", tool: "list_hooks", outcome: { response: { hooks: [] } } },
+  { id: "delete-hook", tool: "delete_hook", outcome: { response: { deleted: "grafana-alerts" } } },
+  {
     id: "steer-job",
     tool: "steer_job",
     outcome: { response: { job: "#b799fe5c", state: "claimed", reaches: "within 30 seconds" } },

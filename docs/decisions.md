@@ -68,6 +68,14 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 - The card's buttons work for anyone who can see it, consistent with no per-person permissions: anyone in the workspace can already ask the agent to answer or retry a job.
 - The card has no Cancel button. Canceling deletes a job's machine and kept work, a button makes that one misclick away, and people would rather ask the agent; Answer and Retry lose nothing.
 
+## Webhooks
+
+- Outside events reach the agent through inbound webhooks, so an alert can start its work without a person relaying it or a scheduled task polling for it. A hook is a capability the agent sets up; what to do when it fires is its instructions, given by the person who asked, not code.
+- The token goes in the `Authorization` header, never the URL. Vercel logs every request's path, and kiln's secret values never pass through logs. kiln keeps only the token's hash and shows the token once, ephemerally, to the person who set the hook up: the model never sees it, as it never sees a repo secret.
+- Deliveries are saved at once and handed over by a per-minute schedule, one message per hook per minute. A burst of alerts is one turn, and there is no lock or timer to strand in a serverless function: the schedule is the only reader. A minute's delay is nothing next to the turn that follows.
+- A daily cap counts turns, not deliveries, and what goes past it is logged and said once, not dropped silently.
+- A hook runs as the person who set it up, checked before every hand-over like a scheduled task's creator, and turns off once they leave. Capy (capy.ai) does the same for its automations.
+
 ## Doing things once
 
 - News that must be posted once is guarded by a `once` key on `slack_post`, claimed with an atomic create-if-absent write in Blob, not by reading Slack or the drive first: two turns seconds apart both read "not posted yet". The key is the agent's to choose, since only it knows what counts as the same news; kiln makes the claim atomic. Keys are kept forever: each names one piece of news.

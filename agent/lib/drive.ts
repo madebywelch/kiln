@@ -111,6 +111,16 @@ export function onceStore(): DriveStore {
   return localOnce;
 }
 
+let localHooks: DriveStore | undefined;
+
+/** Where inbound webhooks and what they received wait (lib/hooks.ts): beside the drive, not in it. */
+export function hookStore(): DriveStore {
+  const storeId = process.env.EVE_MEMORY_BLOB_STORE_ID;
+  if (storeId) return blobDrive(storeId, "kiln/hooks/");
+  localHooks ??= memoryDrive();
+  return localHooks;
+}
+
 /**
  * Where kiln keeps what it knows about each secret (lib/secret-labels.ts): beside the drive, not in it, so
  * the agent's drive tools never edit it.
