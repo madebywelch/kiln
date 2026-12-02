@@ -87,7 +87,10 @@ interface Row {
 export interface JobCard {
   /** The notification text, and what a client that can't show blocks shows. */
   readonly text: string;
-  /** A plan block with the job's rows, then who and what it runs on, then its buttons. */
+  /**
+   * A plan block with the job's rows, then who and what it runs on, then its buttons. Slack shows a plan
+   * collapsed to its title, so the title leads with where the job is.
+   */
   readonly blocks: Block[];
   /** The same card with a section in place of the plan block, for a Slack that refuses plan blocks. */
   readonly plainBlocks: Block[];
@@ -318,7 +321,12 @@ export function renderJobCard(job: MessageView): JobCard {
   return {
     text,
     blocks: [
-      { type: "plan", block_id: `kiln_job_${digest}`, title: heading, tasks: rows.map(planTask) },
+      {
+        type: "plan",
+        block_id: `kiln_job_${digest}`,
+        title: `${rows[0]?.title ?? view.state} · ${heading}`,
+        tasks: rows.map(planTask),
+      },
       ...tail,
     ],
     plainBlocks: [

@@ -89,7 +89,7 @@ describe("drawing a job's card", () => {
     const card = renderJobCard(job.message);
     expect(plan(card)).toMatchObject({
       type: "plan",
-      title: `#${job.ref} Add a christmas theme`,
+      title: `Queued · #${job.ref} Add a christmas theme`,
       tasks: [{ task_id: "job", title: "Queued", status: "in_progress" }],
     });
     expect(card.blocks[1]).toEqual({
@@ -121,6 +121,7 @@ describe("drawing a job's card", () => {
     await (await claim()).block("Red or green snow?", { kind: "needs_input" });
     const card = renderJobCard(await root(job.id));
     expect(plan(card).tasks[0]).toMatchObject({ title: "Waiting for an answer", status: "in_progress" });
+    expect(plan(card).title).toBe(`Waiting for an answer · #${job.ref} Add a christmas theme`);
     expect(textOf(plan(card).tasks[0]?.details)).toBe("Red or green snow?");
     expect(actions(card)).toEqual([ANSWER_ACTION_ID, CANCEL_ACTION_ID]);
   });
