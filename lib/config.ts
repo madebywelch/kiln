@@ -16,8 +16,9 @@ export type Harness = (typeof HARNESSES)[number];
 export const endpointHarnesses: readonly Harness[] = ["claude", "pi"];
 
 /**
- * The Pi release job machines install, into PI_PREFIX under the home directory (lib/machines.ts, setupScript),
- * only for Pi jobs: with its provider SDKs it is 164 MB.
+ * The Pi release Pi jobs run, from PI_PREFIX under the home directory (lib/machines.ts, setupScript): boat's own
+ * when its image carries this release, else installed there, which takes half a minute (164 MB with its
+ * provider SDKs).
  */
 export const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 export const PI_VERSION = "1.7.0";

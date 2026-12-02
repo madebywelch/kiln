@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, readlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type Board, board, type ClaimedTask } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -371,14 +375,72 @@ describe("setupScript", () => {
     expect(script.trim().endsWith("nohup node worker/main.ts < /dev/null &")).toBe(true);
   });
 
-  it("installs the pinned Pi on a Pi machine, before the worker starts, and only there", () => {
+  it("gets the pinned Pi on a Pi machine, before the worker starts, and only there", () => {
     const pi = setupScript("https://example.com/kiln.tgz", "pi").split("\n");
-    const install = pi.findIndex((line) => line.includes(`${PI_PACKAGE}@${PI_VERSION}`));
-    expect(pi[install]).toBe(
-      `[ "$(~/${PI_PREFIX}/bin/pi --version 2>/dev/null)" = ${PI_VERSION} ] || npm i -g --prefix ~/${PI_PREFIX} --ignore-scripts ${PI_PACKAGE}@${PI_VERSION} > /dev/null`,
-    );
-    expect(install).toBeLessThan(pi.findIndex((line) => line.startsWith("nohup node worker/main.ts")));
+    const line = pi.findIndex((text) => text.includes(PI_PACKAGE));
+    expect(line).toBeGreaterThan(0);
+    expect(line).toBeLessThan(pi.findIndex((text) => text.startsWith("nohup node worker/main.ts")));
     expect(setupScript("https://example.com/kiln.tgz", "claude")).not.toContain(PI_PACKAGE);
+  });
+
+  describe("Pi's line", () => {
+    const line =
+      setupScript("https://example.com/kiln.tgz", "pi")
+        .split("\n")
+        .find((text) => text.includes(PI_PACKAGE)) ?? "";
+    let home: string;
+    let bin: string;
+
+    beforeEach(async () => {
+      const dir = await mkdtemp(join(tmpdir(), "kiln-pi-setup-"));
+      home = join(dir, "home");
+      bin = join(dir, "bin");
+      await mkdir(home, { recursive: true });
+      await mkdir(bin, { recursive: true });
+      const script = async (name: string, body: string) => {
+        await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`);
+        await chmod(join(bin, name), 0o755);
+      };
+      await script("pi", 'echo "$IMAGE_PI"');
+      await script(
+        "npm",
+        [
+          'echo "$@" >> "$HOME/npm.log"',
+          'prefix=$(echo "$@" | sed -E "s/.*--prefix ([^ ]+).*/\\1/")',
+          'mkdir -p "$prefix/bin" && printf "#!/bin/sh\\necho $PI_VERSION\\n" > "$prefix/bin/pi" && chmod +x "$prefix/bin/pi"',
+        ].join("\n"),
+      );
+    });
+
+    const run = (imagePi: string) =>
+      execFileSync("bash", ["-euo", "pipefail", "-c", line], {
+        env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, IMAGE_PI: imagePi, PI_VERSION },
+      });
+    const installed = () =>
+      execFileSync(join(home, PI_PREFIX, "bin", "pi"), { env: { IMAGE_PI: "image" } })
+        .toString()
+        .trim();
+    const npmCalls = async () =>
+      (await readFile(join(home, "npm.log"), "utf8").catch(() => "")).split("\n").filter(Boolean);
+
+    it("links the image's own Pi when it is the pinned release, installing nothing", async () => {
+      run(PI_VERSION);
+      expect(await readlink(join(home, PI_PREFIX, "bin", "pi"))).toBe(join(bin, "pi"));
+      expect(await npmCalls()).toEqual([]);
+      run(PI_VERSION);
+      expect(await npmCalls()).toEqual([]);
+    });
+
+    it("installs the pinned release when the image's is another, replacing a link to it", async () => {
+      run(PI_VERSION);
+      run("0.1.0");
+      expect(await npmCalls()).toEqual([
+        `i -g --prefix ${join(home, PI_PREFIX)} --ignore-scripts ${PI_PACKAGE}@${PI_VERSION}`,
+      ]);
+      expect(installed()).toBe(PI_VERSION);
+      run("0.1.0");
+      expect(await npmCalls()).toHaveLength(1);
+    });
   });
 });
 

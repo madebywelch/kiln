@@ -150,7 +150,7 @@ pnpm eval         # the agent's real model on scripted conversations, on the inf
 
 - Board is experimental; its API and limits may change.
 - A job's result reaches Slack within a minute of settling.
-- A job waits about 20 seconds for its machine before it starts, a Pi job about 50, while Pi installs.
+- A job waits about 20 seconds for its machine before it starts. A Pi job waits about 30 seconds more when boat's image doesn't carry the Pi release kiln pins, while it installs.
 - Five jobs run at a time, Claude and Pi together (`maxRunningJobs`). OpenCode is off (`enabledHarnesses`).
 - A job's model never changes after it starts.
 - Reactions on the agent's messages don't reach it.

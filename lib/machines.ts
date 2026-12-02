@@ -309,10 +309,12 @@ const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 /**
  * Runs once the machine is up, in the background, with the repo environment's secrets in its
  * environment. The worker inherits them; its own credentials come from the settings file. A Pi machine
- * installs the Pi release kiln pins, unless an earlier start already did.
+ * gets the Pi release kiln pins at `pi`, unless an earlier start put it there: a link to the image's own Pi
+ * when that is the release, else an install, which first removes a link to an older release.
  */
 export function setupScript(code: string, harness: Harness): string {
   const pi = `~/${PI_PREFIX}/bin/pi`;
+  const isPinned = (command: string) => `[ "$(${command} --version 2>/dev/null)" = ${PI_VERSION} ]`;
   return [
     "set -euo pipefail",
     `exec >> ~/${WORKER_LOG_PATH} 2>&1`,
@@ -324,7 +326,11 @@ export function setupScript(code: string, harness: Harness): string {
     `npm ls -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null 2>&1 || npm i -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null`,
     ...(harness === "pi"
       ? [
-          `[ "$(${pi} --version 2>/dev/null)" = ${PI_VERSION} ] || npm i -g --prefix ~/${PI_PREFIX} --ignore-scripts ${PI_PACKAGE}@${PI_VERSION} > /dev/null`,
+          [
+            isPinned(pi),
+            `{ ${isPinned("pi")} && mkdir -p ~/${PI_PREFIX}/bin && ln -sf "$(command -v pi)" ${pi}; }`,
+            `{ rm -f ${pi} && npm i -g --prefix ~/${PI_PREFIX} --ignore-scripts ${PI_PACKAGE}@${PI_VERSION} > /dev/null; }`,
+          ].join(" || "),
         ]
       : []),
     "nohup node worker/main.ts < /dev/null &",
