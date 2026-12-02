@@ -6,6 +6,7 @@
 
 import { Boat } from "../../lib/boat.ts";
 import { BOARD_TOKEN_FIX, keptMachineDays } from "../../lib/config.ts";
+import { readJobRules } from "../../lib/job-rules.ts";
 import type { Asker } from "../../lib/jobs.ts";
 import {
   type InferenceNotices,
@@ -18,7 +19,7 @@ import {
 } from "../../lib/machines.ts";
 import { readSecretLabels } from "../../lib/secret-labels.ts";
 import { team } from "./board.ts";
-import { secretLabelStore, trajectoryUploads } from "./drive.ts";
+import { drive, secretLabelStore, trajectoryUploads } from "./drive.ts";
 import { DEFAULT_INFERENCE_MODEL } from "./inference.ts";
 import { slackApi } from "./slack.ts";
 
@@ -96,6 +97,7 @@ export function machineDeps(): MachineDeps | string {
       : { workerToken: workerTokenCheck(config.settings), tokenNotices: slackTokenNotices }),
     probeModel: process.env.KILN_MODEL || DEFAULT_INFERENCE_MODEL,
     secretLabels: () => readSecretLabels(secretLabelStore()),
+    jobRules: async (project) => readJobRules(await drive(), project),
     ...(trajectoryUrl ? { trajectoryUrl } : {}),
   };
 }

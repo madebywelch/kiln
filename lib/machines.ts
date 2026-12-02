@@ -35,6 +35,7 @@ import {
   workerServer,
 } from "./deployment.ts";
 import { type Inference, inferenceFrom, type ProbeResult, probeInference } from "./inference.ts";
+import { JOB_RULES_SETTING } from "./job-rules.ts";
 import {
   ANSWER_WAIT_LABEL,
   type Asker,
@@ -423,6 +424,18 @@ export interface MachineDeps {
    * Without it, machines save no trajectories.
    */
   readonly trajectoryUrl?: (pathname: string, validUntil: number) => Promise<string>;
+  /** A project's job rules from the drive (lib/job-rules.ts). Without it, jobs get none. */
+  readonly jobRules?: (project: string) => Promise<string>;
+}
+
+/**
+ * The setting that carries a job's rules to its machine, read at every launch and resume so a fresh run gets
+ * them as they are then. A drive that can't be read throws: the launch fails and is tried again next minute,
+ * rather than a job starting without rules it should have.
+ */
+async function jobRulesSetting(deps: MachineDeps, project: string): Promise<Record<string, string>> {
+  const rules = (await deps.jobRules?.(project)) ?? "";
+  return rules ? { [JOB_RULES_SETTING]: rules } : {};
 }
 
 /**
@@ -494,6 +507,7 @@ export async function launchMachine(
     log("machines.job_failed", { job: job.id, reason });
     return { failed: reason };
   }
+  const rules = await jobRulesSetting(deps, spec.repo);
   const launches = Number(job.labels[LAUNCHES_LABEL] ?? 0);
   await team.label(job.id, { set: { [LAUNCHES_LABEL]: String(launches + 1) } });
   const secrets = await jobSecrets(deps, spec);
@@ -524,6 +538,7 @@ export async function launchMachine(
           content: JSON.stringify({
             ...workerSettings(job.id, spec.harness, config, spec.repo, secrets),
             ...trajectory,
+            ...rules,
           }),
         },
       ],
@@ -549,6 +564,7 @@ export async function launchMachine(
     environment,
     secrets: Object.keys(secrets.secrets),
     launch: launches + 1,
+    rules: rules[JOB_RULES_SETTING]?.length ?? 0,
   });
   return { machine };
 }
@@ -716,13 +732,14 @@ function disposition(
  * never in the command, which boat keeps in the machine's history.
  */
 async function startResumed(deps: MachineDeps, config: LaunchConfig, machine: Machine, job: MessageView) {
+  const spec = decodeJob(job);
+  const rules = await jobRulesSetting(deps, spec.repo);
   const marker = `~/.kiln/started-${since(job, RESUMED_AT_LABEL) ?? 0}`;
   const claimed = await deps.boat.run(
     machine.id,
     `mkdir -p ~/.kiln && mkdir ${marker} 2>/dev/null && echo start || echo started`,
   );
   if (claimed !== "start") return;
-  const spec = decodeJob(job);
   const secrets = await jobSecrets(deps, spec);
   await deps.boat.writeFile(
     machine.id,
@@ -730,6 +747,7 @@ async function startResumed(deps: MachineDeps, config: LaunchConfig, machine: Ma
     JSON.stringify({
       ...workerSettings(job.id, spec.harness, config, spec.repo, secrets),
       ...(await trajectorySetting(deps, config, job.id, spec.repo)),
+      ...rules,
     }),
   );
   await deps.boat.startCommand(machine.id, setupScript(config.code, spec.harness));

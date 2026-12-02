@@ -897,6 +897,57 @@ describe("keeping a job's work on its stopped machine", () => {
     expect(machine?.commands.some((command) => command.command.includes("ghp_push"))).toBe(false);
   });
 
+  it("sends a job its rules from the drive at launch and at each resume, as they are then", async () => {
+    let rules = "Never touch production.";
+    const asked: string[] = [];
+    const withRules: MachineDeps = {
+      ...deps,
+      jobRules: async (project) => {
+        asked.push(project);
+        return rules;
+      },
+    };
+    const job = await postJob(team, spec);
+    await reconcileMachines(withRules);
+    const machine = fake.machines[0];
+    await runUntil(job.id, (claim) => claim.block("which shade?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await reconcileMachines(withRules);
+    rules = "Never touch production. Write tests first.";
+    now += 60 * 60_000;
+    await team.tasks.unblock(job.id);
+    await reconcileMachines(withRules);
+    if (machine) machine.state = "ready";
+    await reconcileMachines(withRules);
+
+    const settings = machine?.files.filter((file) => file.path === WORKER_SETTINGS_PATH) ?? [];
+    expect(settings.map((file) => JSON.parse(file.content).KILN_JOB_RULES)).toEqual([
+      "Never touch production.",
+      "Never touch production. Write tests first.",
+    ]);
+    expect(asked.every((project) => project === "web")).toBe(true);
+  });
+
+  it("sends no rules setting when the drive has none", async () => {
+    const job = await postJob(team, spec);
+    await launchMachine({ ...deps, jobRules: async () => "" }, job.message);
+    expect(JSON.parse(fake.machines[0]?.files[0]?.content ?? "{}")).not.toHaveProperty("KILN_JOB_RULES");
+  });
+
+  it("launches nothing, and counts no launch, when the drive can't be read", async () => {
+    const job = await postJob(team, spec);
+    const failing: MachineDeps = {
+      ...deps,
+      jobRules: async () => {
+        throw new Error("Vercel Blob: service unavailable");
+      },
+    };
+    await expect(launchMachine(failing, job.message)).rejects.toThrow(/service unavailable/);
+    expect(fake.machines).toHaveLength(0);
+    expect((await message(job.id)).labels).not.toHaveProperty(LAUNCHES_LABEL);
+  });
+
   it("gives a resumed machine a new trajectory path, so each start keeps its own", async () => {
     const issued: string[] = [];
     const withUploads: MachineDeps = {

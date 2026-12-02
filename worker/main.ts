@@ -120,6 +120,8 @@ const Config = z
     KILN_TRAJECTORY_URL: z.url().optional(),
     /** Claude Code's prompt cache TTL, from kiln.config.yaml's `promptCacheTtl`. */
     KILN_PROMPT_CACHE_TTL: z.enum(PROMPT_CACHE_TTLS).default(defaultPromptCacheTtl),
+    /** The job's rules from the agent's drive (lib/job-rules.ts), for a fresh run's prompt. */
+    KILN_JOB_RULES: z.string().optional(),
   })
   .refine(
     (config) =>
@@ -372,6 +374,7 @@ async function runClaimed(
       ...(config.KILN_TRAJECTORY_URL ? { trajectoryUrl: config.KILN_TRAJECTORY_URL } : {}),
       answerWaitMs: answerWaitMinutes * 60_000,
       promptCacheTtl: config.KILN_PROMPT_CACHE_TTL,
+      ...(config.KILN_JOB_RULES ? { rules: config.KILN_JOB_RULES } : {}),
     });
   } finally {
     stop();

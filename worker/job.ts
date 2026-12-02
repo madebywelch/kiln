@@ -135,6 +135,8 @@ export interface JobDeps {
   readonly harnessEnv?: NodeJS.ProcessEnv;
   /** Your own guidance for every job, from worker/instructions.md. */
   readonly guidance?: string;
+  /** The deployment's rules for this job, from the agent's drive (lib/job-rules.ts). */
+  readonly rules?: string;
   /** The repo's MCP servers, from the agent (KILN_MCP_SERVERS). Their ${NAME}s come from the environment. */
   readonly mcpServers?: Readonly<Record<string, McpServer>>;
   /** Hides the job's secrets in what it posts and keeps. Default: hides nothing. */
@@ -582,6 +584,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         deps.guidance,
         inputs,
         deps.secrets,
+        deps.rules,
       );
   const endpointEnv =
     spec.harness === "claude" && deps.inference
@@ -962,6 +965,7 @@ export function buildPrompt(
   guidance?: string,
   inputs: readonly string[] = [],
   secrets?: JobSecretsSettings,
+  rules?: string,
 ): string {
   const repos = where.repos ?? [];
   const project = repos.length > 1;
@@ -1035,6 +1039,15 @@ export function buildPrompt(
     );
   }
   if (guidance?.trim()) lines.push("# House rules", "", guidance.trim(), "");
+  if (rules?.trim())
+    lines.push(
+      "# Team rules",
+      "",
+      "From the team you work for, kept outside the repo. They add to the house rules, and win where the two disagree.",
+      "",
+      rules.trim(),
+      "",
+    );
   lines.push("# How to work", "");
   const prFile = project
     ? `\`${PR_FILE}\` at ${root}, or \`.kiln/pr-<repo>.md\` (such as \`.kiln/pr-${repos[0]?.key}.md\`) for a repo whose pull request needs its own`

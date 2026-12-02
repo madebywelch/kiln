@@ -132,6 +132,7 @@ interface RunOptions {
   registry?: Record<string, RegistryEntry>;
   harnessEnv?: NodeJS.ProcessEnv;
   guidance?: string;
+  rules?: string;
   mcpServers?: Record<string, McpServer>;
   inference?: { baseURL: string; apiKey: string };
   mask?: Mask;
@@ -205,6 +206,7 @@ async function work(
     registry: options.registry ?? registry,
     ...(options.harnessEnv ? { harnessEnv: options.harnessEnv } : {}),
     ...(options.guidance ? { guidance: options.guidance } : {}),
+    ...(options.rules ? { rules: options.rules } : {}),
     pushRetryDelaysMs: options.pushRetryDelaysMs ?? [],
     ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
     ...(options.inference ? { inference: options.inference } : {}),
@@ -1376,6 +1378,26 @@ describe("house rules and MCP servers", () => {
     await postJob(team, spec);
     const { record } = await work({ mode: "nothing", guidance: "Always write tests first." });
     expect(record.stdin).toContain("# House rules\n\nAlways write tests first.");
+  });
+
+  it("puts the team's rules after the house rules in a fresh run's prompt", async () => {
+    await postJob(team, spec);
+    const { record } = await work({
+      mode: "nothing",
+      guidance: "Always write tests first.",
+      rules: "Never touch production.",
+    });
+    const house = record.stdin.indexOf("# House rules");
+    const rules = record.stdin.indexOf("# Team rules");
+    expect(house).toBeGreaterThan(-1);
+    expect(rules).toBeGreaterThan(house);
+    expect(record.stdin).toContain("Never touch production.");
+  });
+
+  it("leaves the team rules out when there are none", async () => {
+    await postJob(team, spec);
+    const { record } = await work({ mode: "nothing" });
+    expect(record.stdin).not.toContain("# Team rules");
   });
 
   it("gives a job the MCP servers the agent sent, with secrets from the worker's environment", async () => {
