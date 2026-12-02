@@ -30,7 +30,38 @@ describe("the inference endpoint", () => {
     expect(messagesRoot("https://gw.example.com/anthropic")).toBe("https://gw.example.com/anthropic/v1");
   });
 
-  it("serves the agent's model: <host>/v1/messages, the key as x-api-key, Fable 5.2 unless KILN_MODEL says otherwise", async () => {
+  it("sends Astra to Responses with extra-high reasoning and no stored conversation", async () => {
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      expect(String(input)).toBe("https://llm.example.com/v1/responses");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-test");
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        model: "gpt-6.2-astra",
+        reasoning: { effort: "xhigh" },
+        store: false,
+      });
+      return Response.json({
+        id: "resp_1",
+        created_at: 1,
+        model: "gpt-6.2-astra",
+        output: [
+          {
+            type: "message",
+            id: "msg_1",
+            role: "assistant",
+            content: [{ type: "output_text", text: "pong", annotations: [] }],
+          },
+        ],
+      });
+    };
+    const model = inferenceModel(
+      { baseURL: "https://llm.example.com/v1", apiKey: "sk-test" },
+      undefined,
+      fetch,
+    );
+    expect((await generateText({ model, reasoning: "xhigh", prompt: "ping" })).text).toBe("pong");
+  });
+
+  it("serves Claude overrides through Messages with the key as x-api-key", async () => {
     const seen: { url: string; key: string | null; model: string }[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const body = JSON.parse(String(init?.body));
@@ -47,7 +78,7 @@ describe("the inference endpoint", () => {
     };
     const endpoint = { baseURL: "https://llm.example.com", apiKey: "sk-test" };
     const { text } = await generateText({
-      model: inferenceModel(endpoint, undefined, fetch),
+      model: inferenceModel(endpoint, "claude-fable-5-2", fetch),
       prompt: "ping",
     });
     expect(text).toBe("pong");

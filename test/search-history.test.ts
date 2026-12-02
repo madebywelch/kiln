@@ -97,7 +97,11 @@ describe("earlier web searches encrypted for another account", () => {
   it("keeps the thread going: the turn is sent again with the search as text and its citations dropped", async () => {
     const endpoint = otherAccount();
     const { text } = await generateText({
-      model: inferenceModel({ baseURL: "https://llm.example.com", apiKey: "sk" }, undefined, endpoint.fetch),
+      model: inferenceModel(
+        { baseURL: "https://llm.example.com", apiKey: "sk" },
+        "claude-fable-5-2",
+        endpoint.fetch,
+      ),
       tools: { web_search: anthropic.tools.webSearch_20250305() },
       messages: searched,
     });

@@ -20,7 +20,6 @@ import {
 import { readSecretLabels } from "../../lib/secret-labels.ts";
 import { team } from "./board.ts";
 import { drive, secretLabelStore, trajectoryUploads } from "./drive.ts";
-import { DEFAULT_INFERENCE_MODEL } from "./inference.ts";
 import { slackApi } from "./slack.ts";
 
 export const log: Log = (event, fields = {}) => console.info(JSON.stringify({ event, ...fields }));
@@ -95,7 +94,7 @@ export function machineDeps(): MachineDeps | string {
     ...(typeof config === "string"
       ? {}
       : { workerToken: workerTokenCheck(config.settings), tokenNotices: slackTokenNotices }),
-    probeModel: process.env.KILN_MODEL || DEFAULT_INFERENCE_MODEL,
+    probeModel: "claude-fable-5-2",
     secretLabels: () => readSecretLabels(secretLabelStore()),
     jobRules: async (project) => readJobRules(await drive(), project),
     ...(trajectoryUrl ? { trajectoryUrl } : {}),

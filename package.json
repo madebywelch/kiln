@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.107",
+    "@ai-sdk/openai": "^4.0.127",
     "@vercel/blob": "2.9.0",
     "@vercel/board": "0.57.0",
     "@vercel/connect": "^2.9.6",

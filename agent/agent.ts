@@ -1,24 +1,23 @@
 import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
 import { inferenceFrom } from "../lib/inference.ts";
-import { inferenceModel } from "./lib/inference.ts";
+import { DEFAULT_INFERENCE_MODEL, inferenceModel } from "./lib/inference.ts";
 
 /**
  * The agent's own model, for conversation and judgment. The coding work runs on
  * workers, not on this model. One of two routes, picked by which settings are
  * present:
  *
- * - INFERENCE_BASE_URL and INFERENCE_API_KEY: the deployment's Anthropic-compatible
- *   endpoint (lib/inference.ts), with KILN_MODEL as its model ID (default
- *   claude-fable-5-2). Workers' Claude Code jobs use it too.
+ * - INFERENCE_BASE_URL and INFERENCE_API_KEY: the deployment's inference endpoint, with
+ *   KILN_MODEL as its model ID. GPT models use Responses; Claude models use Messages.
  * - Neither, as in local development: AI Gateway, with KILN_MODEL as a Gateway
  *   model ID. Evals never take this route (evals/evals.config.ts).
  *
  * KILN_REASONING sets the reasoning level on every route.
  */
-const DEFAULT_MODEL = "anthropic/claude-fable-5.2";
+const DEFAULT_MODEL = `openai/${DEFAULT_INFERENCE_MODEL}`;
 const REASONING = ["provider-default", "none", "minimal", "low", "medium", "high", "xhigh"] as const;
-const DEFAULT_REASONING: (typeof REASONING)[number] = "high";
+const DEFAULT_REASONING: (typeof REASONING)[number] = "xhigh";
 const CUSTOM_CONTEXT_WINDOW = 200_000;
 
 function reasoning(): (typeof REASONING)[number] {

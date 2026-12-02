@@ -1,9 +1,8 @@
 /**
- * A deployment's own inference endpoint, Anthropic-compatible, from
+ * A deployment's own inference endpoint (OpenAI Responses and Anthropic Messages), from
  * INFERENCE_BASE_URL and INFERENCE_API_KEY on the agent's Vercel project. When
- * set, the agent's own model and every Claude Code job run on it; without it the
- * agent falls back to AI Gateway and Claude jobs can't start. The key goes as x-api-key,
- * as Anthropic's API and Claude Code send it.
+ * set, the agent's own model and every Claude Code and Pi job run on it; without it the
+ * agent falls back to AI Gateway and jobs can't start.
  */
 
 export interface Inference {
@@ -28,7 +27,7 @@ export function inferenceHost(baseURL: string): string {
   return baseURL.trim().replace(/\/+$/, "").replace(/\/v1$/, "");
 }
 
-/** The Messages API root, with /v1: what the AI SDK's Anthropic provider takes. */
+/** The versioned API root for Messages and Responses. */
 export function messagesRoot(baseURL: string): string {
   return `${inferenceHost(baseURL)}/v1`;
 }
