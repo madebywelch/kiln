@@ -2,14 +2,15 @@
  * Tasks people schedule in conversation: "in 5 hours, check the deploy", "every
  * weekday at 9am Eastern, summarize open PRs". eve stores them in Vercel
  * Schedules and fires them; each firing hands the task to the agent in the
- * thread or channel where it was set. Experimental eve API.
+ * thread or channel where it was set, as the person who set it, while they are
+ * still in the workspace (creatorAccess). Experimental eve API.
  */
 
 import { defineDynamicSchedules } from "eve/experimental/schedules";
 import { never } from "eve/tools/approval";
 import { z } from "zod";
 import slack from "../channels/slack.ts";
-import { firingMessage, POST_WHERE, prepareTask } from "../lib/scheduled-task.ts";
+import { creatorAccess, firingMessage, POST_WHERE, prepareTask } from "../lib/scheduled-task.ts";
 
 export default defineDynamicSchedules({
   id: "tasks",
@@ -42,7 +43,7 @@ export default defineDynamicSchedules({
     disable: never(),
     invoke: never(),
   },
-  auth: () => ({ attributes: {} }),
+  auth: (check) => creatorAccess(check),
   async run({ payload, occurrence, to }) {
     await to(slack, {
       channelId: payload.channelId,

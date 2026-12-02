@@ -8,6 +8,7 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 - No identity config to get started. Nothing maps Slack users in `.env`.
 - It hears a channel without being addressed: it reads the channel's recent history and judges whether to speak (`agent/lib/ambient.ts`), instead of waiting for an @mention.
 - When convenience and isolation trade off, kiln leans to convenience and says where the trust boundary is (README, Trust).
+- Work acts as a person only while they are in the workspace. Reports, pull request updates, and scheduled tasks run as whoever started them, long after; without a check, a deactivated person's daily task kept running as them. Slack is asked before each run, not cached: a run is rare, and a stale answer is the failure. A report goes to the thread as the app rather than not at all, since the thread still needs it; a task stops, since nobody chose to keep it. Capy re-verifies an automation's run-as person on every run the same way.
 
 ## Capabilities, not workflows
 

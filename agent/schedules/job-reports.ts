@@ -10,10 +10,11 @@
 import { defineSchedule } from "eve/schedules";
 import { jobFilesFolder, retryReport, sweepReports } from "../../lib/board-jobs.ts";
 import { driveName, writeFile } from "../../lib/drive.ts";
-import { artifactPath, askerAuth } from "../../lib/jobs.ts";
+import { artifactPath } from "../../lib/jobs.ts";
 import slack from "../channels/slack.ts";
 import { team } from "../lib/board.ts";
 import { drive } from "../lib/drive.ts";
+import { reportAuth } from "../lib/people.ts";
 
 export default defineSchedule({
   cron: "* * * * *",
@@ -28,7 +29,7 @@ export default defineSchedule({
            */
           const delivery = await to(slack, { channelId: origin.channelId, threadTs: origin.threadTs }).send(
             message,
-            { auth: origin.asker ? askerAuth(origin.asker) : appAuth, idempotencyKey },
+            { auth: await reportAuth(origin.asker, appAuth, jobId), idempotencyKey },
           );
           /*
            * A failed turn, such as one with inference down, posts nothing (agent/channels/slack.ts), so the

@@ -9,10 +9,10 @@ import { defineSchedule } from "eve/schedules";
 import { agentGitHubToken, pullRequestEvents } from "../../lib/config.ts";
 import { deployment } from "../../lib/deployment.ts";
 import { githubForWatch } from "../../lib/github-pulls.ts";
-import { askerAuth } from "../../lib/jobs.ts";
 import { sweepPullRequests } from "../../lib/pull-watch.ts";
 import slack from "../channels/slack.ts";
 import { team } from "../lib/board.ts";
+import { reportAuth } from "../lib/people.ts";
 
 export default defineSchedule({
   cron: "* * * * *",
@@ -26,9 +26,9 @@ export default defineSchedule({
         github: githubForWatch(token),
         githubOf: (key) => (typeof config === "string" ? undefined : config.repos[key]?.github),
         events: pullRequestEvents,
-        async deliver(origin, message, idempotencyKey) {
+        async deliver(origin, message, idempotencyKey, jobId) {
           await to(slack, { channelId: origin.channelId, threadTs: origin.threadTs }).send(message, {
-            auth: origin.asker ? askerAuth(origin.asker) : appAuth,
+            auth: await reportAuth(origin.asker, appAuth, jobId),
             idempotencyKey,
           });
         },

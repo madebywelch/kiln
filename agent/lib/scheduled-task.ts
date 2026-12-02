@@ -3,7 +3,8 @@
  * the schedule definition so tests can check it without eve's runtime.
  */
 
-import { slackHere } from "./slack.ts";
+import { hasLeft, type SlackLookup, slackPersonOf } from "./people.ts";
+import { slackApi, slackHere } from "./slack.ts";
 
 /** Where a task reports: the thread it was set in, or a new message in that channel each time. */
 export const POST_WHERE = ["thread", "channel"] as const;
@@ -39,6 +40,46 @@ export function firingMessage(task: string, name: string, scheduledAt: string): 
     `Do it now: ${task}`,
     "Post the outcome here. If it needs no message, call no_reply.",
   ].join("\n");
+}
+
+export interface CreatorCheck {
+  readonly principal: { readonly authenticator: string; readonly principalId: string };
+  readonly payload: PreparedTask;
+  readonly occurrence: { readonly name: string; readonly displayName?: string };
+  readonly schedule: { disable(): Promise<void> };
+}
+
+/**
+ * eve's check before each firing: the task runs as the person who set it only while they are in the workspace.
+ * One who has left has the task disabled and its conversation told, once; the firing is denied. A failed
+ * lookup throws, and eve retries the firing.
+ */
+export async function creatorAccess(
+  { principal, payload, occurrence, schedule }: CreatorCheck,
+  lookup: SlackLookup = slackApi,
+): Promise<{ readonly attributes: Record<string, string> } | null> {
+  const person = slackPersonOf(principal);
+  if (!person) return { attributes: {} };
+  if (!(await hasLeft(person, lookup))) return { attributes: { user_id: person.userId } };
+  await schedule.disable();
+  const name = occurrence.displayName ?? occurrence.name;
+  console.info(JSON.stringify({ event: "tasks.creator_left", task: name, user: person.userId }));
+  try {
+    await lookup(
+      "chat.postMessage",
+      {
+        channel: payload.channelId,
+        ...(payload.threadTs ? { thread_ts: payload.threadTs } : {}),
+        text: `I stopped the scheduled task "${name}": <@${person.userId}> set it and has left the workspace. Ask me to set it up again if it's still needed.`,
+      },
+      person.teamId,
+    );
+  } catch (error) {
+    console.warn(
+      JSON.stringify({ event: "tasks.creator_left_notice_failed", task: name, error: String(error) }),
+    );
+  }
+  return null;
 }
 
 /** A stored task as the schedules client lists it: what `list_tasks` needs of a ScheduleRecord. */

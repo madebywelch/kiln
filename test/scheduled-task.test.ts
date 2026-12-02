@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { SlackLookup } from "../agent/lib/people.ts";
 import {
+  creatorAccess,
   firingMessage,
   instantOf,
   isSpent,
@@ -95,5 +97,84 @@ describe("pending tasks", () => {
       { name: "standup-7f3a", label: "weekday standup", runs: "cron 0 9 * * 1-5 America/New_York" },
     ]);
     expect(pendingTasks(records, now, "PR 1207").map((task) => task.name)).toEqual(["merge-pr-1207-91bc"]);
+  });
+});
+
+describe("creatorAccess", () => {
+  const principal = { authenticator: "slack-webhook", principalId: "slack:T1:U1" };
+  const payload = { task: "summarize open PRs", channelId: "C1", threadTs: "1.0" };
+  const occurrence = { name: "tasks/abc", displayName: "Weekday PR summary" };
+
+  function setup(user: Record<string, unknown> | Error, post: "ok" | "fails" = "ok") {
+    const calls: { operation: string; body: Record<string, unknown>; teamId?: string }[] = [];
+    let disabled = 0;
+    const lookup: SlackLookup = async (operation, body, teamId) => {
+      calls.push({ operation, body, ...(teamId ? { teamId } : {}) });
+      if (operation === "chat.postMessage" && post === "fails") throw new Error("channel_not_found");
+      if (operation === "users.info" && user instanceof Error) throw user;
+      return { ok: true, user };
+    };
+    const schedule = {
+      async disable() {
+        disabled++;
+      },
+    };
+    return { calls, lookup, schedule, disabled: () => disabled };
+  }
+
+  it("lets a task fire as the person who set it while they are in the workspace", async () => {
+    const slack = setup({ id: "U1", deleted: false });
+    const result = await creatorAccess(
+      { principal, payload, occurrence, schedule: slack.schedule },
+      slack.lookup,
+    );
+    expect(result).toEqual({ attributes: { user_id: "U1" } });
+    expect(slack.disabled()).toBe(0);
+  });
+
+  it("stops the task of a person who has left, and tells its conversation once", async () => {
+    const slack = setup({ id: "U1", deleted: true });
+    const result = await creatorAccess(
+      { principal, payload, occurrence, schedule: slack.schedule },
+      slack.lookup,
+    );
+    expect(result).toBeNull();
+    expect(slack.disabled()).toBe(1);
+    expect(slack.calls[1]).toMatchObject({
+      operation: "chat.postMessage",
+      body: { channel: "C1", thread_ts: "1.0" },
+      teamId: "T1",
+    });
+    expect(String(slack.calls[1]?.body.text)).toContain('"Weekday PR summary"');
+    expect(String(slack.calls[1]?.body.text)).toContain("<@U1>");
+  });
+
+  it("still stops the task when the notice can't be posted", async () => {
+    const slack = setup({ id: "U1", deleted: true }, "fails");
+    const result = await creatorAccess(
+      { principal, payload, occurrence, schedule: slack.schedule },
+      slack.lookup,
+    );
+    expect(result).toBeNull();
+    expect(slack.disabled()).toBe(1);
+  });
+
+  it("throws, so eve retries the firing, when Slack can't say, and stops nothing", async () => {
+    const slack = setup(new Error("fetch failed"));
+    await expect(
+      creatorAccess({ principal, payload, occurrence, schedule: slack.schedule }, slack.lookup),
+    ).rejects.toThrow(/fetch failed/);
+    expect(slack.disabled()).toBe(0);
+  });
+
+  it("asks nothing about a task set by something other than a Slack person", async () => {
+    const slack = setup({});
+    const local = { authenticator: "local", principalId: "dev" };
+    const result = await creatorAccess(
+      { principal: local, payload, occurrence, schedule: slack.schedule },
+      slack.lookup,
+    );
+    expect(result).toEqual({ attributes: {} });
+    expect(slack.calls).toEqual([]);
   });
 });
