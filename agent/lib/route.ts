@@ -15,8 +15,18 @@ export const CHANNEL_GUIDANCE =
   "in your history. Take part only if you are spoken to by name, or you have something specific and " +
   "useful to add; otherwise call `no_reply`.";
 
+/**
+ * Whether a message is marked as people talking among themselves: it starts with `aside:` or `!aside`, after
+ * any mentions of the people it is for. "Aside from that, ..." is an ordinary message.
+ */
+export function isAside(text: string): boolean {
+  return /^(?:\s*(?:<@[A-Z0-9]+(?:\|[^>]*)?>|@[\w.-]+))*\s*(?:aside:|!aside\b)/i.test(text);
+}
+
 export interface RouteInput {
   readonly fromBot: boolean;
+  /** The message's text, as Slack sent it. */
+  readonly text: string;
   readonly topLevel: boolean;
   readonly directMessage: boolean;
   readonly mentioned: boolean;
@@ -32,6 +42,7 @@ export interface RouteInput {
 /** Why a message did or did not reach the agent, for the log. */
 export type RouteReason =
   | "bot"
+  | "aside"
   | "edit"
   | "addressed"
   | "followed-thread"
@@ -47,6 +58,7 @@ export interface RouteDecision {
 export async function route(input: RouteInput): Promise<RouteDecision> {
   const { auth } = input;
   if (input.fromBot) return { result: null, reason: "bot" };
+  if (isAside(input.text)) return { result: null, reason: "aside" };
   if (input.edit) return { result: { auth, status: "deferred", guidance: THREAD_GUIDANCE }, reason: "edit" };
 
   if (input.mentioned || input.directMessage) {

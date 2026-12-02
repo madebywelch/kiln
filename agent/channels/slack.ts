@@ -42,6 +42,7 @@ export default slackChannel({
     const topLevel = message.threadTs === message.ts;
     const { result, reason } = await route({
       fromBot: message.author?.isBot !== false,
+      text: message.text,
       topLevel,
       directMessage: message.raw.channel_type === "im",
       mentioned: ctx.isBotMentioned(),

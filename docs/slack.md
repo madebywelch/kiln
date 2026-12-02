@@ -82,6 +82,7 @@ After changing scopes or events, reinstall the app from **Install App**.
 | A reply in a thread the agent is part of | Sees it, answers only if it is meant for it, else stays silent. |
 | A reply in a thread the agent is not part of | Doesn't see it, unless mentioned. `slack_history` can read the thread later. |
 | A top-level message in a channel the agent is in | A decision model screens it (fails open). If it passes, the agent sees it with the channel's recent messages and takes part only if it has something useful to add. Its name in the text, or an audio attachment, skips the screen. |
+| A message that starts with `aside:` or `!aside`, after any mentions | Never sees it as a turn, wherever it is: people talking among themselves in a thread the agent follows cost nothing and get no reply. It can still read it later in the thread's history. "Aside from that, ..." is an ordinary message. |
 | A message from a bot or app, such as an alert a monitoring tool posts | Ignored, including in channels the agent is in: nothing outside Slack can start a turn except kiln's own schedules. |
 
 Every message that reaches the agent carries the conversation's name, such as "#guaca" or "a direct message", looked up once per channel with `conversations.info` (`channels:read`, `groups:read`). eve itself passes only the channel's ID, and a channel named after a project tells the agent which project a message is about.

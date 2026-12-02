@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   announcesFailure,
   CHANNEL_GUIDANCE,
+  isAside,
   ROUTE_ATTRIBUTE,
   type RouteInput,
   route,
@@ -17,6 +18,7 @@ function input(overrides: Partial<RouteInput> = {}): RouteInput & { calls: strin
   return {
     calls,
     fromBot: false,
+    text: "should we theme the site for christmas?",
     topLevel: true,
     directMessage: false,
     mentioned: false,
@@ -39,6 +41,19 @@ function input(overrides: Partial<RouteInput> = {}): RouteInput & { calls: strin
 }
 
 describe("route", () => {
+  it("keeps an aside from the agent, even one that mentions it, before doing any work", async () => {
+    for (const overrides of [
+      { text: "aside: Bo, can you look at this one?" },
+      { text: "!aside lunch?", topLevel: false },
+      { text: "<@U2> aside: did you see the CI run?", mentioned: true },
+      { text: "Aside: re-running it", directMessage: true },
+    ]) {
+      const i = input(overrides);
+      expect(await route(i)).toEqual({ result: null, reason: "aside" });
+      expect(i.calls).toEqual([]);
+    }
+  });
+
   it("ignores other bots before doing any work", async () => {
     const i = input({ fromBot: true, mentioned: true });
     expect((await route(i)).result).toBeNull();
@@ -145,5 +160,23 @@ describe("failed turns", () => {
     expect(announcesFailure({ scheduled: false, route: "edit" })).toBe(false);
     expect(announcesFailure({ scheduled: false, route: undefined })).toBe(false);
     expect(announcesFailure({ scheduled: true, route: "addressed" })).toBe(false);
+  });
+});
+
+describe("isAside", () => {
+  it("takes aside: or !aside at the start, after mentions", () => {
+    expect(isAside("aside: not for the agent")).toBe(true);
+    expect(isAside("  ASIDE:no space")).toBe(true);
+    expect(isAside("!aside")).toBe(true);
+    expect(isAside("<@U0123ABCD> <@U0456|bo> aside: you two")).toBe(true);
+    expect(isAside("@bo !aside lunch?")).toBe(true);
+  });
+
+  it("leaves ordinary messages that happen to say aside", () => {
+    expect(isAside("Aside from that, can you check the deploy?")).toBe(false);
+    expect(isAside("aside")).toBe(false);
+    expect(isAside("put this aside: later")).toBe(false);
+    expect(isAside("!asides")).toBe(false);
+    expect(isAside("")).toBe(false);
   });
 });
