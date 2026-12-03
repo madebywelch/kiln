@@ -1,6 +1,6 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
-import { postJob } from "../../lib/board-jobs.ts";
+import { postJob, resolveJobId } from "../../lib/board-jobs.ts";
 import {
   agentGitHubToken,
   defaultModels,
@@ -21,10 +21,12 @@ import {
   MAX_BRIEF_CHARS,
   MAX_JOB_FILE_BYTES,
   MAX_JOB_FILES,
+  MAX_JOB_NEEDS,
   MAX_TITLE_CHARS,
   resolveSelection,
 } from "../../lib/jobs.ts";
 import { JOB_SECRETS } from "../../lib/secrets.ts";
+import { readWork, recordWorkJobStarted, resolveWorkId, WorkError } from "../../lib/work.ts";
 import { team } from "../lib/board.ts";
 import { drive } from "../lib/drive.ts";
 import { launchNow } from "../lib/machines.ts";
@@ -169,6 +171,22 @@ export default defineDynamic(() => {
           "For a project: which of its repos (by key) the pull request (pull_request or stack_on) is on. Not " +
             "needed for a single repo.",
         ),
+      depends_on: z
+        .array(z.string())
+        .max(MAX_JOB_NEEDS)
+        .optional()
+        .describe(
+          'References of earlier jobs that must complete before this one starts, e.g. ["#b799fe5c"]. ' +
+            "This job waits until every one completes, then starts on its own with their outcomes in its prompt. " +
+            "Use this to chain steps (such as an investigation followed by a change job) without waiting in Slack.",
+        ),
+      work: z
+        .string()
+        .optional()
+        .describe(
+          "Reference of a durable work item (from start_work / list_work, e.g. #a1b2c3d4) that this job advances. " +
+            "Links the job and its pull requests to that work item and gives the worker its goal, decisions, and recent timeline.",
+        ),
     }),
     label: { start: ({ repo, title }) => `Start job on ${repo}: ${title}` },
     async execute(input, ctx) {
@@ -191,6 +209,17 @@ export default defineDynamic(() => {
         ? await siblingPulls(agentGitHubToken(process.env), repos[input.repo]?.repos ?? [], continues)
         : [];
       const stackedOn = await pull(input.stack_on, "stack");
+      const needs: string[] = [];
+      for (const dep of input.depends_on ?? []) needs.push(await resolveJobId(team, dep));
+      let workId: string | undefined;
+      if (input.work) {
+        workId = await resolveWorkId(team, input.work);
+        const { work } = await readWork(team, workId);
+        if (work.state === "canceled")
+          throw new WorkError(
+            `work item #${work.ref} is canceled; pick an active work item or start a new one`,
+          );
+      }
       const here = slackHere(ctx);
       const asker = askerOfSession(ctx.session.auth);
       const files = await collectJobFiles(input.files ?? [], {
@@ -215,16 +244,21 @@ export default defineDynamic(() => {
           secrets: input.secrets,
           ...(continues ? { continues, alsoContinues } : {}),
           ...(stackedOn ? { stackedOn } : {}),
+          ...(workId ? { work: workId } : {}),
         },
         files,
+        ...(needs.length ? [{ needs }] : []),
       );
-      await launchNow();
+      if (workId) await recordWorkJobStarted(team, workId, job).catch(() => {});
+      if (job.state === "ready") await launchNow();
       return {
         job: `#${job.ref}`,
         state: job.state,
         runsOn: job.runsOn,
         secrets: job.secrets,
         reportsTo: reportsTo(job.origin, here),
+        ...(job.needs.length ? { dependsOn: job.needs.map((ref) => `#${ref}`) } : {}),
+        ...(job.work ? { work: `#${job.work}` } : {}),
         ...(continues ? { continues: `#${continues.number} (${continues.branch})` } : {}),
         ...(alsoContinues.length
           ? { alsoContinues: alsoContinues.map((sibling) => `${sibling.repo}#${sibling.number}`) }

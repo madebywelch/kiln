@@ -14,6 +14,7 @@ import { artifactPath } from "../../lib/jobs.ts";
 import slack from "../channels/slack.ts";
 import { team } from "../lib/board.ts";
 import { drive } from "../lib/drive.ts";
+import { launchNow } from "../lib/machines.ts";
 import { reportAuth } from "../lib/people.ts";
 
 export default defineSchedule({
@@ -47,10 +48,11 @@ export default defineSchedule({
           const path = artifactPath(file.name).split("/").map(driveName).join("/");
           await writeFile(await drive(), `${jobFilesFolder(job.id)}${path}`, file.bytes);
         },
-      ).then((result) => {
+      ).then(async (result) => {
         if (result.delivered.length || result.failed.length) {
           console.info(JSON.stringify({ event: "job_reports.swept", ...result }));
         }
+        if (result.delivered.length) await launchNow();
       }),
     );
   },

@@ -699,8 +699,14 @@ function disposition(
     }
     return { act: "delete", why: "its job is waiting for an answer" };
   }
+  if (state === "waiting") {
+    if (holdsWork) {
+      return stopped ? { act: "keep" } : { act: "stop", why: "its job is waiting on prerequisites" };
+    }
+    return { act: "delete", why: "its job is waiting on prerequisites" };
+  }
   if (state !== "ready") {
-    if (state === "claimed" || state === "waiting") return { act: "keep" };
+    if (state === "claimed") return { act: "keep" };
     return { act: "delete", why: "its job is over" };
   }
   if (stopped) return { act: "keep" };

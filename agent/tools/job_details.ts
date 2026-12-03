@@ -11,7 +11,15 @@ export default defineTool({
   label: { start: ({ job }) => `Read job ${job}` },
   async execute({ job: named }) {
     const { job, brief, files, log } = await readJob(team, await resolveJobId(team, named));
-    const { origin: _origin, id: _id, ref, ...rest } = job;
-    return { job: `#${ref}`, ...rest, brief, files, log };
+    const { origin: _origin, id: _id, ref, needs, work, ...rest } = job;
+    return {
+      job: `#${ref}`,
+      ...rest,
+      ...(needs.length ? { dependsOn: needs.map((dep) => `#${dep}`) } : {}),
+      ...(work ? { work: `#${work}` } : {}),
+      brief,
+      files,
+      log,
+    };
   },
 });

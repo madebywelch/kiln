@@ -6,7 +6,7 @@
 import { access, appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
-import type { Attachment, Board, ClaimedTask } from "@vercel/board";
+import type { Attachment, Board, ClaimedTask, MessageView } from "@vercel/board";
 import {
   defaultPromptCacheTtl,
   endpointHarnesses,
@@ -39,6 +39,7 @@ import {
   RESUME_DISK,
   RESUME_LABEL,
   RUN_LABELS,
+  RUNS_LABEL,
   STACKED_ON_LABEL,
   STEER_LABEL,
   STEER_POLL_MS,
@@ -52,6 +53,7 @@ import {
 import type { JobSecretsSettings } from "../lib/machines.ts";
 import { GROUP_MEANING, GROUP_PREFIX } from "../lib/secrets.ts";
 import { TRAJECTORY_URL_SETTING } from "../lib/trajectories.ts";
+import { formatWorkContext, readWork } from "../lib/work.ts";
 import { type Exec, type ExecResult, run } from "./exec.ts";
 import {
   type HarnessBins,
@@ -390,7 +392,7 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
       job: id,
       ref: jobRef(id),
       title: jobTitle(claim.task) ?? "",
-      labels: claim.task.labels,
+      labels: trajectoryLabels(claim.task),
       outcome: outcome.kind,
       ...(outcome.kind === "failed" ? { reason: outcome.reason } : {}),
       startedAt,
@@ -416,6 +418,20 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
   if (keep === undefined) await rm(jobDir, { recursive: true, force: true });
   else await rm(join(jobDir, ARTIFACTS_DIR), { recursive: true, force: true });
   return outcome;
+}
+
+/** Merges the job's Board labels with decoded static spec metadata for `summary.json`. */
+function trajectoryLabels(task: MessageView): Record<string, string> {
+  const labels: Record<string, string> = { ...task.labels };
+  try {
+    const spec = decodeJob(task);
+    labels.repo = spec.repo;
+    labels.kind = spec.kind;
+    labels[RUNS_LABEL] = [spec.harness, spec.effort, ...(spec.model ? [spec.model] : [])].join("/");
+    if (spec.secrets) labels.secrets = spec.secrets;
+    if (spec.work) labels.work = spec.work;
+  } catch {}
+  return labels;
 }
 
 async function execute(deps: JobDeps, jobDir: string, logFile: string, progress: Progress): Promise<Outcome> {
@@ -547,6 +563,8 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   const thread = await board.thread(id, { limit: 100 });
   const earlier = thread.replies.filter((reply) => !reply.text.startsWith(STARTED));
   const session = progress.continued && kept !== RESUME_DISK ? kept : undefined;
+  const prerequisites = session ? [] : await readPrerequisites(board, claim.task.task?.needs ?? [], deps.log);
+  const workContext = session || !spec.work ? undefined : await readWorkContext(board, spec.work, deps.log);
   let prompt = session
     ? resumePrompt(sinceLastRun(thread.replies))
     : buildPrompt(
@@ -585,6 +603,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         inputs,
         deps.secrets,
         deps.rules,
+        { prerequisites, work: workContext },
       );
   const endpointEnv =
     spec.harness === "claude" && deps.inference
@@ -931,6 +950,70 @@ function repoState(repo: { readonly existing?: boolean; readonly pull?: number }
   return "";
 }
 
+export interface PrerequisiteSummary {
+  readonly ref: string;
+  readonly title: string;
+  readonly repo?: string | undefined;
+  readonly kind?: string | undefined;
+  readonly state: string;
+  readonly result?: string | undefined;
+  readonly branch?: string | undefined;
+  readonly report?: string | undefined;
+}
+
+const PREREQ_REPORT_CHARS = 3_000;
+const PREREQ_TOTAL_CHARS = 8_000;
+
+/** Reads completed prerequisite jobs from the board so a dependent job starts with their outcomes. */
+async function readPrerequisites(
+  board: Board,
+  needIds: readonly string[],
+  log: Logger,
+): Promise<PrerequisiteSummary[]> {
+  const out: PrerequisiteSummary[] = [];
+  for (const needId of needIds) {
+    try {
+      const { message, replies } = await board.thread(needId, { limit: 100 });
+      const title = jobTitle(message) ?? `Job #${jobRef(needId)}`;
+      let repo = message.labels.repo;
+      let kind: string | undefined;
+      try {
+        const parsed = decodeJob(message);
+        repo = parsed.repo;
+        kind = parsed.kind;
+      } catch {}
+      const last = replies
+        .filter((reply) => !reply.text.startsWith(STARTED))
+        .at(-1)
+        ?.text.trim();
+      out.push({
+        ref: jobRef(needId),
+        title,
+        ...(repo ? { repo } : {}),
+        ...(kind ? { kind } : {}),
+        state: message.task?.state ?? "unknown",
+        ...(message.task?.result ? { result: message.task.result } : {}),
+        ...(message.labels[BRANCH_LABEL] ? { branch: message.labels[BRANCH_LABEL] } : {}),
+        ...(last ? { report: clip(last, PREREQ_REPORT_CHARS) } : {}),
+      });
+    } catch (error) {
+      log("job.prereq_read_failed", { prereq: needId, error: String(error) });
+    }
+  }
+  return out;
+}
+
+/** Reads the durable work item a job belongs to, failing open if unreadable. */
+async function readWorkContext(board: Board, workId: string, log: Logger): Promise<string | undefined> {
+  try {
+    const { work, log: entries } = await readWork(board, workId);
+    return formatWorkContext(work, entries);
+  } catch (error) {
+    log("job.work_read_failed", { work: workId, error: String(error) });
+    return undefined;
+  }
+}
+
 export function buildPrompt(
   spec: JobSpec,
   where: {
@@ -966,6 +1049,10 @@ export function buildPrompt(
   inputs: readonly string[] = [],
   secrets?: JobSecretsSettings,
   rules?: string,
+  extra?: {
+    readonly prerequisites?: readonly PrerequisiteSummary[];
+    readonly work?: string | undefined;
+  },
 ): string {
   const repos = where.repos ?? [];
   const project = repos.length > 1;
@@ -1004,6 +1091,27 @@ export function buildPrompt(
         "",
       ];
   lines.push("# The job", "", `## ${spec.title}`, "", spec.brief, "");
+  if (extra?.work?.trim()) {
+    lines.push("# Work item", "", extra.work.trim(), "");
+  }
+  if (extra?.prerequisites?.length) {
+    const sections = extra.prerequisites.map((prereq) => {
+      const meta = [prereq.repo, prereq.kind, prereq.state].filter(Boolean).join(", ");
+      const block = [`## #${prereq.ref} ${prereq.title}${meta ? ` (${meta})` : ""}`];
+      if (prereq.branch) block.push(`Branch: ${prereq.branch}`);
+      if (prereq.result) block.push(`Result: ${prereq.result}`);
+      if (prereq.report) block.push("", prereq.report);
+      return block.join("\n");
+    });
+    lines.push(
+      "# Prerequisites",
+      "",
+      "This job waited for these earlier jobs to finish. Use what they found or built:",
+      "",
+      clip(sections.join("\n\n"), PREREQ_TOTAL_CHARS),
+      "",
+    );
+  }
   const notes = earlier.slice(-20).map((reply) => clip(reply.text, 2_000));
   if (notes.length > 0)
     lines.push("# Earlier in this job's thread", "", ...notes.map((note) => `- ${note}`), "");

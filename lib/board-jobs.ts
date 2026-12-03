@@ -3,7 +3,7 @@
  * Every function takes the board handle, so tests run them on a local board.
  */
 
-import type { Board, MessageView } from "@vercel/board";
+import { type Board, BoardError, type MessageView } from "@vercel/board";
 import { answerWaitMinutes } from "./config.ts";
 import type { JobFile } from "./job-files.ts";
 import {
@@ -19,6 +19,7 @@ import {
   type JobSpec,
   jobRef,
   KEPT_UNTIL_LABEL,
+  MAX_JOB_NEEDS,
   NEEDS_SECRETS_LABEL,
   PRIORITY_HIGH,
   PRIORITY_LABEL,
@@ -32,8 +33,9 @@ import {
   type SteerWhen,
 } from "./jobs.ts";
 import { failedStartsOf } from "./machines.ts";
-import { startWatching, WATCH_LABEL } from "./pull-watch.ts";
+import { pullKey, pullRequestsIn, startWatching, WATCH_LABEL } from "./pull-watch.ts";
 import type { JobSecrets } from "./secrets.ts";
+import { recordWorkJobSettled } from "./work.ts";
 
 export interface JobView {
   /** The board's ID, for board operations. Show people `ref`. */
@@ -65,6 +67,10 @@ export interface JobView {
   readonly secrets: JobSecrets;
   /** What the last machine that failed to start its worker said, while it waits for another. */
   readonly startError: string | null;
+  /** Short references of prerequisite jobs this job waits on, when any. */
+  readonly needs: readonly string[];
+  /** Short reference of the durable work item (lib/work.ts) this job belongs to, when any. */
+  readonly work?: string | undefined;
 }
 
 export function viewJob(root: MessageView): JobView {
@@ -91,6 +97,8 @@ export function viewJob(root: MessageView): JobView {
     priority: root.labels[PRIORITY_LABEL] === PRIORITY_HIGH,
     secrets: spec.secrets ?? "none",
     startError: failedStartsOf(root.labels).error ?? null,
+    needs: (task?.needs ?? []).map(jobRef),
+    ...(spec.work ? { work: jobRef(spec.work) } : {}),
   };
 }
 
@@ -102,16 +110,41 @@ export async function postJob(
   team: Board,
   spec: JobSpec,
   files: readonly JobFile[] = [],
+  options: { readonly needs?: readonly string[] } = {},
 ): Promise<JobView & { readonly message: MessageView }> {
   const { text, labels } = encodeJob(spec);
+  const needs = [...new Set((options.needs ?? []).map((id) => id.trim()).filter(Boolean))];
+  if (needs.length > MAX_JOB_NEEDS)
+    throw new JobError(`a job may wait on at most ${MAX_JOB_NEEDS} prerequisites`);
   const attachments = [];
   for (const file of files) attachments.push(await team.upload({ data: file.bytes, name: file.name }));
-  const { task } = await team.tasks.create(JOBS_CHANNEL, {
-    text,
-    labels,
-    ...(attachments.length ? { attachments } : {}),
-  });
-  return { ...viewJob(task), message: task };
+  try {
+    const { task } = await team.tasks.create(JOBS_CHANNEL, {
+      text,
+      labels,
+      ...(attachments.length ? { attachments } : {}),
+      ...(needs.length ? { needs } : {}),
+    });
+    return { ...viewJob(task), message: task };
+  } catch (error) {
+    if (error instanceof BoardError && error.code === "invalid_needs") {
+      throw new JobError(`invalid job dependency: ${error.message}`);
+    }
+    throw error;
+  }
+}
+
+/** Replaces which prerequisite jobs an unclaimed, unfinished job waits on. */
+export async function setJobNeeds(team: Board, id: string, needs: readonly string[]): Promise<JobView> {
+  const unique = [...new Set(needs.map((need) => need.trim()).filter(Boolean))];
+  if (unique.length > MAX_JOB_NEEDS)
+    throw new JobError(`a job may wait on at most ${MAX_JOB_NEEDS} prerequisites`);
+  try {
+    return viewJob(await team.tasks.needs(id, unique));
+  } catch (error) {
+    if (error instanceof BoardError) throw new JobError(error.message);
+    throw error;
+  }
 }
 
 export type JobStateFilter = NonNullable<NonNullable<Parameters<Board["tasks"]["list"]>[0]>["state"]>;
@@ -191,11 +224,19 @@ export async function readJob(
   return { job, brief, files, log };
 }
 
-export async function cancelJob(team: Board, id: string, reason: string): Promise<JobView> {
+export async function cancelJob(
+  team: Board,
+  id: string,
+  reason: string,
+): Promise<JobView & { readonly dependents?: readonly string[] }> {
   await team.tasks.cancel(id, reason);
   await team.label(id, { unset: [...REPORT_LABELS] });
-  const { message } = await team.thread(id, { limit: 1 });
-  return viewJob(message);
+  const [{ message }, waiting] = await Promise.all([
+    team.thread(id, { limit: 1 }),
+    team.tasks.list({ channel: JOBS_CHANNEL, state: "waiting", needs: id, limit: 50 }),
+  ]);
+  const dependents = waiting.tasks.map(({ message: dep }) => jobRef(dep.id));
+  return { ...viewJob(message), ...(dependents.length ? { dependents } : {}) };
 }
 
 /**
@@ -223,12 +264,12 @@ export async function retryJob(
   return viewJob(await team.tasks.reopen(id));
 }
 
-/** Moves a queued job ahead of older queued jobs: it takes the next free slot of its harness. */
+/** Moves a queued or waiting job ahead of older queued jobs: it takes the next free slot of its harness. */
 export async function prioritizeJob(team: Board, id: string): Promise<JobView> {
   const { message } = await team.thread(id, { limit: 1 });
   const job = viewJob(message);
-  if (job.state !== "ready") {
-    throw new JobError(`only a queued job can move up; #${job.ref} is ${job.state}`);
+  if (job.state !== "ready" && job.state !== "waiting") {
+    throw new JobError(`only a queued or waiting job can move up; #${job.ref} is ${job.state}`);
   }
   await team.label(id, { set: { [PRIORITY_LABEL]: PRIORITY_HIGH } });
   return { ...job, priority: true };
@@ -260,7 +301,7 @@ export async function steerJob(team: Board, id: string, message: string, when: S
   if (job.state === "blocked" && !job.waitingForInference && !job.secretsNeeded?.length) {
     throw new JobError(`#${job.ref} is waiting for an answer to its question: send this with answer_job`);
   }
-  if (!["ready", "claimed", "blocked"].includes(job.state)) {
+  if (!["waiting", "ready", "claimed", "blocked"].includes(job.state)) {
     throw new JobError(`#${job.ref} is ${job.state}: only a job that hasn't finished can be steered`);
   }
   await team.reply(id, { text: `${STEER_PREFIX}${message}`, labels: { [STEER_LABEL]: when } });
@@ -349,7 +390,9 @@ export async function sweepReports(
     const id = message.id;
     try {
       let job: JobView;
+      let workId: string | undefined;
       try {
+        workId = decodeJob(message).work;
         job = viewJob(message);
       } catch {
         await team.label(id, { unset: [...REPORT_LABELS] });
@@ -397,6 +440,10 @@ export async function sweepReports(
           : undefined;
       await team.label(id, { unset: [...REPORT_LABELS], if: { [REPORT_LABEL]: REPORT_PENDING } });
       if (watch) await team.label(id, { set: { [WATCH_LABEL]: watch } });
+      if (workId) {
+        const prs = pullRequestsIn(job.result).map(pullKey);
+        await recordWorkJobSettled(team, workId, job, prs).catch(() => {});
+      }
       result.delivered.push(id);
     } catch (error) {
       result.failed.push({ id, error: error instanceof Error ? error.message : String(error) });
@@ -409,6 +456,7 @@ export function reportMessage(job: JobView, lastReport: string, files: readonly 
   const lines = [
     "[job update from the worker pool, not from a person]",
     `Job #${job.ref} "${job.title}" on ${job.repo} (${job.runsOn}, ${job.kind}) is ${job.state}.`,
+    ...(job.work ? [`Work item: #${job.work}`] : []),
   ];
   if (job.state === "blocked" && job.secretsNeeded?.length) {
     lines.push(

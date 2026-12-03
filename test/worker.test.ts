@@ -27,6 +27,7 @@ import {
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
 } from "../lib/jobs.ts";
+import { createWork } from "../lib/work.ts";
 import { type Exec, exec } from "../worker/exec.ts";
 import {
   claudeReport,
@@ -1772,5 +1773,44 @@ describe("keeping work after a failure", () => {
     expect(prompt).toContain("Crimson.");
     expect(prompt).not.toContain("Which colors?");
     expect(prompt).toContain("`QUESTION: `");
+  });
+});
+
+describe("prerequisite and work-item prompt context", () => {
+  it("injects completed prerequisites and linked work-item state into the worker prompt", async () => {
+    const item = await createWork(team, {
+      title: "Checkout reliability",
+      goal: "Eliminate intermittent 500s in checkout.",
+      repo: "web",
+      decisions: ["Use idempotency keys on Stripe calls"],
+      next: "Fix retry loop after investigation",
+      prs: ["acme/web#10"],
+    });
+    const first = await postJob(team, {
+      ...spec,
+      kind: "investigate",
+      title: "Trace checkout 500s",
+      work: item.id,
+    });
+    const firstClaim = await worker.tasks.claim(first.id);
+    await worker.reply(first.id, "Root cause: race in retry handler at src/checkout.ts:42.");
+    await firstClaim.complete("Identified race in src/checkout.ts:42");
+
+    const second = await postJob(team, { ...spec, title: "Fix checkout retry race", work: item.id }, [], {
+      needs: [first.id],
+    });
+    expect(second.state).toBe("ready");
+
+    const { outcome, record } = await work({ mode: "change" });
+    expect(outcome.kind).toBe("completed");
+    const prompt = record.stdin;
+    expect(prompt).toContain("# Work item");
+    expect(prompt).toContain("Checkout reliability");
+    expect(prompt).toContain("Use idempotency keys on Stripe calls");
+    expect(prompt).toContain("acme/web#10");
+    expect(prompt).toContain("# Prerequisites");
+    expect(prompt).toContain(`#${first.ref} Trace checkout 500s`);
+    expect(prompt).toContain("Identified race in src/checkout.ts:42");
+    expect(prompt).toContain("Root cause: race in retry handler at src/checkout.ts:42.");
   });
 });

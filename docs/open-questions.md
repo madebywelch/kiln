@@ -47,6 +47,13 @@ A job's machine starts with a fresh clone and nothing installed; the coding CLI 
 - **Where Capy keeps setup:** in its app, edited by people and the agent, or in a committed `.capy/setup.json`, which then wins and which the agent changes only through pull requests, testing each command on a machine first. Phases: `initialize` on a fresh clone, `refresh` when a restored checkout moves, `startup` services on every boot, named `commands` that never run on their own; snapshots of a finished setup boot in seconds.
 - **Revisit** when a repo's setup takes minutes or fails often: measure again: `pnpm trajectories --days 7`, then time each install command in the Claude Code and Pi sessions, from its tool call's timestamp to its result's. The file's name is open (`.kiln/` is the job's scratch, excluded from git).
 
+## Deeper durable work (Levels 2 and 3)
+
+Level 1 — native job `needs` dependencies, durable `work` items on Board, and moving static job spec fields out of Board's 16 labels — ships first so real usage shows whether heavier machinery is worth its weight. Two further levels are left unbuilt until usage asks for them:
+
+- **Level 2 — structured worker handoffs:** Today a completed job's boat VM is deleted at once and a failed job's after 3 days (`keptMachineDays`), leaving only its Slack report (clipped to 6,000 chars, under 400 words by instruction) and git diff for follow-up runs. Having coding CLIs write a concise `.kiln/handoff.md` (decisions made, files touched, open edge cases, verification state) alongside `.kiln/pr.md` — attached to the job and synced into its work item — would let follow-up jobs and post-expiry retries start warm without keeping VMs forever. Revisit if follow-up jobs repeatedly re-discover context from earlier passes.
+- **Level 3 — dedicated queryable work store (Postgres / SQLite service, or Board's `postgres()` backend):** Vercel's hosted Board has no search index, no parent/child epic rollups, no rich cross-item queries (such as "everything blocked on a person vs. CI vs. another PR"), and `resolveJobId`/`resolveWorkId` page through `state: "all"` linearly. Moving the durable work graph to a real database (or self-hosted `postgres()` Board) would unlock operator Kanban views, indexed queries, and atomic multi-entity updates (which also helps with concurrent turns in one thread). Revisit only if Level 1's Board `work` channel hits query, scale, or multi-turn contention limits in practice.
+
 ## Gateway left in production
 
 Channel screening and voice-note transcription still call AI Gateway (see [field-notes.md](field-notes.md), eve). Screening could move to the inference endpoint. Transcription needs a model that takes audio, which an Anthropic-compatible endpoint doesn't serve.

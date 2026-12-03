@@ -7,6 +7,7 @@ import {
   listJobs,
   MAX_REPORT_RETRIES,
   postJob,
+  prioritizeJob,
   REPORT_AFTER_LABEL,
   REPORT_RETRY_LABEL,
   readJob,
@@ -16,10 +17,12 @@ import {
   resumeAfterSecrets,
   retryJob,
   retryReport,
+  setJobNeeds,
   steerJob,
   sweepReports,
 } from "../lib/board-jobs.ts";
 import {
+  decodeJob,
   FAILED_STARTS_LABEL,
   FULL_REPORT_FILE,
   INFERENCE_KIND,
@@ -33,6 +36,7 @@ import {
   STEER_LABEL,
 } from "../lib/jobs.ts";
 import { WATCH_LABEL } from "../lib/pull-watch.ts";
+import { createWork, readWork } from "../lib/work.ts";
 import { testBoard } from "./fixtures/board.ts";
 
 const spec: JobSpec = {
@@ -78,7 +82,7 @@ describe("posting and reading jobs", () => {
     expect([...bytes]).toEqual([255, 254]);
   });
 
-  it("posts a job with its selection in one label", async () => {
+  it("posts a job with its spec in root metadata and minimal Board labels", async () => {
     const job = await postJob(team, spec);
     expect(job).toMatchObject({
       state: "ready",
@@ -86,9 +90,11 @@ describe("posting and reading jobs", () => {
       repo: spec.repo,
       runsOn: "claude opus/high",
       origin: spec.origin,
+      needs: [],
     });
     const { message } = await team.thread(job.id, { limit: 1 });
-    expect(message.labels).toMatchObject({ kiln: "job", runs: "claude/high/opus" });
+    expect(message.labels).toEqual({ "board.task": "ready", kiln: "job", repo: "web" });
+    expect(decodeJob(message)).toMatchObject({ harness: "claude", model: "opus", effort: "high" });
   });
 
   it("lists jobs and skips foreign tasks in the channel", async () => {
@@ -103,6 +109,55 @@ describe("posting and reading jobs", () => {
     await worker.reply(job.id, "cloned, running claude");
     const { log } = await readJob(team, job.id);
     expect(log).toEqual([expect.objectContaining({ by: "claude-1", text: "cloned, running claude" })]);
+  });
+});
+
+describe("job dependencies and work item syncing", () => {
+  it("keeps a dependent job waiting until its prerequisite completes, and supports steer, prioritize, and setJobNeeds", async () => {
+    const first = await postJob(team, { ...spec, kind: "investigate", title: "Find root cause" });
+    const second = await postJob(team, { ...spec, title: "Apply the fix" }, [], { needs: [first.id] });
+    expect(second.state).toBe("waiting");
+    expect(second.needs).toEqual([first.ref]);
+
+    expect((await prioritizeJob(team, second.id)).priority).toBe(true);
+    await steerJob(team, second.id, "also add a regression test", "next");
+
+    const claim = await worker.tasks.claim(first.id);
+    await claim.complete("Found the race in cache.ts");
+
+    const afterComplete = (await readJob(team, second.id)).job;
+    expect(afterComplete.state).toBe("ready");
+
+    const third = await postJob(team, { ...spec, title: "Follow-up cleanup" }, [], { needs: [second.id] });
+    expect(third.state).toBe("waiting");
+    const canceled = await cancelJob(team, second.id, "superseded");
+    expect(canceled.dependents).toEqual([third.ref]);
+
+    const freed = await setJobNeeds(team, third.id, []);
+    expect(freed.state).toBe("ready");
+    expect(freed.needs).toEqual([]);
+  });
+
+  it("records a settled job and its pull requests on its linked work item and names the work item in the update", async () => {
+    const work = await createWork(team, {
+      title: "Seasonal theme",
+      goal: "Ship snow and toggle",
+      repo: "web",
+    });
+    const job = await postJob(team, { ...spec, work: work.id });
+    const claim = await worker.tasks.claim(job.id);
+    await worker.reply(job.id, "Added snow and verified tests.");
+    await claim.complete("Draft PR: https://github.com/acme/web/pull/77");
+    await worker.label(job.id, { set: { [REPORT_LABEL]: REPORT_PENDING } });
+
+    const messages: string[] = [];
+    await sweepReports(team, async (_origin, message) => messages.push(message));
+    expect(messages[0]).toContain(`Work item: #${work.ref}`);
+
+    const { work: updated, log } = await readWork(team, work.id);
+    expect(updated.jobs).toEqual([job.ref]);
+    expect(updated.prs).toEqual(["acme/web#77"]);
+    expect(log.some((entry) => entry.text.includes("acme/web/pull/77"))).toBe(true);
   });
 });
 
@@ -372,6 +427,7 @@ describe("reportMessage", () => {
     priority: false,
     secrets: "none" as const,
     startError: null,
+    needs: [],
   };
 
   it("tells the agent to relay a question and how to answer it", () => {

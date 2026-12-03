@@ -16,6 +16,7 @@
 import type { Board, MessageView } from "@vercel/board";
 import type { PullRequestEvent } from "./config.ts";
 import { decodeJob, JOBS_CHANNEL, jobRef, type SlackOrigin, STACKED_ON_LABEL } from "./jobs.ts";
+import { recordWorkPullEnded } from "./work.ts";
 
 /** What was last told about each pull request a job watches: `owner/repo#n:head:ci:conflict:seen`, space-separated. */
 export const WATCH_LABEL = "watch";
@@ -254,6 +255,7 @@ interface WatchingJob {
   readonly repo: string;
   readonly watched: Watched[];
   readonly stackedOn?: { readonly github: string; readonly number: number; readonly branch: string };
+  readonly work?: string;
 }
 
 /**
@@ -293,6 +295,7 @@ export async function sweepPullRequests(deps: PullWatchDeps): Promise<PullWatchR
         ...(parent && parentGithub
           ? { stackedOn: { github: parentGithub, number: parent.number, branch: parent.branch } }
           : {}),
+        ...(spec.work ? { work: spec.work } : {}),
       });
     } catch (error) {
       result.failed.push({ id: message.id, error: error instanceof Error ? error.message : String(error) });
@@ -364,6 +367,12 @@ export async function sweepPullRequests(deps: PullWatchDeps): Promise<PullWatchR
           ...(Object.keys(set).length ? { set } : {}),
           ...(unset.length ? { unset } : {}),
         });
+      }
+      if (job.work && ended.size) {
+        for (const [key, end] of ended) {
+          const pull = snapshots.get(key);
+          await recordWorkPullEnded(deps.team, job.work, key, end, pull?.base).catch(() => {});
+        }
       }
       watched++;
     } catch (error) {

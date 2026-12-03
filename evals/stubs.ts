@@ -54,6 +54,39 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
     outcome: { response: { job: "#b799fe5c", state: "ready", priority: true } },
   },
   {
+    id: "set-job-dependencies",
+    tool: "set_job_dependencies",
+    outcome: { response: { job: "#b799fe5c", state: "ready", dependsOn: [] } },
+  },
+  {
+    id: "start-work",
+    tool: "start_work",
+    outcome: { response: { work: "#a1b2c3d4", state: "ready", title: "Holiday launch", repo: "web" } },
+  },
+  { id: "list-work", tool: "list_work", outcome: { response: { work: [] } } },
+  {
+    id: "work-details",
+    tool: "work_details",
+    outcome: {
+      response: {
+        work: "#a1b2c3d4",
+        state: "ready",
+        title: "Holiday launch",
+        goal: "Ship seasonal theme",
+        decisions: [],
+        next: null,
+        jobs: [],
+        prs: [],
+        log: [],
+      },
+    },
+  },
+  {
+    id: "update-work",
+    tool: "update_work",
+    outcome: { response: { work: "#a1b2c3d4", state: "ready", title: "Holiday launch" } },
+  },
+  {
     id: "list-machines",
     tool: "list_machines",
     outcome: {
@@ -188,6 +221,8 @@ export type JobInput = {
   files?: string[];
   pull_request?: number;
   stack_on?: number;
+  depends_on?: string[];
+  work?: string;
 };
 
 export const asJob = (input: unknown) => (input ?? {}) as JobInput;

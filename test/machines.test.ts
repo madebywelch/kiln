@@ -603,7 +603,7 @@ describe("reconcileMachines", () => {
     const job = await postJob(team, spec);
     const claim = await team.tasks.claim(job.id, { lease: 60 });
     await claim.fail("boom");
-    await expect(prioritizeJob(team, job.id)).rejects.toThrow(/only a queued job can move up/);
+    await expect(prioritizeJob(team, job.id)).rejects.toThrow(/only a queued or waiting job can move up/);
   });
 
   it("launches a machine for each ready job, up to one limit shared by every harness", async () => {
@@ -626,6 +626,21 @@ describe("reconcileMachines", () => {
     const again = await reconcileMachines(deps);
     expect(again.launched).toEqual([]);
     expect(fake.machines).toHaveLength(maxRunningJobs);
+  });
+
+  it("launches nothing for a job waiting on prerequisites until those prerequisites complete", async () => {
+    const first = await postJob(team, { ...spec, kind: "investigate", title: "Investigate" });
+    const second = await postJob(team, { ...spec, title: "Fix" }, [], { needs: [first.id] });
+    const before = await reconcileMachines(deps);
+    expect(before.launched).toEqual([first.id]);
+    expect(fake.machines.map((m) => m.labels.job)).toEqual([first.id]);
+
+    const claim = await team.as("claude").tasks.claim(first.id, { lease: 60 });
+    await claim.complete("Found root cause");
+
+    const after = await reconcileMachines(deps);
+    expect(after.launched).toEqual([second.id]);
+    expect(fake.machines.map((m) => m.labels.job)).toEqual([second.id]);
   });
 
   it("launches nothing for a job someone other than the agent posted", async () => {

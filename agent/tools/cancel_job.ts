@@ -16,6 +16,10 @@ export default defineTool({
   async execute({ job: named, reason }) {
     const job = await cancelJob(team, await resolveJobId(team, named), reason);
     await refreshCard(job.id);
-    return { job: `#${job.ref}`, state: job.state };
+    return {
+      job: `#${job.ref}`,
+      state: job.state,
+      ...(job.dependents?.length ? { dependentsWaiting: job.dependents.map((ref) => `#${ref}`) } : {}),
+    };
   },
 });

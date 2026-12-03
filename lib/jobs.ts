@@ -115,6 +115,10 @@ export const STEER_POLL_MS = 30_000;
 
 export const MAX_BRIEF_CHARS = 9_000;
 export const MAX_TITLE_CHARS = 120;
+/** Board refuses message texts longer than this (10,000 characters). */
+export const MAX_JOB_TEXT_CHARS = 10_000;
+/** Most prerequisite jobs a single job may wait on (Board's local limit). */
+export const MAX_JOB_NEEDS = 20;
 /**
  * Files travel with a job both ways through Board attachments: the agent's in, the worker's
  * artifacts out. The same limits each way, sized to what Slack hands the agent (eve's 25 MB).
@@ -233,6 +237,8 @@ export interface JobSpec extends Selection {
   readonly alsoContinues?: readonly SiblingPull[] | undefined;
   /** A change job whose branch starts from this open pull request's, and whose own pull request targets it. */
   readonly stackedOn?: PullBranch | undefined;
+  /** The Board ID of the durable work item (lib/work.ts) this job advances, when part of one. */
+  readonly work?: string | undefined;
 }
 
 export class JobError extends Error {
@@ -342,6 +348,95 @@ export interface EncodedJob {
   readonly labels: Record<string, string>;
 }
 
+/**
+ * Static job spec stored in a trailing fenced JSON block in the job's root text rather than in Board labels.
+ * Board limits a message to 16 labels of 256 bytes each; only filterable and mutable runtime state stays in
+ * labels. Legacy jobs without this block still decode from labels.
+ */
+interface JobMeta {
+  readonly kind: JobKind;
+  readonly harness: Harness;
+  readonly effort: Effort;
+  readonly model?: string;
+  readonly origin?: SlackOrigin;
+  readonly secrets?: JobSecrets;
+  readonly continues?: PullBranch;
+  readonly alsoContinues?: readonly SiblingPull[];
+  readonly work?: string;
+}
+
+const JOB_META_FENCE = /\n\n```kiln-job\n([^\n]+)\n```$/;
+
+function parseJobMeta(raw: string): Partial<JobMeta> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new JobError("job metadata block is malformed JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new JobError("job metadata block must be an object");
+  }
+  return parsed as Partial<JobMeta>;
+}
+
+function validPullBranch(value: unknown): PullBranch {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new JobError("job metadata continues is malformed");
+  const { repo, number, head, branch } = value as Partial<PullBranch>;
+  if (
+    typeof repo !== "string" ||
+    !repo ||
+    typeof number !== "number" ||
+    !Number.isInteger(number) ||
+    number <= 0 ||
+    typeof head !== "string" ||
+    !/^[0-9a-f]{7,40}$/.test(head) ||
+    typeof branch !== "string" ||
+    !branch
+  ) {
+    throw new JobError("job metadata continues is malformed");
+  }
+  return { repo, number, head, branch };
+}
+
+function validSiblings(value: unknown): SiblingPull[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new JobError("job metadata alsoContinues is malformed");
+  return value.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item))
+      throw new JobError("job metadata alsoContinues is malformed");
+    const { repo, number } = item as Partial<SiblingPull>;
+    if (
+      typeof repo !== "string" ||
+      !repo ||
+      typeof number !== "number" ||
+      !Number.isInteger(number) ||
+      number <= 0
+    )
+      throw new JobError("job metadata alsoContinues is malformed");
+    return { repo, number };
+  });
+}
+
+function validOrigin(value: unknown): SlackOrigin | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new JobError("job metadata origin is malformed");
+  const { channelId, threadTs, asker } = value as Partial<SlackOrigin>;
+  if (typeof channelId !== "string" || !channelId || typeof threadTs !== "string" || !threadTs)
+    throw new JobError("job metadata origin is malformed");
+  const cleanAsker =
+    asker &&
+    typeof asker === "object" &&
+    typeof asker.authenticator === "string" &&
+    typeof asker.principalType === "string" &&
+    typeof asker.principalId === "string"
+      ? asker
+      : undefined;
+  return { channelId, threadTs, ...(cleanAsker ? { asker: cleanAsker } : {}) };
+}
+
 export function encodeJob(spec: JobSpec): EncodedJob {
   const title = spec.title.trim();
   const brief = spec.brief.trim();
@@ -352,37 +447,40 @@ export function encodeJob(spec: JobSpec): EncodedJob {
   if (brief.length > MAX_BRIEF_CHARS) throw new JobError(`brief is over ${MAX_BRIEF_CHARS} characters`);
 
   if (spec.model !== undefined && /\s/.test(spec.model)) throw new JobError("a model name has no spaces");
+  if (spec.model !== undefined && Buffer.byteLength(spec.model) > LABEL_VALUE_BYTES)
+    throw new JobError("model is too long");
+  if (spec.work !== undefined && (!spec.work.trim() || /\s/.test(spec.work)))
+    throw new JobError("work must be a work item ID");
+
   const labels: Record<string, string> = {
     kiln: "job",
     repo: labelValue("repo", spec.repo),
-    kind: spec.kind,
-    [RUNS_LABEL]: labelValue(
-      "model",
-      [spec.harness, spec.effort, ...(spec.model ? [spec.model] : [])].join("/"),
-    ),
   };
-  if (spec.origin)
-    labels.slack = labelValue("slack origin", `${spec.origin.channelId}/${spec.origin.threadTs}`);
-  if (spec.origin?.asker) labels.asker = labelValue("asker", JSON.stringify(spec.origin.asker));
   if (spec.priority) labels[PRIORITY_LABEL] = PRIORITY_HIGH;
-  if (spec.secrets && spec.secrets !== "none") labels[SECRETS_LABEL] = spec.secrets;
   if (spec.continues) {
     if (spec.kind !== "change") throw new JobError("only a change job continues a pull request");
-    const { repo, number, head, branch } = spec.continues;
-    labels[CONTINUES_LABEL] = labelValue("continued pull request", `${repo}#${number}@${head}`);
-    labels[BRANCH_LABEL] = labelValue("branch", branch);
-    if (spec.alsoContinues?.length)
-      labels[ALSO_CONTINUES_LABEL] = labelValue(
-        "also-continued pull requests",
-        spec.alsoContinues.map((pull) => `${pull.repo}#${pull.number}`).join(","),
-      );
+    labels[BRANCH_LABEL] = labelValue("branch", spec.continues.branch);
   }
   if (spec.stackedOn) {
     if (spec.kind !== "change") throw new JobError("only a change job stacks on a pull request");
     if (spec.continues) throw new JobError("a job continues a pull request or stacks on one, not both");
     labels[STACKED_ON_LABEL] = labelValue("stacked-on pull request", encodeStackedOn(spec.stackedOn));
   }
-  return { text: `## ${title}\n\n${brief}`, labels };
+  const meta: JobMeta = {
+    kind: spec.kind,
+    harness: spec.harness,
+    effort: spec.effort,
+    ...(spec.model !== undefined ? { model: spec.model } : {}),
+    ...(spec.origin ? { origin: spec.origin } : {}),
+    ...(spec.secrets && spec.secrets !== "none" ? { secrets: spec.secrets } : {}),
+    ...(spec.continues ? { continues: spec.continues } : {}),
+    ...(spec.continues && spec.alsoContinues?.length ? { alsoContinues: spec.alsoContinues } : {}),
+    ...(spec.work ? { work: spec.work } : {}),
+  };
+  const text = `## ${title}\n\n${brief}\n\n\`\`\`kiln-job\n${JSON.stringify(meta)}\n\`\`\``;
+  if (text.length > MAX_JOB_TEXT_CHARS)
+    throw new JobError(`job text is over ${MAX_JOB_TEXT_CHARS} characters; shorten the brief`);
+  return { text, labels };
 }
 
 /** Harnesses kiln no longer runs, and the one that runs their jobs now: jobs started on Codex run on Pi. */
@@ -399,16 +497,29 @@ export function jobTitle(root: {
   return JOB_HEADING.exec(root.text)?.[1] ?? root.labels.title;
 }
 
-/** A job's harness, effort, and model, from its `runs` label, or from the three labels jobs had before it. */
-function decodeRuns(labels: Readonly<Record<string, string>>): Pick<JobSpec, "harness" | "effort" | "model"> {
-  const [harness, effort, ...model] =
-    labels[RUNS_LABEL] !== undefined
-      ? labels[RUNS_LABEL].split("/")
-      : [labels.harness, labels.effort, ...(labels.model ? [labels.model] : [])];
+/** A job's harness, effort, and model, from labels (legacy) or its metadata block. */
+function decodeRuns(
+  labels: Readonly<Record<string, string>>,
+  meta?: Partial<JobMeta>,
+): Pick<JobSpec, "harness" | "effort" | "model"> {
+  if (labels[RUNS_LABEL] !== undefined || labels.harness !== undefined) {
+    const [harness, effort, ...model] =
+      labels[RUNS_LABEL] !== undefined
+        ? labels[RUNS_LABEL].split("/")
+        : [labels.harness, labels.effort, ...(labels.model ? [labels.model] : [])];
+    return {
+      harness: oneOf("harness", RETIRED_HARNESSES.get(harness ?? "") ?? harness, HARNESSES),
+      effort: oneOf("effort", effort, EFFORTS),
+      model: model.length > 0 ? model.join("/") : undefined,
+    };
+  }
+  const rawHarness = typeof meta?.harness === "string" ? meta.harness : undefined;
+  const rawEffort = typeof meta?.effort === "string" ? meta.effort : undefined;
+  const rawModel = typeof meta?.model === "string" && meta.model ? meta.model : undefined;
   return {
-    harness: oneOf("harness", RETIRED_HARNESSES.get(harness ?? "") ?? harness, HARNESSES),
-    effort: oneOf("effort", effort, EFFORTS),
-    model: model.length > 0 ? model.join("/") : undefined,
+    harness: oneOf("harness", RETIRED_HARNESSES.get(rawHarness ?? "") ?? rawHarness, HARNESSES),
+    effort: oneOf("effort", rawEffort, EFFORTS),
+    model: rawModel,
   };
 }
 
@@ -426,46 +537,57 @@ export function decodeJob(root: {
   if (labels.kiln !== "job") throw new JobError("not a kiln job (label kiln=job missing)");
   const repo = labels.repo;
   if (!repo) throw new JobError("label repo is missing");
-  const heading = JOB_HEADING.exec(root.text);
-  const title = jobTitle(root);
+  const fence = JOB_META_FENCE.exec(root.text);
+  const meta = fence ? parseJobMeta(fence[1] as string) : undefined;
+  const withoutMeta = fence ? root.text.slice(0, fence.index) : root.text;
+  const heading = JOB_HEADING.exec(withoutMeta);
+  const title = jobTitle({ text: withoutMeta, labels });
   if (!title) throw new JobError("the job's text has no `## title` heading");
-  const runs = decodeRuns(labels);
+  const runs = decodeRuns(labels, meta);
 
-  let origin: SlackOrigin | undefined;
+  let origin: SlackOrigin | undefined = validOrigin(meta?.origin);
   if (labels.slack) {
     const [channelId, threadTs, ...rest] = labels.slack.split("/");
     if (!channelId || !threadTs || rest.length > 0)
       throw new JobError(`label slack=${labels.slack} is malformed`);
-    const asker = decodeAsker(labels.asker);
+    const asker = decodeAsker(labels.asker) ?? origin?.asker;
     origin = { channelId, threadTs, ...(asker ? { asker } : {}) };
   }
 
   let continues: PullBranch | undefined;
+  let alsoContinues: SiblingPull[] = [];
   if (labels[CONTINUES_LABEL]) {
     const match = /^([\w.-]+)#(\d+)@([0-9a-f]{7,40})$/.exec(labels[CONTINUES_LABEL]);
     const branch = labels[BRANCH_LABEL];
     if (!match || !branch)
       throw new JobError(`label ${CONTINUES_LABEL}=${labels[CONTINUES_LABEL]} is malformed`);
     continues = { repo: match[1] as string, number: Number(match[2]), head: match[3] as string, branch };
+    alsoContinues = decodeAlsoContinues(labels[ALSO_CONTINUES_LABEL]);
+  } else if (meta?.continues !== undefined) {
+    continues = validPullBranch(meta.continues);
+    if (!labels[BRANCH_LABEL]) throw new JobError(`label ${BRANCH_LABEL} is missing for continued job`);
+    alsoContinues = validSiblings(meta.alsoContinues);
   }
-  const alsoContinues = continues ? decodeAlsoContinues(labels[ALSO_CONTINUES_LABEL]) : [];
 
   const stackedOn = labels[STACKED_ON_LABEL] ? decodeStackedOn(labels[STACKED_ON_LABEL]) : undefined;
+  const work = typeof meta?.work === "string" && meta.work ? meta.work : undefined;
 
-  const brief = heading ? root.text.slice(heading[0].length) : root.text;
+  const brief = heading ? withoutMeta.slice(heading[0].length) : withoutMeta;
+  const rawKind = labels.kind ?? (typeof meta?.kind === "string" ? meta.kind : undefined);
+  const rawSecrets = labels[SECRETS_LABEL] ?? (typeof meta?.secrets === "string" ? meta.secrets : undefined);
 
   return {
     repo,
     title,
     brief,
     origin,
-    kind: oneOf("kind", labels.kind, KINDS),
+    kind: oneOf("kind", rawKind, KINDS),
     ...runs,
-    secrets:
-      labels[SECRETS_LABEL] === undefined ? "none" : oneOf(SECRETS_LABEL, labels[SECRETS_LABEL], JOB_SECRETS),
+    secrets: rawSecrets === undefined ? "none" : oneOf(SECRETS_LABEL, rawSecrets, JOB_SECRETS),
     ...(continues ? { continues } : {}),
     ...(alsoContinues.length ? { alsoContinues } : {}),
     ...(stackedOn ? { stackedOn } : {}),
+    ...(work ? { work } : {}),
   };
 }
 

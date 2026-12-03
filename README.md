@@ -11,7 +11,8 @@ Slack ──> agent (eve on Vercel) ──start_job──> Vercel Board "jobs" <
 ```
 
 - **The agent** is an [eve](https://vercel.com/docs/eve) agent on Vercel. It hears Slack, decides when to speak, react, or start a job, and follows the jobs it starts.
-- **Jobs** are tasks on a [Vercel Board](https://vercel.com/docs/board): the title and brief in the text; repo, kind, and the harness, effort, and model it runs on in the labels.
+- **Jobs** are tasks on a [Vercel Board](https://vercel.com/docs/board) (`jobs` channel): the title, brief, and static job spec in the text, runtime state in labels, and optional dependencies (`depends_on`) via Board's native `needs` DAG so queued jobs wait for prerequisites and start automatically with their outcomes.
+- **Work items** are durable efforts on the same board (`work` channel) for multi-step or multi-PR work that outlives a single job or Slack thread: goal, decisions, next step, blockers, dependencies on other work items, linked jobs and pull requests, and a timeline updated automatically as jobs start, settle, and merge.
 - **Workers** run on [boat.dev](https://boat.dev) machines, one per job, launched by the agent when it starts the job and deleted when the job settles, or stopped with the work on them while it is paused. A stopped machine costs nothing; with no jobs running, nothing is billed. A worker claims its job, runs the coding CLI headless in a fresh clone, pushes a branch and opens a draft PR for a change, attaches any files the CLI saved, and settles the job.
 - **Repo secrets** live in three groups per repo or project, by how far they reach: staging, production-read, production-write, each a boat environment. A job gets one group's secrets, or none by default. People set them through a Slack form the agent never sees, and the agent can copy them into GitHub Actions secrets for deploy workflows, on a confirmed click.
 - **Reports** come back through the board. Within a minute of a job settling, the agent's schedule saves the worker's files in its drive and hands the result to the agent in the Slack thread that asked, as the person who asked, so the agent can schedule a check-back from it. The agent relays the result and shares a file only when someone needs to see it.
@@ -25,7 +26,7 @@ Slack ──> agent (eve on Vercel) ──start_job──> Vercel Board "jobs" <
 | Hears | DMs, @mentions (typed into a canvas, too), its name, replies in threads it is part of, and other messages in channels it is in. A cheap decision model screens out what clearly needs nothing from it; the agent judges the rest and usually stays quiet. A message that starts with `aside:` never reaches it. |
 | Sees | The channel's name, the channel's recent messages when a new thread starts, each thread's earlier replies, sender names, attached files, and its drive's `AGENTS.md`. |
 | Says | Thread replies, top-level posts, new threads, Block Kit, emoji reactions, and files. Approvals and questions appear as buttons. |
-| Does | Starts, lists, inspects, steers, cancels, and answers jobs. Takes inbound webhooks, so alerts and CI can reach it. Looks at the job machines on boat and reads their worker logs, to see why a job isn't starting. Schedules tasks for later or on a repeat ("every weekday at 9am Eastern", "merge it once CI is green"), which come back to it in the thread. Keeps Slack canvases: makes them as channel tabs, reads them, and rewrites or edits them. Reports limitations to the wish list. Asks for repo secrets with a button and a private form. Searches the web. Runs code in its own sandbox. Explains how kiln works, from its `kiln` skill. |
+| Does | Starts, lists, inspects, steers, chains (`depends_on`), cancels, and answers jobs. Tracks multi-PR efforts as durable work items (`start_work`, `list_work`, `work_details`, `update_work`). Takes inbound webhooks, so alerts and CI can reach it. Looks at the job machines on boat and reads their worker logs, to see why a job isn't starting. Schedules tasks for later or on a repeat ("every weekday at 9am Eastern", "merge it once CI is green"), which come back to it in the thread. Keeps Slack canvases: makes them as channel tabs, reads them, and rewrites or edits them. Reports limitations to the wish list. Asks for repo secrets with a button and a private form. Searches the web. Runs code in its own sandbox. Explains how kiln works, from its `kiln` skill. |
 
 ## The drive
 
@@ -86,7 +87,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 
 1. **Agent.** `pnpm install`, then `pnpm exec eve link`. Use Vercel Pro: the report schedule runs every minute, and Hobby allows one run per 15 minutes.
 2. **Storage.** `pnpm exec eve integration setup file-memory`. It provisions the private Blob store the drive lives in (`EVE_MEMORY_BLOB_STORE_ID`); kiln uses the store, not eve's memory.
-3. **Board.** A team's default grants let every project read, post, and label. If yours were narrowed: `pnpm exec vb grants create --project <project> --environment production --can 'jobs=read,post,label'`.
+3. **Board.** A team's default grants let every project read, post, and label. If yours were narrowed: `pnpm exec vb grants create --project <project> --environment production --can 'jobs=read,post,label;work=read,post,label'`.
 4. **Slack.** Create the app from the manifest in [docs/slack.md](docs/slack.md), then set `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` on the Vercel project.
 5. **Repos.** `cp kiln.config.example.yaml kiln.config.yaml` and list your repos. kiln ships naming none, and the file is gitignored.
 6. **Workers.** Create a boat API key and set it and the worker credentials on the Vercel project; see [docs/workers.md](docs/workers.md).
@@ -113,6 +114,7 @@ pnpm workers:logs <job id>       # a running job machine's worker log
 pnpm trajectories --days 7 --repo <key>   # download job trajectories (the CLIs' sessions) into trajectories/
 pnpm sandboxes                   # the agent's Vercel sandboxes and their snapshot storage; prune deletes idle ones
 pnpm exec vb tasks jobs --state all
+pnpm exec vb tasks work --state all
 pnpm exec vb read <job id>       # a job's brief, progress, report, and files
 pnpm exec vb inspect             # the board's UI, served from your machine
 ```

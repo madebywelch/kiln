@@ -21,6 +21,7 @@ import {
   WATCH_LABEL,
   type Watched,
 } from "../lib/pull-watch.ts";
+import { createWork, readWork } from "../lib/work.ts";
 import { testBoard } from "./fixtures/board.ts";
 
 const NOW = Date.parse("2026-11-28T12:00:00.000Z");
@@ -542,6 +543,15 @@ describe("sweepPullRequests", () => {
     lookedAt = [];
     await sweep();
     expect(lookedAt).toEqual([]);
+  });
+
+  it("records merged or closed pull requests onto the linked work item's timeline", async () => {
+    const work = await createWork(team, { title: "Holiday rollout", goal: "Ship snow", repo: "web" });
+    await settled({ work: work.id });
+    pulls.set("acme/web#12", snapshot({ state: "merged", base: "main" }));
+    await sweep();
+    const { log } = await readWork(team, work.id);
+    expect(log.some((entry) => entry.text === "Pull request acme/web#12 merged into main.")).toBe(true);
   });
 
   it("gives a pull request a later job continued to that job alone", async () => {

@@ -45,10 +45,22 @@ const base: JobSpec = {
   },
 };
 
-/** The fullest specs: one continuing pull requests across a project, one stacked on a pull request. */
+/** The fullest specs: continuing, stacked, and linked to a work item with priority, secrets, and a redirected retry thread. */
 const specs = {
-  continuing: encodeJob({ ...base, continues: pull, alsoContinues: [{ repo: "api", number: 40 }] }).labels,
-  stacked: { ...encodeJob({ ...base, stackedOn: pull }).labels, [BRANCH_LABEL]: "octo/fix-the-flaky" },
+  continuing: {
+    ...encodeJob({
+      ...base,
+      continues: pull,
+      alsoContinues: [{ repo: "api", number: 40 }],
+      work: "msg_a1b2c3d4_1",
+    }).labels,
+    slack: "C9999/1731712999.000100",
+  },
+  stacked: {
+    ...encodeJob({ ...base, stackedOn: pull, work: "msg_a1b2c3d4_1" }).labels,
+    [BRANCH_LABEL]: "octo/fix-the-flaky",
+    slack: "C9999/1731712999.000100",
+  },
 };
 
 const REPORT_RETRYING = [REPORT_LABEL, REPORT_RETRY_LABEL, REPORT_AFTER_LABEL];
