@@ -274,16 +274,17 @@ export async function uploadToSlack(input: {
     await share({});
     return;
   }
+  const comment = unescapeSlackNewlines(input.comment);
   /*
    * The comment is Markdown, as in slack_post, which a markdown block renders; initial_comment
    * takes Slack's own mrkdwn and showed Markdown raw.
    */
   try {
-    await share({ blocks: JSON.stringify([{ type: "markdown", text: input.comment }]) });
+    await share({ blocks: JSON.stringify([{ type: "markdown", text: comment }]) });
   } catch (error) {
     if (!(error instanceof SlackApiError && REFUSED_BLOCKS.has(error.code))) throw error;
     console.warn(JSON.stringify({ event: "slack.upload_blocks_refused", error: error.code }));
-    await share({ initial_comment: markdownToMrkdwn(input.comment) });
+    await share({ initial_comment: markdownToMrkdwn(comment) });
   }
 }
 
@@ -298,4 +299,58 @@ export function markdownToMrkdwn(text: string): string {
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, "<$2|$1>")
     .replace(/^#{1,6}\s+(.+)$/gm, "*$1*")
     .replace(/^(\s*)[-*]\s+/gm, "$1• ");
+}
+
+const CODE_SPAN = /(```[\s\S]*?```|`[^`\n]+`)/g;
+const SLACK_TEXT_TYPES = new Set(["mrkdwn", "markdown", "plain_text", "raw_text"]);
+
+/**
+ * Unescapes double-escaped newline sequences (`\n`, `\r\n`) outside inline and fenced code spans.
+ * Models calling tools with nested free-form JSON objects (such as Slack Block Kit `blocks`)
+ * occasionally emit literal `\n` characters instead of real newlines, which breaks Slack's
+ * `*bold*` boundaries and prints raw `\n` text. Escaped backslashes (`\\n`) are preserved.
+ */
+export function unescapeSlackNewlines(text: string): string {
+  if (!text.includes("\\n") && !text.includes("\\r\\n")) return text;
+  return text
+    .split(CODE_SPAN)
+    .map((segment, index) =>
+      index % 2 === 1
+        ? segment
+        : segment.replace(/\\(\\|r\\n|n)/g, (match, escaped: string) => (escaped === "\\" ? match : "\n")),
+    )
+    .join("");
+}
+
+/**
+ * Recursively normalizes Block Kit objects so double-escaped newlines in text fields render
+ * as actual line breaks in Slack, while leaving preformatted code blocks, values, and URLs alone.
+ */
+export function normalizeSlackBlocks<T extends Record<string, unknown>>(blocks: readonly T[]): T[] {
+  const visit = (value: unknown, insidePreformatted = false): unknown => {
+    if (Array.isArray(value)) return value.map((item) => visit(item, insidePreformatted));
+    if (!value || typeof value !== "object") return value;
+    const record = value as Record<string, unknown>;
+    const type = typeof record.type === "string" ? record.type : undefined;
+    const preformatted = insidePreformatted || type === "rich_text_preformatted";
+    const style = record.style;
+    const isCodeStyle = Boolean(style && typeof style === "object" && (style as { code?: unknown }).code);
+    const normalizeText =
+      !preformatted &&
+      !isCodeStyle &&
+      typeof record.text === "string" &&
+      (type === "text" || (type !== undefined && SLACK_TEXT_TYPES.has(type)));
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(record)) {
+      const next =
+        key === "text" && normalizeText && typeof entry === "string"
+          ? unescapeSlackNewlines(entry)
+          : visit(entry, preformatted);
+      if (next !== entry) changed = true;
+      out[key] = next;
+    }
+    return changed ? out : record;
+  };
+  return blocks.map((block) => visit(block) as T);
 }

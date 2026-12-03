@@ -2,7 +2,13 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { once } from "../../lib/once.ts";
 import { onceStore } from "../lib/drive.ts";
-import { SlackApiError, slackApi, slackHere } from "../lib/slack.ts";
+import {
+  normalizeSlackBlocks,
+  SlackApiError,
+  slackApi,
+  slackHere,
+  unescapeSlackNewlines,
+} from "../lib/slack.ts";
 
 export default defineTool({
   description:
@@ -40,12 +46,21 @@ export default defineTool({
     const channel = channel_id ?? here?.channelId;
     if (!channel) throw new Error("no channel: this session is not in Slack, so pass channel_id");
     const post = async () => {
-      const base = { channel, text, ...(thread_ts ? { thread_ts } : {}), unfurl_links: false };
+      const normalizedText = unescapeSlackNewlines(text);
+      const normalizedBlocks = blocks
+        ? normalizeSlackBlocks(blocks)
+        : [{ type: "markdown", text: normalizedText }];
+      const base = {
+        channel,
+        text: normalizedText,
+        ...(thread_ts ? { thread_ts } : {}),
+        unfurl_links: false,
+      };
       let posted: Record<string, unknown>;
       try {
         posted = await slackApi(
           "chat.postMessage",
-          { ...base, blocks: JSON.stringify(blocks ?? [{ type: "markdown", text }]) },
+          { ...base, blocks: JSON.stringify(normalizedBlocks) },
           here?.teamId,
         );
       } catch (error) {

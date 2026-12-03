@@ -96,6 +96,7 @@ Checked 2026-12-02 against the deployment's endpoint:
 - Gemini 4 Neon is exposed under reasoning-suffixed IDs (`gemini-4-neon-low`, `-medium`, `-high`, `-xhigh`); bare `gemini-4-neon` returns 400 `model_not_found`. AI Gateway's ID is `google/gemini-4-neon`.
 - Native `/v1beta` rejects `googleSearch` alongside function declarations with 400 (`Please enable tool_config.include_server_side_tool_invocations to use Built-in tools with Function calling`), even when `toolConfig.includeServerSideToolInvocations` or snake_case `tool_config.include_server_side_tool_invocations` is sent, which breaks eve turns that advertise native `web_search` with function tools.
 - OpenAI Responses (`/v1/responses`) handles Gemini 4 Neon cleanly across multi-step streaming tool calls and carries `thoughtSignature` in encrypted reasoning items; `@ai-sdk/openai` needs `forceReasoning: true` for `gemini-*` IDs so it forwards `reasoning.effort` and includes `reasoning.encrypted_content`. Responses drops `web_search` when function tools are present instead of failing with 400.
+- In nested free-form tool-call objects such as `slack_post`'s Block Kit `blocks`, Gemini 4 Neon can double-escape newlines (`\\n` instead of `\n`), which prints literal `\n` and breaks Slack `*bold*` boundaries. `agent/lib/slack.ts` (`unescapeSlackNewlines` / `normalizeSlackBlocks`) normalizes literal `\n` outside code spans before calling Slack.
 
 ## Models in evals
 

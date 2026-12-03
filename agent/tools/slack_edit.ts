@@ -1,6 +1,6 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { SlackApiError, slackApi, slackHere } from "../lib/slack.ts";
+import { SlackApiError, slackApi, slackHere, unescapeSlackNewlines } from "../lib/slack.ts";
 
 /** What Slack answers when the message isn't the agent's own. */
 const NOT_YOURS = new Set(["cant_update_message", "cant_delete_message", "edit_window_closed"]);
@@ -30,11 +30,12 @@ export default defineTool({
         await slackApi("chat.delete", { channel, ts }, here?.teamId);
         return { channel, ts, deleted: true };
       }
-      const body = { channel, ts, text: text ?? "" };
+      const normalizedText = text !== undefined ? unescapeSlackNewlines(text) : "";
+      const body = { channel, ts, text: normalizedText };
       try {
         await slackApi(
           "chat.update",
-          { ...body, blocks: JSON.stringify([{ type: "markdown", text }]) },
+          { ...body, blocks: JSON.stringify([{ type: "markdown", text: normalizedText }]) },
           here?.teamId,
         );
       } catch (error) {

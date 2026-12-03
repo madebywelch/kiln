@@ -3,8 +3,10 @@ import {
   conversationContext,
   conversationLabel,
   markdownToMrkdwn,
+  normalizeSlackBlocks,
   reportsTo,
   reportThread,
+  unescapeSlackNewlines,
 } from "../agent/lib/slack.ts";
 import slackEdit from "../agent/tools/slack_edit.ts";
 import slackHistory from "../agent/tools/slack_history.ts";
@@ -112,6 +114,68 @@ describe("slack_post", () => {
     await run(slackPost, { text: "table", blocks: [{ type: "bogus" }], final: true });
     expect(calls.map((call) => call.method)).toEqual(["chat.postMessage", "chat.postMessage"]);
     expect(calls[1]?.body.blocks).toBeUndefined();
+  });
+
+  it("unescapes double-escaped newlines in Block Kit text and fields without touching code spans", async () => {
+    replies["chat.postMessage"] = () => ({ ok: true, ts: "1700000000.000400" });
+    await run(slackPost, {
+      text: "Audit summary\\nTwo asks below",
+      blocks: [
+        {
+          type: "section",
+          text: {
+            type: "mrkdwn",
+            text: "*7-day audit*\\nTraffic is steady. Keep `\\n` literal in code.",
+          },
+        },
+        {
+          type: "section",
+          fields: [
+            { type: "mrkdwn", text: "*Clicks*\\n6,195" },
+            { type: "mrkdwn", text: "*Impressions*\\n142,395" },
+          ],
+        },
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Go" },
+              value: "keep\\nvalue",
+            },
+          ],
+        },
+      ],
+      final: true,
+    });
+    const body = calls[0]?.body ?? {};
+    expect(body.text).toBe("Audit summary\nTwo asks below");
+    expect(JSON.parse(String(body.blocks))).toEqual([
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: "*7-day audit*\nTraffic is steady. Keep `\\n` literal in code.",
+        },
+      },
+      {
+        type: "section",
+        fields: [
+          { type: "mrkdwn", text: "*Clicks*\n6,195" },
+          { type: "mrkdwn", text: "*Impressions*\n142,395" },
+        ],
+      },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Go" },
+            value: "keep\\nvalue",
+          },
+        ],
+      },
+    ]);
   });
 });
 
@@ -296,6 +360,65 @@ describe("markdownToMrkdwn", () => {
     expect(
       markdownToMrkdwn("## Ready\n**Bold** and ~~gone~~, [docs](https://x.test/d)\n- one\n  * two"),
     ).toBe("*Ready*\n*Bold* and ~gone~, <https://x.test/d|docs>\n• one\n  • two");
+  });
+});
+
+describe("unescapeSlackNewlines and normalizeSlackBlocks", () => {
+  it("turns literal \\n and \\r\\n into newlines outside code spans while keeping escaped backslashes", () => {
+    expect(unescapeSlackNewlines("*Title*\\nLine 1\\r\\nLine 2\\n\\nDone")).toBe(
+      "*Title*\nLine 1\nLine 2\n\nDone",
+    );
+    expect(unescapeSlackNewlines("Use `a\\nb` here\\nand ```\nfoo\\nbar\n```\\nend")).toBe(
+      "Use `a\\nb` here\nand ```\nfoo\\nbar\n```\nend",
+    );
+    expect(unescapeSlackNewlines("Literal backslash: \\\\n stays")).toBe("Literal backslash: \\\\n stays");
+  });
+
+  it("normalizes rich_text prose but leaves preformatted and inline-code elements untouched", () => {
+    const blocks = normalizeSlackBlocks([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_section",
+            elements: [
+              { type: "text", text: "Heading\\nBody" },
+              { type: "text", text: "keep\\ncode", style: { code: true } },
+            ],
+          },
+          {
+            type: "rich_text_preformatted",
+            elements: [{ type: "text", text: "pre\\nformatted" }],
+          },
+        ],
+      },
+      {
+        type: "table",
+        rows: [[{ type: "raw_text", text: "Row 1\\nSub" }]],
+      },
+    ]);
+    expect(blocks).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_section",
+            elements: [
+              { type: "text", text: "Heading\nBody" },
+              { type: "text", text: "keep\\ncode", style: { code: true } },
+            ],
+          },
+          {
+            type: "rich_text_preformatted",
+            elements: [{ type: "text", text: "pre\\nformatted" }],
+          },
+        ],
+      },
+      {
+        type: "table",
+        rows: [[{ type: "raw_text", text: "Row 1\nSub" }]],
+      },
+    ]);
   });
 });
 
