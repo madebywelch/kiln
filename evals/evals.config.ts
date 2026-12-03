@@ -6,7 +6,7 @@ import { inferenceFrom } from "../lib/inference.ts";
  * Gateway: `pnpm eval` clears the Gateway credentials, so nothing can fall back to it,
  * and refuses to start without INFERENCE_BASE_URL and INFERENCE_API_KEY (set them in
  * .env.local, which eve loads). KILN_MODEL picks the endpoint's model (default
- * gpt-6.2-astra). `pnpm eval` gives the agent the example deployment in
+ * gemini-4-neon-xhigh). `pnpm eval` gives the agent the example deployment in
  * evals/deployment.json (KILN_CONFIG). Run them after changing the starter AGENTS.md
  * or tool descriptions:
  *   pnpm eval

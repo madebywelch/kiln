@@ -30,19 +30,20 @@ describe("the inference endpoint", () => {
     expect(messagesRoot("https://gw.example.com/anthropic")).toBe("https://gw.example.com/anthropic/v1");
   });
 
-  it("sends Astra to Responses with extra-high reasoning and no stored conversation", async () => {
+  it("sends Gemini Neon to Responses with extra-high reasoning, encrypted reasoning items, and no stored conversation", async () => {
     const fetch: typeof globalThis.fetch = async (input, init) => {
       expect(String(input)).toBe("https://llm.example.com/v1/responses");
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-test");
       expect(JSON.parse(String(init?.body))).toMatchObject({
-        model: "gpt-6.2-astra",
+        model: "gemini-4-neon-xhigh",
         reasoning: { effort: "xhigh" },
+        include: ["reasoning.encrypted_content"],
         store: false,
       });
       return Response.json({
         id: "resp_1",
         created_at: 1,
-        model: "gpt-6.2-astra",
+        model: "gemini-4-neon-xhigh",
         output: [
           {
             type: "message",
@@ -56,6 +57,37 @@ describe("the inference endpoint", () => {
     const model = inferenceModel(
       { baseURL: "https://llm.example.com/v1", apiKey: "sk-test" },
       undefined,
+      fetch,
+    );
+    expect((await generateText({ model, reasoning: "xhigh", prompt: "ping" })).text).toBe("pong");
+  });
+
+  it("sends GPT overrides to Responses with extra-high reasoning and no stored conversation", async () => {
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      expect(String(input)).toBe("https://llm.example.com/v1/responses");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-test");
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        model: "gpt-6.2-astra",
+        reasoning: { effort: "xhigh" },
+        store: false,
+      });
+      return Response.json({
+        id: "resp_2",
+        created_at: 1,
+        model: "gpt-6.2-astra",
+        output: [
+          {
+            type: "message",
+            id: "msg_2",
+            role: "assistant",
+            content: [{ type: "output_text", text: "pong", annotations: [] }],
+          },
+        ],
+      });
+    };
+    const model = inferenceModel(
+      { baseURL: "https://llm.example.com/v1", apiKey: "sk-test" },
+      "gpt-6.2-astra",
       fetch,
     );
     expect((await generateText({ model, reasoning: "xhigh", prompt: "ping" })).text).toBe("pong");

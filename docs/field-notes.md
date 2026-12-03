@@ -89,6 +89,14 @@ Checked in kiln's workspace (2026-12-02):
 
 - Search results (`encrypted_content`) and citations of them (`encrypted_index`) are encrypted for the account that ran the search. An endpoint that spreads requests over several accounts refuses a later turn that lands on another one. `agent/lib/search-history.ts` resends that turn with earlier searches as text.
 
+## Gemini on the inference endpoint
+
+Checked 2026-12-02 against the deployment's endpoint:
+
+- Gemini 4 Neon is exposed under reasoning-suffixed IDs (`gemini-4-neon-low`, `-medium`, `-high`, `-xhigh`); bare `gemini-4-neon` returns 400 `model_not_found`. AI Gateway's ID is `google/gemini-4-neon`.
+- Native `/v1beta` rejects `googleSearch` alongside function declarations with 400 (`Please enable tool_config.include_server_side_tool_invocations to use Built-in tools with Function calling`), even when `toolConfig.includeServerSideToolInvocations` or snake_case `tool_config.include_server_side_tool_invocations` is sent, which breaks eve turns that advertise native `web_search` with function tools.
+- OpenAI Responses (`/v1/responses`) handles Gemini 4 Neon cleanly across multi-step streaming tool calls and carries `thoughtSignature` in encrypted reasoning items; `@ai-sdk/openai` needs `forceReasoning: true` for `gemini-*` IDs so it forwards `reasoning.effort` and includes `reasoning.encrypted_content`. Responses drops `web_search` when function tools are present instead of failing with 400.
+
 ## Models in evals
 
 - Eval stubs must echo what was asked for. A model given a stubbed result that contradicts its request may call the tool again.
