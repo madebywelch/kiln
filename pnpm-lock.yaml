@@ -179,8 +179,8 @@ importers:
         specifier: 2.9.0
         version: 2.9.0
       '@vercel/board':
-        specifier: 0.57.0
-        version: 0.57.0(@vercel/blob@2.9.0)(@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))))
+        specifier: 0.57.1
+        version: 0.57.1(@vercel/blob@2.9.0)(@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))))
       '@vercel/connect':
         specifier: ^2.9.6
         version: 2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)))
@@ -1380,8 +1380,8 @@ packages:
     resolution: {integrity: sha512-o+1CMRlT8/RvGo1aGkFv40F7v3MLdSOaVaIccepBXWrXgonKId3hHKSKGQ+iBDPoSe03crmHfhpHtTs0CCXiig==}
     engines: {node: '>=20.0.0'}
 
-  '@vercel/board@0.57.0':
-    resolution: {integrity: sha512-n/rnmtR7UPWw3xsuLgbrw6WYPt5vq5ZuBUOUEmpERcyRa3NKuH/e5BAf3wuvOarQfRnqq93cU4vkbDx6D4590A==}
+  '@vercel/board@0.57.1':
+    resolution: {integrity: sha512-sdEl463QLIYIVoMbXGqB80f0GNh1wOkfOLV5bjFfm90XEvaBg84uYT4+Dkjcj3sdhZ1r4hdwdG4ExGunr4k2vg==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -3617,7 +3617,7 @@ snapshots:
       throttleit: 2.1.0
       undici: 6.29.1
 
-  '@vercel/board@0.57.0(@vercel/blob@2.9.0)(@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))))':
+  '@vercel/board@0.57.1(@vercel/blob@2.9.0)(@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))))':
     dependencies:
       '@vercel/oidc': 3.8.10
       jose: 6.2.18
