@@ -1,173 +1,173 @@
 /**
- * The agent's Vercel sandboxes and their snapshots.
+ * The agent's ring0.run sandboxes and template snapshots.
  *
- * eve gives every session its own persistent sandbox as the session starts, and Vercel snapshots its
- * disk (about 300 MB) each time it stops idle. eve deletes a sandbox only when its session ends, 30
- * days after its last turn, and sets no snapshot limit on it, so every stop of every session kept a
- * snapshot for 30 days: 600 GB in kiln's first ten days. kiln sets the limit on each session sandbox
- * once eve has made it (`retainNewSandboxes`, every minute): its newest snapshot only, gone
- * `sandboxSnapshotDays` after its last use. eve's own sandbox options can't carry the limit, since eve
- * builds its template from them too, and an expired template stops every new session until the next
- * deploy. `pnpm sandboxes` shows what they hold and prunes sandboxes made without the limit.
+ * eve gives every session its own microVM (`eve-sbx-ring0-…`), hibernated to $0/sec once idle and
+ * destroyed when the session ends. Template snapshots (`eve-sbx-tpl-ring0-…`) keep their stopped
+ * builder microVM ($0/sec) so ZFS clones succeed on `from_snapshot`. kiln's hourly schedule deletes
+ * session sandboxes that are stopped, errored, or hibernated longer than `sandboxSnapshotDays`, and
+ * `pnpm sandboxes` reports everything kiln owns on ring0 and prunes stale sessions and older
+ * templates. Non-kiln sandboxes and snapshots on the same ring0 account are never touched.
  */
 
-import { Sandbox, Snapshot } from "@vercel/sandbox";
 import { sandboxSnapshotDays } from "./config.ts";
-
-/** eve's name for a session's sandbox (`vercelSessionName`). Its templates are `eve-sbx-tpl-vercel-…`. */
-export const SESSION_SANDBOX_PREFIX = "eve-sbx-vercel-";
+import {
+  createRing0Client,
+  type Ring0BalanceSummary,
+  type Ring0SandboxRecord,
+  type Ring0SnapshotRecord,
+} from "./ring0.ts";
+import { RING0_SESSION_PREFIX, RING0_TEMPLATE_PREFIX } from "./ring0-sandbox.ts";
 
 const DAY_MS = 86_400_000;
+const ACTIVE_STATES = new Set(["running", "creating"]);
 
-/** kiln's snapshot limit on a session sandbox. */
-export const SNAPSHOT_RETENTION = {
-  snapshotExpiration: sandboxSnapshotDays * DAY_MS,
-  keepLastSnapshots: { count: 1, deleteEvicted: true },
-} as const;
+export const isSessionSandbox = (sandbox: Pick<Ring0SandboxRecord, "name">): boolean =>
+  typeof sandbox.name === "string" && sandbox.name.startsWith(RING0_SESSION_PREFIX);
 
-/** How far back each run looks: a sandbox one run failed to limit is tried again for an hour. */
-export const RETAIN_WINDOW_MS = 60 * 60_000;
+export const isTemplateSandbox = (sandbox: Pick<Ring0SandboxRecord, "name">): boolean =>
+  typeof sandbox.name === "string" && sandbox.name.startsWith(RING0_TEMPLATE_PREFIX);
 
-/** What kiln reads of a sandbox: `Sandbox.list`'s metadata. */
-export interface SandboxInfo {
-  readonly name: string;
-  readonly status: string;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-  readonly statusUpdatedAt?: number;
-  readonly currentSnapshotId?: string;
-  readonly keepLastSnapshots?: { readonly count: number } | null;
-}
+export const isTemplateSnapshot = (snapshot: Pick<Ring0SnapshotRecord, "label">): boolean =>
+  snapshot.label.startsWith(RING0_TEMPLATE_PREFIX);
 
-/** What kiln reads of a snapshot: `Snapshot.list`'s metadata. */
-export interface SnapshotInfo {
-  readonly id: string;
-  readonly status: string;
-  readonly sizeBytes: number;
-  readonly creationMethod?: string;
-}
-
-export const isSessionSandbox = (sandbox: SandboxInfo): boolean =>
-  sandbox.name.startsWith(SESSION_SANDBOX_PREFIX);
-
-/** A session sandbox with no snapshot limit. One eve limited itself (a tool session's) keeps eve's. */
-export const lacksRetention = (sandbox: SandboxInfo): boolean =>
-  isSessionSandbox(sandbox) && !sandbox.keepLastSnapshots;
-
-/** When a sandbox last started or stopped. A change to its settings doesn't count. */
-export const lastActive = (sandbox: SandboxInfo): number => sandbox.statusUpdatedAt ?? sandbox.updatedAt;
-
-export interface SandboxApi {
-  /** The project's sandboxes, newest first. */
-  readonly newestFirst: () => AsyncIterable<SandboxInfo>;
-  /** Sets SNAPSHOT_RETENTION on a sandbox without starting it. */
-  readonly retain: (name: string) => Promise<void>;
-}
-
-export interface Retained {
-  readonly retained: string[];
-  readonly failed: { readonly name: string; readonly error: string }[];
-}
-
-/** Sets kiln's snapshot limit on each session sandbox made in the last hour that has none. */
-export async function retainNewSandboxes(api: SandboxApi, now = Date.now()): Promise<Retained> {
-  const retained: string[] = [];
-  const failed: { name: string; error: string }[] = [];
-  for await (const sandbox of api.newestFirst()) {
-    if (sandbox.createdAt < now - RETAIN_WINDOW_MS) break;
-    if (!lacksRetention(sandbox)) continue;
-    try {
-      await api.retain(sandbox.name);
-      retained.push(sandbox.name);
-    } catch (error) {
-      failed.push({ name: sandbox.name, error: String(error) });
-    }
-  }
-  return { retained, failed };
-}
-
-const BUSY = new Set(["pending", "running", "stopping", "snapshotting"]);
+/** When a sandbox last changed state, in epoch milliseconds. */
+export const lastActiveMs = (
+  sandbox: Pick<Ring0SandboxRecord, "last_state_change_unix" | "created_at">,
+): number =>
+  sandbox.last_state_change_unix > 0 ? sandbox.last_state_change_unix * 1000 : Date.parse(sandbox.created_at);
 
 export interface PrunePlan {
-  /** Session sandboxes idle longer than kiln keeps a snapshot: deleted, with their snapshots. */
-  readonly remove: SandboxInfo[];
-  /** The other session sandboxes: limited if they aren't, which deletes their older snapshots. */
-  readonly keep: SandboxInfo[];
+  /** Session sandboxes stopped, errored, or hibernated past `idleDays`. */
+  readonly removeSandboxes: Ring0SandboxRecord[];
+  /** Session sandboxes still active or hibernated within `idleDays`. */
+  readonly keepSandboxes: Ring0SandboxRecord[];
+  /** Template snapshots older than the newest `keepTemplates` usable templates. */
+  readonly removeSnapshots: Ring0SnapshotRecord[];
+  /** Newest `keepTemplates` template snapshots kept for live deploys and rollbacks. */
+  readonly keepSnapshots: Ring0SnapshotRecord[];
+  /** Stopped template builder sandboxes whose snapshots are no longer kept. */
+  readonly removeTemplates: Ring0SandboxRecord[];
+}
+
+function newestFirstByCreated<T extends { readonly created_at: string }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
 /**
- * Brings session sandboxes in line with kiln's limit: one idle longer than `idleDays` goes, as its
- * snapshot would have; the rest keep their newest snapshot. A sandbox that is running is kept. Templates
- * and sandboxes eve didn't make are left out of both.
+ * Decides which kiln-owned ring0 sandboxes and template snapshots to delete. Never includes running
+ * or creating session sandboxes, and never touches sandboxes or snapshots outside kiln's prefixes.
  */
 export function prunePlan(
-  sandboxes: readonly SandboxInfo[],
+  sandboxes: readonly Ring0SandboxRecord[],
+  snapshots: readonly Ring0SnapshotRecord[],
   now: number,
   idleDays: number = sandboxSnapshotDays,
+  keepTemplates = 2,
 ): PrunePlan {
-  const idle = (sandbox: SandboxInfo) =>
-    !BUSY.has(sandbox.status) && lastActive(sandbox) < now - idleDays * DAY_MS;
+  const cutoff = now - idleDays * DAY_MS;
   const session = sandboxes.filter(isSessionSandbox);
-  return { remove: session.filter(idle), keep: session.filter((sandbox) => !idle(sandbox)) };
-}
+  const staleSession = (sandbox: Ring0SandboxRecord) =>
+    !ACTIVE_STATES.has(sandbox.state) &&
+    (sandbox.state === "stopped" || sandbox.state === "error" || lastActiveMs(sandbox) < cutoff);
 
-export interface Storage {
-  readonly sandboxes: { readonly session: number; readonly limited: number; readonly other: number };
-  /** Snapshots that exist, in count and bytes, by what holds them. */
-  readonly current: { readonly count: number; readonly bytes: number };
-  readonly older: { readonly count: number; readonly bytes: number };
-  readonly templates: { readonly count: number; readonly bytes: number };
-}
+  const templateSnaps = newestFirstByCreated(snapshots.filter(isTemplateSnapshot));
+  const keepSnapshots = templateSnaps.slice(0, Math.max(0, keepTemplates));
+  const removeSnapshots = templateSnaps.slice(Math.max(0, keepTemplates));
+  const keptBuilderIds = new Set(keepSnapshots.map((s) => s.sandbox_id));
 
-/**
- * What the project's sandboxes hold: each sandbox's current snapshot, the older snapshots a sandbox
- * without kiln's limit piles up, and eve's templates (the snapshots it takes itself).
- */
-export function storage(sandboxes: readonly SandboxInfo[], snapshots: readonly SnapshotInfo[]): Storage {
-  const current = new Set(sandboxes.flatMap((sandbox) => sandbox.currentSnapshotId ?? []));
-  const tally = (kept: (snapshot: SnapshotInfo) => boolean) => {
-    const picked = snapshots.filter((snapshot) => snapshot.status === "created" && kept(snapshot));
-    return { count: picked.length, bytes: picked.reduce((sum, snapshot) => sum + snapshot.sizeBytes, 0) };
-  };
-  const session = sandboxes.filter(isSessionSandbox);
+  const templateBuilders = sandboxes.filter(isTemplateSandbox);
+  const removeTemplates = templateBuilders.filter(
+    (sandbox) => !ACTIVE_STATES.has(sandbox.state) && !keptBuilderIds.has(sandbox.id),
+  );
+
   return {
-    sandboxes: {
-      session: session.length,
-      limited: session.filter((sandbox) => !lacksRetention(sandbox)).length,
-      other: sandboxes.length - session.length,
-    },
-    current: tally((snapshot) => current.has(snapshot.id)),
-    older: tally((snapshot) => !current.has(snapshot.id) && snapshot.creationMethod !== "manual"),
-    templates: tally((snapshot) => !current.has(snapshot.id) && snapshot.creationMethod === "manual"),
+    removeSandboxes: session.filter(staleSession),
+    keepSandboxes: session.filter((sandbox) => !staleSession(sandbox)),
+    removeSnapshots,
+    keepSnapshots,
+    removeTemplates,
   };
 }
 
-/** Collects a paginated listing. */
-async function collect<T>(pages: AsyncIterable<T>): Promise<T[]> {
-  const items: T[] = [];
-  for await (const item of pages) items.push(item);
-  return items;
+export interface Ring0Summary {
+  readonly session: {
+    readonly total: number;
+    readonly running: number;
+    readonly hibernated: number;
+    readonly stopped: number;
+  };
+  readonly templates: { readonly sandboxes: number; readonly snapshots: number; readonly deltaMib: number };
+  readonly otherSandboxes: number;
+  readonly otherSnapshots: number;
 }
 
-/**
- * The project's sandboxes through Vercel's API, as the project the OIDC token names: the function's
- * own on Vercel, `vercel env pull`'s locally.
- */
-export const vercelSandboxes = {
-  async *newestFirst(): AsyncIterable<SandboxInfo> {
-    yield* await Sandbox.list({ sortBy: "createdAt", sortOrder: "desc", limit: 50 });
-  },
-  async retain(name: string): Promise<void> {
-    const sandbox = await Sandbox.get({ name, resume: false });
-    await sandbox.update({
-      snapshotExpiration: SNAPSHOT_RETENTION.snapshotExpiration,
-      keepLastSnapshots: { ...SNAPSHOT_RETENTION.keepLastSnapshots },
-    });
-  },
-  all: async (): Promise<SandboxInfo[]> => await collect(await Sandbox.list({ limit: 50 })),
-  snapshots: async (): Promise<SnapshotInfo[]> => await collect(await Snapshot.list({ limit: 50 })),
-  /** Deletes a sandbox and the snapshots no other sandbox uses. */
-  async remove(name: string): Promise<void> {
-    await (await Sandbox.get({ name, resume: false })).delete({ deleteOrphanSnapshots: true });
-  },
-};
+/** Counts what kiln holds on ring0 separately from unrelated sandboxes and snapshots on the account. */
+export function summarize(
+  sandboxes: readonly Ring0SandboxRecord[],
+  snapshots: readonly Ring0SnapshotRecord[],
+): Ring0Summary {
+  const session = sandboxes.filter(isSessionSandbox);
+  const templateSandboxes = sandboxes.filter(isTemplateSandbox);
+  const templateSnaps = snapshots.filter(isTemplateSnapshot);
+  return {
+    session: {
+      total: session.length,
+      running: session.filter((s) => s.state === "running" || s.state === "creating").length,
+      hibernated: session.filter((s) => s.state === "hibernated").length,
+      stopped: session.filter((s) => s.state === "stopped" || s.state === "error").length,
+    },
+    templates: {
+      sandboxes: templateSandboxes.length,
+      snapshots: templateSnaps.length,
+      deltaMib: templateSnaps.reduce((sum, s) => sum + s.delta_mib, 0),
+    },
+    otherSandboxes: sandboxes.length - session.length - templateSandboxes.length,
+    otherSnapshots: snapshots.length - templateSnaps.length,
+  };
+}
+
+export interface Ring0SandboxApi {
+  readonly listSandboxes: () => Promise<Ring0SandboxRecord[]>;
+  readonly listSnapshots: () => Promise<Ring0SnapshotRecord[]>;
+  readonly destroySandbox: (id: string) => Promise<void>;
+  readonly deleteSnapshot: (snapshotId: string) => Promise<void>;
+  readonly getBalance?: () => Promise<Ring0BalanceSummary>;
+}
+
+export interface PrunedSessions {
+  readonly deleted: string[];
+  readonly failed: { readonly id: string; readonly name: string; readonly error: string }[];
+}
+
+/** Deletes kiln session sandboxes that are stopped, errored, or hibernated past `idleDays`. */
+export async function pruneStaleSandboxes(
+  api: Pick<Ring0SandboxApi, "listSandboxes" | "destroySandbox">,
+  now = Date.now(),
+  idleDays: number = sandboxSnapshotDays,
+): Promise<PrunedSessions> {
+  const sandboxes = await api.listSandboxes();
+  const plan = prunePlan(sandboxes, [], now, idleDays);
+  const deleted: string[] = [];
+  const failed: { id: string; name: string; error: string }[] = [];
+  for (const sandbox of plan.removeSandboxes) {
+    try {
+      await api.destroySandbox(sandbox.id);
+      deleted.push(sandbox.id);
+    } catch (error) {
+      failed.push({ id: sandbox.id, name: sandbox.name ?? sandbox.id, error: String(error) });
+    }
+  }
+  return { deleted, failed };
+}
+
+/** Builds a `Ring0SandboxApi` from `apiKey` and optional endpoint overrides. */
+export function ring0Sandboxes(apiKey: string, apiUrl?: string): Ring0SandboxApi {
+  const client = createRing0Client({ apiKey, apiUrl });
+  return {
+    listSandboxes: () => client.listSandboxes(),
+    listSnapshots: () => client.listSnapshots(),
+    destroySandbox: (id) => client.destroySandbox(id),
+    deleteSnapshot: (snapshotId) => client.deleteSnapshot(snapshotId),
+    getBalance: () => client.getBalance(),
+  };
+}

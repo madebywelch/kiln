@@ -99,7 +99,8 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 | `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | unset | Your inference endpoint, with or without `/v1`: the agent's model and every Claude Code and Pi job run on it, up to `maxRunningJobs` jobs at once. Responses uses a bearer token; Messages uses `x-api-key`. Required for jobs; set both or neither. |
 | `KILN_MODEL` | `google/gemini-4-neon` | The agent's own model: an AI Gateway ID, or on your inference endpoint its model ID (default `gemini-4-neon-xhigh`). No key is needed on Vercel for AI Gateway. |
 | `KILN_REASONING` | `xhigh` | Its reasoning level: `low`, `medium`, `high`, or `xhigh`. |
-| `KILN_GH_TOKEN` | `WORKER_GH_TOKEN` | The agent's GitHub token, for `gh` in its sandbox (PRs, CI, merging; added at the sandbox firewall, it never enters the sandbox) and for watching job pull requests. See [docs/workers.md](docs/workers.md#github-credentials) for its permissions. |
+| `RING0_API_KEY` | required on Vercel | API key for the agent's ring0.run microVM sandboxes (needed both at `eve build` time to cache the template snapshot and at runtime). Off Vercel without it, eve uses local Docker or just-bash. |
+| `KILN_GH_TOKEN` | `WORKER_GH_TOKEN` | The agent's GitHub token, for `gh` and `git` in its sandbox (PRs, CI, merging; injected at ring0's Safe YOLO egress proxy so it never enters the microVM) and for watching job pull requests. See [docs/workers.md](docs/workers.md#github-credentials) for its permissions. |
 | `KILN_TRANSCRIPTION_MODEL` | `openai/gpt-4o-mini-transcribe` | The AI Gateway model that transcribes voice notes. Always AI Gateway, even with `INFERENCE_BASE_URL`. |
 | `BOAT_API_KEY` | required for jobs | Launches, stops, resumes, and deletes job machines and writes repo secrets. Actions: see [docs/workers.md](docs/workers.md#set-up). |
 | `WORKER_*` | required for jobs | The workers' credentials, passed to each machine without the prefix. See [docs/workers.md](docs/workers.md). |
@@ -112,7 +113,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 pnpm workers:status              # every job machine: harness, state, setup, age, job
 pnpm workers:logs <job id>       # a running job machine's worker log
 pnpm trajectories --days 7 --repo <key>   # download job trajectories (the CLIs' sessions) into trajectories/
-pnpm sandboxes                   # the agent's Vercel sandboxes and their snapshot storage; prune deletes idle ones
+pnpm sandboxes                   # the agent's ring0.run sandboxes and templates; prune deletes stale ones
 pnpm exec vb tasks jobs --state all
 pnpm exec vb tasks work --state all
 pnpm exec vb read <job id>       # a job's brief, progress, report, and files

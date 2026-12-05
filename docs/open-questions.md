@@ -2,18 +2,13 @@
 
 Unsettled problems and choices, with what is known so far. Move an item into the code and [decisions.md](decisions.md) once it's settled, and delete it here.
 
-## Why a job report gets a new sandbox
+## Why a job report gets a new session
 
-The agent's Vercel Sandbox cost grows with its turns, not its work.
-- **Usage:** sandboxes used about 1% of the CPU paid for.
-- **No reuse:** from Nov 24 to Dec 1, 124 sessions a day, each with its own sandbox. In one three-hour window, 50 sandboxes were created, each for a different eve session, while that window's job reports went to about ten Slack threads. eve is meant to give a thread one session (AGENTS.md assumes so), and a report sends into the job's origin thread.
+From Nov 24 to Dec 1, 124 Eve sessions a day were created — in one three-hour window, 50 sessions for reports going to about ten Slack threads — even though Eve is meant to give each thread one session (AGENTS.md assumes so) and a report sends into the job's origin thread.
+- **Cost resolved:** swapping Vercel Sandbox (`$0.24/hr` + 30-day snapshots) for `ring0.run` `micro` VMs (`$0.009/hr` active, `$0/sec` hibernated after 1 minute idle) eliminated the runaway sandbox bill.
 - **Ruled out:** the per-minute schedules (code only, no model turns) and ambient channel messages (too few).
 - **Not yet checked:** the session's workflow run.
-- **Why it matters beyond cost:** if each report starts a fresh session, the agent answers it without the thread's earlier context.
-
-Cheap fixes, independent of the cause:
-- `resources: { vcpus: 1 }` in `agent/sandbox/sandbox.ts`, which halves memory.
-- A shorter `idleTimeoutMs` (eve's default is 5 minutes).
+- **Why it still matters:** if each report starts a fresh session, the agent answers it without the thread's earlier context.
 
 ## Two turns at once in one thread
 

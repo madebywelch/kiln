@@ -1,22 +1,24 @@
 /**
- * Every minute: kiln's snapshot limit on the agent's new Vercel sandboxes, one per eve session. See
- * lib/sandboxes.ts. Off Vercel, eve runs sandboxes in Docker or just-bash, which keep no snapshots.
+ * Every hour: deletes stale ring0 session sandboxes (stopped, errored, or hibernated longer than
+ * `sandboxSnapshotDays`). Never touches running sandboxes, template builders, or non-kiln VMs.
+ * See lib/sandboxes.ts.
  */
 
 import { defineSchedule } from "eve/schedules";
-import { retainNewSandboxes, vercelSandboxes } from "../../lib/sandboxes.ts";
+import { pruneStaleSandboxes, ring0Sandboxes } from "../../lib/sandboxes.ts";
 import { log } from "../lib/machines.ts";
 
 export default defineSchedule({
-  cron: "* * * * *",
+  cron: "0 * * * *",
   async run({ waitUntil }) {
-    if (!process.env.VERCEL) return;
+    const apiKey = process.env.RING0_API_KEY?.trim();
+    if (!apiKey) return;
     waitUntil(
-      retainNewSandboxes(vercelSandboxes).then(
+      pruneStaleSandboxes(ring0Sandboxes(apiKey, process.env.RING0_API_URL)).then(
         (result) => {
-          if (result.retained.length || result.failed.length) log("sandboxes.retained", { ...result });
+          if (result.deleted.length || result.failed.length) log("sandboxes.pruned", { ...result });
         },
-        (error: unknown) => log("sandboxes.retain_failed", { error: String(error) }),
+        (error: unknown) => log("sandboxes.prune_failed", { error: String(error) }),
       ),
     );
   },

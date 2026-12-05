@@ -94,9 +94,8 @@ export const maxRunningJobs = 5;
 export const keptMachineDays = 3;
 
 /**
- * Days the agent's Vercel sandbox for a session keeps its snapshot after last use, and it keeps only
- * its newest: a thread quiet for longer starts its next turn in a fresh sandbox, with the drive as it
- * was. See lib/sandboxes.ts.
+ * Days the agent's ring0.run microVM for a session is kept hibernated after last use: a thread quiet
+ * for longer starts its next turn in a fresh microVM, with the drive as it was. See lib/sandboxes.ts.
  */
 export const sandboxSnapshotDays = 3;
 
@@ -104,8 +103,9 @@ export const sandboxSnapshotDays = 3;
 export const machineType = "default" as const;
 
 /**
- * The agent's GitHub token: KILN_GH_TOKEN, or the workers' WORKER_GH_TOKEN when that is unset. Its
- * sandbox's firewall adds it to `gh`, and the agent's own function uses it to copy secrets into GitHub.
+ * The agent's GitHub token: KILN_GH_TOKEN, or the workers' WORKER_GH_TOKEN when that is unset.
+ * ring0's Safe YOLO egress proxy adds it to `gh` and `git`, and the agent's own function uses it
+ * to copy secrets into GitHub.
  */
 export const agentGitHubToken = (env: NodeJS.ProcessEnv = process.env): string | undefined =>
   env.KILN_GH_TOKEN || env.WORKER_GH_TOKEN || undefined;
