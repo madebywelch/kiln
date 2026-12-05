@@ -1460,7 +1460,7 @@ describe("house rules and MCP servers", () => {
     expect(log.at(-1)?.text).toMatch(/^\*\*Paused for secrets:\*\* Set TEST_MISSING_KEY for web/);
   });
 
-  it("pauses a job whose CLI ends asking for a secret by name, with its work kept on its machine", async () => {
+  it("pauses a job whose CLI ends asking for a secret by name, keeping no work: only a new machine gets the secret", async () => {
     const job = await postJob(team, spec);
     const { outcome } = await work({ mode: "secret" });
     expect(outcome).toMatchObject({
@@ -1470,8 +1470,10 @@ describe("house rules and MCP servers", () => {
     });
     const root_ = await rootOf(job.id);
     expect(root_.labels.needs_secrets).toBe("STRIPE_API_KEY,DATABASE_URL");
-    expect(root_.labels[RESUME_LABEL]).toBe("ses-claude-1");
-    await expect(stat(join(root, "work", "jobs", job.id, "draft.css"))).resolves.toBeDefined();
+    expect(root_.labels[RESUME_LABEL]).toBeUndefined();
+    await expect(stat(join(root, "work", "jobs", job.id))).rejects.toThrow(/ENOENT/);
+    const { log } = await readJob(team, job.id);
+    expect(log.at(-1)?.text).toContain("starts again on a new machine");
   });
 
   it("tells the CLI to name a missing credential, never to ask for its value", () => {

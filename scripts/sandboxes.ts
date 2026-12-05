@@ -12,16 +12,13 @@
  * Reads `RING0_API_KEY` from the environment, `.env.local`, or `.env`.
  */
 
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { sandboxSnapshotDays } from "../lib/config.ts";
 import type { Ring0BalanceSummary } from "../lib/ring0.ts";
 import { type PrunePlan, prunePlan, type Ring0Summary, ring0Sandboxes, summarize } from "../lib/sandboxes.ts";
-import { readEnvFile } from "./boat-workers.ts";
+import { loadRing0Key } from "./env-file.ts";
 
 const USAGE = "usage: pnpm sandboxes [prune]";
-const ROOT = join(import.meta.dirname, "..");
 
 export function parseCommand(argv: readonly string[]): { readonly prune: boolean } {
   const { positionals } = parseArgs({ args: [...argv], allowPositionals: true, strict: true });
@@ -48,17 +45,6 @@ export function report(held: Ring0Summary, plan: PrunePlan, balance?: Ring0Balan
     "",
   );
   return lines.join("\n");
-}
-
-function loadRing0Key(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.RING0_API_KEY?.trim()) return env.RING0_API_KEY.trim();
-  for (const name of [".env.local", ".env"]) {
-    const file = join(ROOT, name);
-    if (!existsSync(file)) continue;
-    const key = readEnvFile(file).RING0_API_KEY?.trim();
-    if (key) return key;
-  }
-  throw new Error("RING0_API_KEY is not set in the environment, .env.local, or .env");
 }
 
 /** Runs `work` on every item, `width` at a time, and returns the ones that failed with why. */

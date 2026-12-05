@@ -1,27 +1,29 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { Boat, variableNames } from "../lib/boat.ts";
 import { memoryDrive } from "../lib/drive.ts";
+import { createRing0Client, RING0_REDACTED, type Ring0Client } from "../lib/ring0.ts";
 import { daysUntil, expiryIssue, labelSecret, readSecretLabels } from "../lib/secret-labels.ts";
 import {
   deleteSecret,
   environmentName,
   jobEnvironment,
-  jobEnvironmentName,
-  NO_SECRETS_ENVIRONMENT,
   secretNameIssue,
   secretNames,
   secretNamesByGroup,
   setSecret,
 } from "../lib/secrets.ts";
-import { FakeBoat } from "./fixtures/fake-boat.ts";
+import { FakeRing0 } from "./fixtures/fake-ring0.ts";
 
-let fake: FakeBoat;
-let boat: Boat;
+let fake: FakeRing0;
+let ring0: Ring0Client;
 
 beforeEach(() => {
-  fake = new FakeBoat();
-  boat = new Boat("key", fake.fetch);
+  fake = new FakeRing0();
+  ring0 = createRing0Client({ apiKey: "ring0_test", fetch: fake.fetch, retryAttempts: 1 });
 });
+
+/** Every environment body kiln sent ring0, as JSON: what a value must never be in unless it is being saved. */
+const written = () =>
+  fake.requests.filter((request) => request.method === "PUT").map((request) => JSON.stringify(request.body));
 
 describe("secretNameIssue", () => {
   it("accepts an ordinary variable name", () => {
@@ -37,10 +39,13 @@ describe("secretNameIssue", () => {
       "NODE_OPTIONS",
       "KILN_JOB_ID",
       "GIT_DIR",
-      "BOAT_ID",
+      "RING0_SANDBOX_ID",
+      "LOGNAME",
     ]) {
       expect(secretNameIssue(name, "staging"), name).toMatch(/reserved/);
     }
+    expect(secretNameIssue("MCP_REVYL_API_KEY", "staging")).toMatch(/reserved/);
+    expect(secretNameIssue("PROD_READ_MCP_TOKEN", "production-read")).toBeNull();
   });
 
   it("refuses names that aren't capitals, digits, and underscores", () => {
@@ -80,71 +85,115 @@ describe("secretNameIssue", () => {
 });
 
 describe("jobEnvironment", () => {
-  it("creates a group's environment passing secrets and nothing else", async () => {
-    const environment = await jobEnvironment(boat, "web", "production-read");
-    expect(environment.name).toBe(environmentName("web", "production-read"));
-    expect(fake.environments[0]).toMatchObject({
-      name: "kiln-web-production-read",
-      safeForThirdParties: false,
-      passGithub: false,
-      passSecrets: true,
-      passSandboxCredentials: false,
-      passAgentsCredentials: false,
+  it("gives a job with no secrets no environment at all, and asks ring0 nothing", async () => {
+    expect(await jobEnvironment(ring0, "web", "none")).toBeUndefined();
+    expect(fake.requests).toEqual([]);
+  });
+
+  it("gives a job no environment while nothing was saved to its group, and never writes one", async () => {
+    expect(await jobEnvironment(ring0, "web", "production-read")).toBeUndefined();
+    expect(fake.environments.size).toBe(0);
+    expect(fake.requests.map((r) => r.method)).toEqual(["GET"]);
+  });
+
+  it("names the environment and the secrets a job's machine starts with, sorted, and none of another group's", async () => {
+    await setSecret(ring0, "web", "staging", "STRIPE_API_KEY", "sk_test_value");
+    await setSecret(ring0, "web", "staging", "DATABASE_URL", "postgres://test");
+    await setSecret(ring0, "web", "production-read", "PROD_READ_DATABASE_URL", "postgres://prod");
+    expect(await jobEnvironment(ring0, "web", "staging")).toEqual({
+      name: environmentName("web", "staging"),
+      secrets: ["DATABASE_URL", "STRIPE_API_KEY"],
     });
-  });
-
-  it("gives every job with no secrets the one empty environment", async () => {
-    expect((await jobEnvironment(boat, "web", "none")).name).toBe(NO_SECRETS_ENVIRONMENT);
-    expect((await jobEnvironment(boat, "api", "none")).name).toBe(NO_SECRETS_ENVIRONMENT);
-    expect(fake.environments).toHaveLength(1);
-    expect(jobEnvironmentName("web", "staging")).toBe("kiln-web-staging");
-  });
-
-  it("puts the flags back when someone switched GitHub on in the dashboard", async () => {
-    await jobEnvironment(boat, "web", "staging");
-    const [environment] = fake.environments;
-    if (environment) environment.passGithub = true;
-    const events: string[] = [];
-    await jobEnvironment(boat, "web", "staging", (event) => events.push(event));
-    expect(fake.environments[0]?.passGithub).toBe(false);
-    expect(events).toEqual(["secrets.environment_flags_reset"]);
   });
 });
 
 describe("setSecret, secretNames, and deleteSecret", () => {
+  it("refuses empty, multi-line, reserved, where-named, and placeholder values before calling ring0", async () => {
+    await expect(setSecret(ring0, "web", "staging", "LINEAR_API_KEY", "")).rejects.toThrow(/empty/);
+    await expect(setSecret(ring0, "web", "staging", "LINEAR_API_KEY", "a\nb")).rejects.toThrow(/one line/);
+    await expect(setSecret(ring0, "web", "staging", "GH_TOKEN", "x")).rejects.toThrow(/reserved/);
+    await expect(setSecret(ring0, "web", "staging", "STAGING_KEY", "x")).rejects.toThrow(/so KEY/);
+    await expect(setSecret(ring0, "web", "staging", "LINEAR_API_KEY", RING0_REDACTED)).rejects.toThrow(
+      /can't be \[REDACTED\]/,
+    );
+    expect(fake.requests).toEqual([]);
+  });
+
   it("stores a value in its group only and lists only names", async () => {
-    await setSecret(boat, "web", "staging", "LINEAR_API_KEY", "lin_secret_value");
-    expect(fake.environments[0]?.vars).toEqual({ LINEAR_API_KEY: "lin_secret_value" });
-    const names = await secretNames(boat, "web", "staging");
+    await setSecret(ring0, "web", "staging", "LINEAR_API_KEY", "lin_secret_value");
+    expect(fake.environments.get("kiln-web-staging")).toEqual({ LINEAR_API_KEY: "lin_secret_value" });
+    const names = await secretNames(ring0, "web", "staging");
     expect(names).toEqual(["LINEAR_API_KEY"]);
     expect(JSON.stringify(names)).not.toContain("lin_secret_value");
-    expect(await secretNames(boat, "web", "production-read")).toEqual([]);
-    expect(await secretNames(boat, "web", "none")).toEqual([]);
-    expect(await secretNamesByGroup(boat, "web")).toEqual({
+    expect(await secretNames(ring0, "web", "production-read")).toEqual([]);
+    expect(await secretNames(ring0, "web", "none")).toEqual([]);
+    expect(await secretNamesByGroup(ring0, "web")).toEqual({
       staging: ["LINEAR_API_KEY"],
       "production-read": [],
       "production-write": [],
     });
   });
 
-  it("deletes a secret from its group, and says when there was none", async () => {
-    await setSecret(boat, "web", "staging", "HELLO_WORLD", "a-test-value");
-    expect(await deleteSecret(boat, "web", "production-read", "HELLO_WORLD")).toBe(false);
-    expect(await deleteSecret(boat, "web", "staging", "HELLO_WORLD")).toBe(true);
-    expect(await secretNames(boat, "web", "staging")).toEqual([]);
+  it("keeps every other secret when one is saved, without their values passing through kiln again", async () => {
+    await setSecret(ring0, "web", "staging", "LINEAR_API_KEY", "lin_secret_value");
+    await setSecret(ring0, "web", "staging", "PLAIN_SETTING", "shown-by-ring0-in-the-clear");
+    await setSecret(ring0, "web", "staging", "STRIPE_API_KEY", "sk_test_value");
+    expect(fake.environments.get("kiln-web-staging")).toEqual({
+      LINEAR_API_KEY: "lin_secret_value",
+      PLAIN_SETTING: "shown-by-ring0-in-the-clear",
+      STRIPE_API_KEY: "sk_test_value",
+    });
+    const last = written().at(-1) ?? "";
+    expect(last).toContain("sk_test_value");
+    expect(last).not.toContain("lin_secret_value");
+    expect(last).not.toContain("shown-by-ring0-in-the-clear");
+  });
+
+  it("replaces a secret saved again, and keeps the rest", async () => {
+    await setSecret(ring0, "web", "staging", "LINEAR_API_KEY", "old-linear-value");
+    await setSecret(ring0, "web", "staging", "STRIPE_API_KEY", "sk_test_value");
+    await setSecret(ring0, "web", "staging", "LINEAR_API_KEY", "new-linear-value");
+    expect(fake.environments.get("kiln-web-staging")).toEqual({
+      LINEAR_API_KEY: "new-linear-value",
+      STRIPE_API_KEY: "sk_test_value",
+    });
+  });
+
+  it("writes an environment that passes variables and nothing else, whatever it held before", async () => {
+    await setSecret(ring0, "web", "staging", "LINEAR_API_KEY", "lin_secret_value");
+    expect(fake.requests.find((request) => request.method === "PUT")?.body).toEqual({
+      env_vars: { LINEAR_API_KEY: "lin_secret_value" },
+      repos: [],
+      setup_script: "",
+      secret_files: [],
+      safe_for_third_parties: false,
+    });
+  });
+
+  it("deletes a secret from its group, keeping the rest, and says when there was none", async () => {
+    await setSecret(ring0, "web", "staging", "HELLO_WORLD", "a-test-value");
+    await setSecret(ring0, "web", "staging", "STRIPE_API_KEY", "sk_test_value");
+    expect(await deleteSecret(ring0, "web", "production-read", "HELLO_WORLD")).toBe(false);
+    expect(await deleteSecret(ring0, "web", "staging", "HELLO_WORLD")).toBe(true);
+    expect(await deleteSecret(ring0, "web", "staging", "HELLO_WORLD")).toBe(false);
+    expect(fake.environments.get("kiln-web-staging")).toEqual({ STRIPE_API_KEY: "sk_test_value" });
+    expect(written().at(-1)).not.toContain("sk_test_value");
   });
 
   it("lists nothing for a group with no environment yet, without creating one", async () => {
-    expect(await secretNames(boat, "web", "staging")).toEqual([]);
-    expect(fake.environments).toHaveLength(0);
+    expect(await secretNames(ring0, "web", "staging")).toEqual([]);
+    expect(fake.environments.size).toBe(0);
   });
 
-  it("refuses empty, multi-line, reserved, and where-named secrets before calling boat", async () => {
-    await expect(setSecret(boat, "web", "staging", "LINEAR_API_KEY", "")).rejects.toThrow(/empty/);
-    await expect(setSecret(boat, "web", "staging", "LINEAR_API_KEY", "a\nb")).rejects.toThrow(/one line/);
-    await expect(setSecret(boat, "web", "staging", "GH_TOKEN", "x")).rejects.toThrow(/reserved/);
-    await expect(setSecret(boat, "web", "staging", "STAGING_KEY", "x")).rejects.toThrow(/so KEY/);
-    expect(fake.requests).toEqual([]);
+  it("fails a save ring0 refuses, rather than report a secret that wasn't stored", async () => {
+    const down = createRing0Client({
+      apiKey: "ring0_test",
+      retryAttempts: 1,
+      fetch: async () => Response.json({ error: "internal", message: "boom" }, { status: 500 }),
+    });
+    await expect(setSecret(down, "web", "staging", "LINEAR_API_KEY", "lin_secret_value")).rejects.toThrow(
+      /ring0 getEnvironment: 500/,
+    );
   });
 });
 
@@ -195,11 +244,5 @@ describe("secret labels", () => {
     expect(daysUntil("2026-11-20", now)).toBeLessThan(0);
     expect(expiryIssue("2026-11-26")).toBeNull();
     expect(expiryIssue("next week")).toMatch(/YYYY-MM-DD/);
-  });
-});
-
-describe("variableNames", () => {
-  it("reads names from .env text and never values", () => {
-    expect(variableNames("B=2\n# C=3\nexport A=one=two\n\nB=again")).toEqual(["A", "B"]);
   });
 });

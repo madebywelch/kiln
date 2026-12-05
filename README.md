@@ -3,18 +3,18 @@
 kiln runs an AI teammate in Slack. It thinks through ideas with you, keeps one drive of notes and files across every channel and DM, and hands work on your repos to coding agents running on your own inference endpoint. You name it; out of the box it is eve.
 
 ```
-Slack ──> agent (eve on Vercel) ──start_job──> Vercel Board "jobs" <──claim── one boat.dev machine per job
+Slack ──> agent (eve on Vercel) ──start_job──> Vercel Board "jobs" <──claim── one ring0.run microVM per job
   ^          drive, skills, tools   │                 │                         Claude Code on your endpoint     
   │                                 └─ launches ──────┼───────────────────────> one group of the repo's secrets, or none
   │                                                   │ report=pending          clone, run, push, draft PR, files
-  └───── job-reports schedule, every minute ──────────┘                         stopped while paused, deleted when done
+  └───── job-reports schedule, every minute ──────────┘                         hibernated while paused, deleted when done
 ```
 
 - **The agent** is an [eve](https://vercel.com/docs/eve) agent on Vercel. It hears Slack, decides when to speak, react, or start a job, and follows the jobs it starts.
 - **Jobs** are tasks on a [Vercel Board](https://vercel.com/docs/board) (`jobs` channel): the title, brief, and static job spec in the text, runtime state in labels, and optional dependencies (`depends_on`) via Board's native `needs` DAG so queued jobs wait for prerequisites and start automatically with their outcomes.
 - **Work items** are durable efforts on the same board (`work` channel) for multi-step or multi-PR work that outlives a single job or Slack thread: goal, decisions, next step, blockers, dependencies on other work items, linked jobs and pull requests, and a timeline updated automatically as jobs start, settle, and merge.
-- **Workers** run on [boat.dev](https://boat.dev) machines, one per job, launched by the agent when it starts the job and deleted when the job settles, or stopped with the work on them while it is paused. A stopped machine costs nothing; with no jobs running, nothing is billed. A worker claims its job, runs the coding CLI headless in a fresh clone, pushes a branch and opens a draft PR for a change, attaches any files the CLI saved, and settles the job.
-- **Repo secrets** live in three groups per repo or project, by how far they reach: staging, production-read, production-write, each a boat environment. A job gets one group's secrets, or none by default. People set them through a Slack form the agent never sees, and the agent can copy them into GitHub Actions secrets for deploy workflows, on a confirmed click.
+- **Workers** run on [ring0.run](https://ring0.run) microVMs, one per job, launched by the agent when it starts the job and deleted when the job settles, or hibernated with the work on them while it is paused. A hibernated machine costs nothing; with no jobs running, nothing is billed. A worker claims its job, runs the coding CLI headless in a fresh clone, pushes a branch and opens a draft PR for a change, attaches any files the CLI saved, and settles the job.
+- **Repo secrets** live in three groups per repo or project, by how far they reach: staging, production-read, production-write, each a ring0 environment. A job gets one group's secrets, or none by default. People set them through a Slack form the agent never sees, and the same save can also copy one into GitHub Actions secrets for deploy workflows.
 - **Reports** come back through the board. Within a minute of a job settling, the agent's schedule saves the worker's files in its drive and hands the result to the agent in the Slack thread that asked, as the person who asked, so the agent can schedule a check-back from it. The agent relays the result and shares a file only when someone needs to see it.
 - **Pull request updates** come back too. Another schedule watches the pull requests jobs opened and tells the job's thread, once, when CI fails, a merge conflict appears, a person reviews or comments, or the pull request closes without merging. The agent decides whether anyone needs to hear it. Passing CI and merges stay quiet (`pullRequestEvents` in `lib/config.ts`): each update costs the agent a turn.
 - **The wish list** is where the agent reports limitations it runs into in kiln or eve itself: a task per wish in the board's `wishes` channel, for whoever builds kiln to review (`vb read wishes`). Complete a wish when it is built, or fail it with the reason it won't be.
@@ -26,7 +26,7 @@ Slack ──> agent (eve on Vercel) ──start_job──> Vercel Board "jobs" <
 | Hears | DMs, @mentions (typed into a canvas, too), its name, replies in threads it is part of, and other messages in channels it is in. A cheap decision model screens out what clearly needs nothing from it; the agent judges the rest and usually stays quiet. A message that starts with `aside:` never reaches it. |
 | Sees | The channel's name, the channel's recent messages when a new thread starts, each thread's earlier replies, sender names, attached files, and its drive's `AGENTS.md`. |
 | Says | Thread replies, top-level posts, new threads, Block Kit, emoji reactions, and files. Approvals and questions appear as buttons. |
-| Does | Starts, lists, inspects, steers, chains (`depends_on`), cancels, and answers jobs. Tracks multi-PR efforts as durable work items (`start_work`, `list_work`, `work_details`, `update_work`). Takes inbound webhooks, so alerts and CI can reach it. Looks at the job machines on boat and reads their worker logs, to see why a job isn't starting. Schedules tasks for later or on a repeat ("every weekday at 9am Eastern", "merge it once CI is green"), which come back to it in the thread. Keeps Slack canvases: makes them as channel tabs, reads them, and rewrites or edits them. Reports limitations to the wish list. Asks for repo secrets with a button and a private form. Searches the web. Runs code in its own sandbox. Explains how kiln works, from its `kiln` skill. |
+| Does | Starts, lists, inspects, steers, chains (`depends_on`), cancels, and answers jobs. Tracks multi-PR efforts as durable work items (`start_work`, `list_work`, `work_details`, `update_work`). Takes inbound webhooks, so alerts and CI can reach it. Looks at the job machines on ring0 and reads their worker logs, to see why a job isn't starting. Schedules tasks for later or on a repeat ("every weekday at 9am Eastern", "merge it once CI is green"), which come back to it in the thread. Keeps Slack canvases: makes them as channel tabs, reads them, and rewrites or edits them. Reports limitations to the wish list. Asks for repo secrets with a button and a private form. Searches the web. Runs code in its own sandbox. Explains how kiln works, from its `kiln` skill. |
 
 ## The drive
 
@@ -40,14 +40,14 @@ The drive is kiln's memory for the agent: a folder of files it organizes however
 
 - **change** jobs commit to a branch named for the GitHub account that pushes it and a few words of the job's title, such as `octocat/add-a-christmas-theme`, push it, and open a draft PR. Given an open pull request, a change job adds its commits to that pull request's branch instead, so the same pull request stays open. Or it stacks on one: its branch starts from that pull request's branch and its own draft PR targets it, showing only its own commits, for work that needs changes still in review. When the pull request below merges, kiln retargets the stacked one to the base branch and has GitHub merge the base branch into it: two API calls, no model, nothing force-pushed. Only a conflict needs a job. If it merges before the stacked job's own pull request opens, the job moves its commits onto the base branch and targets that instead. Workers never merge; the agent can, with `gh`, when you ask it to.
 - **Projects** group repos that change together, such as an app and its hosted service. A job on a project clones all of its repos side by side, works across them, and opens a draft PR in each repo it changed. Projects, like repos, have their own defaults, MCP servers, and secrets.
-- **Connections:** a hosted MCP server marked `agent` in `kiln.config.yaml` is also the agent's own, for each project that lists it, so it can look things up (an error in Sentry, say) without starting a job. kiln adds the project's secrets to each call; the model never sees them. A server whose secrets can change production (`PROD_WRITE_`) asks a person in Slack before every call ([lib/agent-connections.ts](lib/agent-connections.ts)). One marked `agent: { everywhere: true }` is the agent's alone, such as a memory service: one connection named for the server in every conversation, listed on no project. Its secrets are variables on the agent's Vercel project, named `MCP_...` so a config can't send kiln's own credentials anywhere; a production-write one is `MCP_PROD_WRITE_...`.
+- **Connections:** a hosted MCP server marked `agent: { everywhere: true }` in `kiln.config.yaml` is the agent's own, so it can look things up (an error in Sentry, say, or a memory service) without starting a job: one connection named for the server in every conversation, listed on no project, never a job's. Its secrets are variables on the agent's Vercel project, named `MCP_...` so a config can't send kiln's own credentials anywhere; kiln adds them to each call and the model never sees them. A server with a production-write secret (`MCP_PROD_WRITE_...`) asks a person in Slack before every call ([lib/agent-connections.ts](lib/agent-connections.ts)). A project's server can't also be the agent's: kiln writes a project's secrets to ring0 and can't read them back.
 - **Servers every job gets:** one marked `jobs: { everywhere: true }` goes to every job on every project, projects added later included, whatever secrets the job has, and no project lists it. Its secrets are `MCP_...` variables on the agent's Vercel project too, set once. For tools every job may use, such as a device cloud for testing apps; a key that reaches production stays a project's secret.
 - **investigate** jobs report findings and change nothing.
 - **Files go both ways.** Drop a file in Slack and the agent keeps it in its drive, works on it in its sandbox (ImageMagick, zip, Python), or hands it to a job: the worker finds it in `.kiln/inputs/`, and it lands in the repo only where the brief says. Files a job's CLI saves in `.kiln/artifacts/`, such as screenshots, come back posted in the Slack thread and saved in the drive under `jobs/<id>/`. They ride on the job's Board task as attachments, never signed URLs, and workers never get drive access. Up to 10 files of 25 MB each way.
-- **Questions:** a CLI that needs a person ends with `QUESTION: ...`. The worker blocks the job and its work stays on its machine, which is stopped; the agent asks in the thread, passes the answer back, and the machine resumes with the same Claude Code session, answer in hand. Nothing unfinished is pushed.
-- **Rate limits:** when the inference endpoint runs out, a job pauses instead of failing, its work kept on its stopped machine, and no new Claude job starts. The agent checks the endpoint when the limit says it resets and continues every paused job once it answers. Each asker gets one DM about it, updated when it's over. A job that waits a day fails, its work still kept.
-- **Kept work:** a job that fails after 10 minutes of work keeps its machine, stopped, for 3 days. `retry_job` continues it in the same session, or starts over with `fresh`.
-- **Secrets:** a job whose group lacks a secret it needs, a credential the CLI asks for by name with `SECRET: NAME`, pauses. The agent posts a button for it, and saving the value in the private form resumes the job. A value a job prints becomes `[NAME hidden]` before it leaves the machine.
+- **Questions:** a CLI that needs a person ends with `QUESTION: ...`. The worker blocks the job and its work stays on its machine, which is hibernated; the agent asks in the thread, passes the answer back, and the machine wakes with the same Claude Code session, answer in hand. Nothing unfinished is pushed.
+- **Rate limits:** when the inference endpoint runs out, a job pauses instead of failing, its work kept on its hibernated machine, and no new Claude job starts. The agent checks the endpoint when the limit says it resets and continues every paused job once it answers. Each asker gets one DM about it, updated when it's over. A job that waits a day fails, its work still kept.
+- **Kept work:** a job that fails after 10 minutes of work keeps its machine, hibernated, for 3 days. `retry_job` continues it in the same session, or starts over with `fresh`.
+- **Secrets:** a job whose group lacks a secret it needs, a credential the CLI asks for by name with `SECRET: NAME`, pauses. The agent posts a button for it, and saving the value in the private form starts the job again on a new machine that has it, from its brief and thread. A value a job prints becomes `[NAME hidden]` before it leaves the machine.
 
 Say the model in Slack, or don't:
 
@@ -90,7 +90,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 3. **Board.** A team's default grants let every project read, post, and label. If yours were narrowed: `pnpm exec vb grants create --project <project> --environment production --can 'jobs=read,post,label;work=read,post,label'`.
 4. **Slack.** Create the app from the manifest in [docs/slack.md](docs/slack.md), then set `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` on the Vercel project.
 5. **Repos.** `cp kiln.config.example.yaml kiln.config.yaml` and list your repos. kiln ships naming none, and the file is gitignored.
-6. **Workers.** Create a boat API key and set it and the worker credentials on the Vercel project; see [docs/workers.md](docs/workers.md).
+6. **Workers.** Set the worker credentials on the Vercel project; job machines use the same `RING0_API_KEY` as the agent's sandboxes. See [docs/workers.md](docs/workers.md#set-up).
 7. **Deploy.** Commit, push, and `pnpm run deploy`.
 
 | Agent setting | Default | |
@@ -99,10 +99,9 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 | `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | unset | Your inference endpoint, with or without `/v1`: the agent's model and every Claude Code and Pi job run on it, up to `maxRunningJobs` jobs at once. Responses uses a bearer token; Messages uses `x-api-key`. Required for jobs; set both or neither. |
 | `KILN_MODEL` | `google/gemini-4-neon` | The agent's own model: an AI Gateway ID, or on your inference endpoint its model ID (default `gemini-4-neon-xhigh`). No key is needed on Vercel for AI Gateway. |
 | `KILN_REASONING` | `xhigh` | Its reasoning level: `low`, `medium`, `high`, or `xhigh`. |
-| `RING0_API_KEY` | required on Vercel | API key for the agent's ring0.run microVM sandboxes (needed both at `eve build` time to cache the template snapshot and at runtime). Off Vercel without it, eve uses local Docker or just-bash. |
+| `RING0_API_KEY` | required on Vercel | API key for ring0.run: the agent's microVM sandboxes (needed both at `eve build` time to cache the template snapshot and at runtime), and the job machines and the environments that hold repo secrets. Off Vercel without it, eve uses local Docker or just-bash and no job can start. `RING0_API_URL` overrides the API's address. |
 | `KILN_GH_TOKEN` | `WORKER_GH_TOKEN` | The agent's GitHub token, for `gh` and `git` in its sandbox (PRs, CI, merging; injected at ring0's Safe YOLO egress proxy so it never enters the microVM) and for watching job pull requests. See [docs/workers.md](docs/workers.md#github-credentials) for its permissions. |
 | `KILN_TRANSCRIPTION_MODEL` | `openai/gpt-4o-mini-transcribe` | The AI Gateway model that transcribes voice notes. Always AI Gateway, even with `INFERENCE_BASE_URL`. |
-| `BOAT_API_KEY` | required for jobs | Launches, stops, resumes, and deletes job machines and writes repo secrets. Actions: see [docs/workers.md](docs/workers.md#set-up). |
 | `WORKER_*` | required for jobs | The workers' credentials, passed to each machine without the prefix. See [docs/workers.md](docs/workers.md). |
 | `KILN_WORKER_CODE` | written by `pnpm run deploy` | The kiln commit job machines run. |
 | `KILN_SECRET_ADMINS` | anyone | Slack user IDs, comma-separated, allowed to set repo secrets. Unset, anyone in the workspace can. |
@@ -110,8 +109,8 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 ## Operate it
 
 ```sh
-pnpm workers:status              # every job machine: harness, state, setup, age, job
-pnpm workers:logs <job id>       # a running job machine's worker log
+pnpm workers:status              # every job machine: harness, state, age, job
+pnpm workers:logs <job id>       # a running job machine's worker log, by job or machine ID
 pnpm trajectories --days 7 --repo <key>   # download job trajectories (the CLIs' sessions) into trajectories/
 pnpm sandboxes                   # the agent's ring0.run sandboxes and templates; prune deletes stale ones
 pnpm exec vb tasks jobs --state all
@@ -125,8 +124,8 @@ pnpm exec vb inspect             # the board's UI, served from your machine
 - Anyone in the Slack workspace can talk to the agent and start jobs, and it has one drive for everyone. Restrict senders in `agent/channels/slack.ts` if the workspace stops being private.
 - Other people's messages reach the model as conversation, and its instructions say so. That is a soft boundary.
 - Coding CLIs run with permission prompts off, alone on their job's machine, without the worker's GitHub or Board credentials. Protect each repo's default branch: workers push only `<login>/*` branches, `<login>` being the account behind their `GH_TOKEN`, and never one that existed before their job, except an open pull request's branch that a job was asked to continue, which they push to without force.
-- A job's machine has one group of its own repo's secrets, or none, and none of another repo's or group's, and none of your boat, GitHub, or agent logins. The coding CLI can read the secrets it was given; that is what they are for.
-- Secret values go from a Slack form to boat. They never reach the agent's model, its logs, or the board. A worker hides them as `[NAME hidden]` in everything a job posts or keeps, and never pushes a commit that holds one. Anyone in the workspace can set them until `KILN_SECRET_ADMINS` lists who may.
+- A job's machine has one group of its own repo's secrets, or none, and none of another repo's or group's, and none of your ring0, GitHub, or agent logins. The coding CLI can read the secrets it was given; that is what they are for.
+- Secret values go from a Slack form to ring0, and kiln never reads one back. They never reach the agent's model, its logs, or the board. A worker hides them as `[NAME hidden]` in everything a job posts or keeps, and never pushes a commit that holds one. Anyone in the workspace can set them until `KILN_SECRET_ADMINS` lists who may.
 - Every run's trajectory (the coding CLI's sessions and output, with secret values hidden) is kept without expiry in the agent's private Blob store, for the operator's analysis. It holds the repo's code and the whole conversation. A machine uploads it through a URL that can write that one file and nothing else.
 
 ## Develop it
@@ -145,7 +144,7 @@ pnpm eval         # the agent's real model on scripted conversations, on the inf
 | `worker/` | The worker: claim loop, one job's run, harness adapters, skill sync, house rules |
 | `skills/workers/` | Skills installed into every worker's coding CLIs |
 | `scripts/deploy.ts` | Deploys the agent and pins the job machines' code to the same commit |
-| `scripts/boat-workers.ts` | Shows the job machines and their logs (the agent has the same view: `list_machines`, `machine_log`) |
+| `scripts/workers.ts` | Shows the job machines and their logs (the agent has the same view: `list_machines`, `machine_log`) |
 | `evals/`, `test/` | Model evals and the test suite |
 | `docs/` | Slack and worker setup; the [decisions](docs/decisions.md) kiln rests on, [field notes](docs/field-notes.md) on the services it runs on, [open questions](docs/open-questions.md), and the [plan](docs/plan.md) of work decided and not yet built |
 
@@ -153,7 +152,7 @@ pnpm eval         # the agent's real model on scripted conversations, on the inf
 
 - Board is experimental; its API and limits may change.
 - A job's result reaches Slack within a minute of settling.
-- A job waits about 20 seconds for its machine before it starts. A Pi job waits about 30 seconds more when boat's image doesn't carry the Pi release kiln pins, while it installs.
+- A job waits about 95 seconds for a fresh machine before it starts, while its start script installs the tools and CLIs kiln pins. A Pi job also installs the Pi release kiln pins, unless the image carries it.
 - Five jobs run at a time, Claude and Pi together (`maxRunningJobs`). OpenCode is off (`enabledHarnesses`).
 - A job's model never changes after it starts.
 - Reactions on the agent's messages don't reach it.

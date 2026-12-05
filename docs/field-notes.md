@@ -2,22 +2,6 @@
 
 Facts about the services kiln runs on, found against the real thing rather than the fakes. Each cost debugging time once. Check here before rediscovering one.
 
-## boat.dev
-
-- Kept work needs the account's snapshots setting on and zero data retention off. With snapshots off, creating a machine with `snapshots: true` fails `409 snapshots_off_for_account`, and a stop erases the machine (GET returns 404 right after); kiln falls back to machines without snapshots and logs `machines.snapshots_off`. With zero data retention on, a stop erases data instead of keeping a snapshot. If kept work stops working, check both settings first.
-- A resumed machine doesn't run its setup script or create-time `files` again, and its processes are gone after about 10 minutes stopped. It stays on the environment version it started with unless upgraded (`POST /environments/{id}/upgrade {agentIds}`).
-- A per-machine `env` is exported into every login shell on the machine, so worker credentials never go there.
-- A new environment starts with every pass switched on; kiln's secret environments turn all but secrets off.
-- `POST /environments` doesn't return the environment it made; read it back by listing.
-- `envContents` double-quotes values that contain spaces or symbols.
-- kiln's key needs `environment.write` to manage secret groups; without it, environment writes fail with 403. An API key can't delete machines it didn't create.
-- Cold start to a ready worker: about 21 seconds.
-- A machine is a full VM with its own kernel, and `user` has passwordless sudo (dockerd runs too), so anything on a machine, a file, an environment, or a local proxy's memory, is readable by the coding CLI. Hiding a secret from the CLI means keeping it off the machine.
-- boat's "custom APIs" (`PUT /credential-profiles/{profile}/custom-apis/{name}`, body `{value, baseUrl}`) keep a secret off the machine: with the account's credential proxy on, the machine gets `<NAME>` as a placeholder and `<NAME>_BASE_URL` as a proxy URL, and boat swaps the real value into any header or the query string of requests sent to that URL. Not transparent: code must call the proxy URL. Placeholders change at every start. The proxy switch is per account, and an environment picks its profile with `credentialProfileId`. Managing profiles takes `account.admin`, which kiln's key lacks (403 `api_key_action_forbidden`).
-- boat also enforces egress policy outside the VM (`open`, `deny`, or `allow` with up to 100 domains), per machine or environment; changing it takes `network.write`.
-- The image has no Pillow for its Python; `uv run --no-project --with pillow python3 ...` fetched it in about a second and reused its cache after (uv 0.12.0, 2026-12-02). `uv` is on a job's PATH.
-- The image (Ubuntu 24.04, x86_64, 2026-11-29) has Python 3.12, pip, and `uv` at `/home/user/.local/bin/uv`, but no `uvx` or `pipx`: run a Python CLI as `uv tool run --from <package>==<version> <cli>`. A 20 MB CLI took 12 seconds to fetch and start the first time, instantly after.
-
 ## agent37 (the factory era)
 
 - Its exec API is synchronous, caps output at 512 KB, and doesn't stream. The factory ran the job under `setsid` and polled base64 chunks of 160 KB.
@@ -28,7 +12,7 @@ Facts about the services kiln runs on, found against the real thing rather than 
 
 - It writes its session `.jsonl` even when the first model call fails, so `--resume` has a session after a 429 on the first request.
 - A session killed mid-tool-call (SIGTERM to the process group during a Bash call) resumes with `--resume` and a new prompt: the interrupted call's result is `Exit code 137`, and the model named the command it had been running (2.1.334 on haiku, 2026-12-02).
-- Its prompt cache TTL is the `promptCacheTtl` setting (`"5m"` or `"1h"`), and `subagentPromptCacheTtl` for subagents and helpers; the environment's `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` override them. Unset, it is 5 minutes on an API key, as jobs run. Checked on 2.1.332, the version boat's machines ran on 2026-11-30.
+- Its prompt cache TTL is the `promptCacheTtl` setting (`"5m"` or `"1h"`), and `subagentPromptCacheTtl` for subagents and helpers; the environment's `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` override them. Unset, it is 5 minutes on an API key, as jobs run. Checked on 2.1.332 (2026-11-30).
 - `idleCompaction` (default on) compacts a long session by itself as its cache nears expiry, but arms only when the last request was cached for an hour, so it never ran on jobs' 5-minute cache.
 - Each assistant message's `usage.cache_creation` splits cache writes by TTL (`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`): the way to see which TTL a run got.
 - The deployment's endpoint honors a one-hour TTL: a request with `cache_control: {type: "ephemeral", ttl: "1h"}` came back as `ephemeral_1h_input_tokens` (2026-11-30). Two identical bare requests in a row didn't share a cache (the second wrote it again), while Claude Code sessions on the same endpoint read about 29 times what they write.
@@ -43,7 +27,6 @@ Checked on 1.7.0 (2026-12-02), from a laptop against the deployment's endpoint:
 - `--session-id <id>` creates a session under that ID, or opens the one with that ID for the same working directory: a second run recalled a word from the first. Sessions are files at `<agent dir>/sessions/--<working directory, / as ->--/<time>_<id>.jsonl`. A run also leaves an empty `auth.json` and a `models-store.json` in the agent dir.
 - A session killed mid-tool-call (SIGTERM to the process group, exit 143) continues with the same `--session-id` and a new prompt; the model named the command it had been running.
 - A stdio MCP server in `<agent dir>/mcp.json` worked untold: GPT called it through `codemode`, Pi's default exposure for MCP tools.
-- boat's image ships Pi at `/usr/local/bin/pi` (1.7.0 on 2026-12-02) and Node 24.22.1. On a boat machine, installing kiln's own copy in `~/.kiln/pi` took 29 seconds; the setup line now links the image's Pi there instead when it is the pinned release (0 seconds), and installs only another release (1.6.1 took 6 seconds), leaving the image's Pi alone. Pi ran through the link.
 
 ## Revyl
 
@@ -64,6 +47,22 @@ Checked against live `api.ring0.run` on 2026-12-04 (`micro` tier: 1 vCPU / 2 GiB
 - Safe YOLO `network_policy` supports `outbound: "open"` alongside `credentials` rules: unlisted domains pass through untouched (`200`), while listed domains go through the host TLS proxy with guest CA env vars (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `REQUESTS_CA_BUNDLE`, `AWS_CA_BUNDLE`) and `/etc/gitconfig` (`url.https://github.com/.insteadof=git@github.com:`) installed automatically. Both `secret:<VAULT_NAME>` (enforcing per-secret `allowed_domains` with `403 secret_domain_not_allowed`) and raw `secret_ref` (redacted as `[REDACTED]` in API responses) work. Non-empty `placeholder` performs substring replacement inside the matching header (`Bearer <ph>` and `token <ph>` both keep their prefix); empty `placeholder: ""` injects or cleanly overwrites the header unconditionally (case-insensitively, without duplicating) even when the client sends no `Authorization` header. `methods`, `path_prefix`, `budgets`, and `PUT /network-policy` hot updates all enforce cleanly.
 - `hard_ttl_secs: 259200` (3 days) is accepted on `POST /sandboxes`.
 - `@ring0/eve-adapter@0.1.0` did not implement Eve 1.6's `defineSandboxProvider()` contract, so kiln implements its own provider in `lib/ring0-sandbox.ts` (and Eve 1.6 provider support was contributed upstream in `ring0run/eve-adapter#1`).
+
+Checked on 2026-12-05 for job machines:
+
+- Creating a `default` microVM (4 vCPU, 8 GiB) took about 6 seconds and returned `running`. Hibernating one took about 15 seconds; waking it took about 2 seconds, with its files kept. On a fresh one, kiln's worker was ready about 95 seconds after the create, most of it the start script's installs.
+- `hard_ttl_secs` counts from the microVM's creation, and can be changed (`PATCH /sandboxes/{id}`) in any state. It applies while the microVM runs: a running one past it is `stopped` within about 15 seconds, with its disk kept; a hibernated one stays hibernated past it, and is stopped soon after a wake unless the deadline moved first.
+- `generation` counts a microVM's starts: 1 when created, one more on each wake from `hibernated` or `stopped`. List and get return it, and so does the wake. A wake of a running microVM answers 200 and changes nothing. A hibernate of one that isn't running, and a command on one, answer `409 failed_precondition`; a command never wakes it.
+- A wake from `hibernated` restores memory: `/run` (a tmpfs) and the kernel's boot ID are as they were. A wake from `stopped` boots from disk: `/run` is empty, the boot ID is new, and files on disk are kept.
+- `idle_hibernate_secs: 0` turns idle hibernation off.
+- A request about a microVM the account doesn't have answers `404 not_found`, a second `DELETE` included.
+- `GET /sandboxes` returns all of the account's microVMs in one answer, stopped ones included until they are deleted, in no order of creation: kiln keeps those named `kiln-job-…` and sorts them by `created_at`. Sandbox IDs are `sbx-` and ten hex characters.
+- A wake ring0 has no room for answers `429 resource_exhausted`, as a create does; kiln's client retries both for about 15 seconds.
+- Commands run through the API run as root. A file written through the API has its parent folders created, owned by root.
+- `PUT /environments/{name}` creates the environment or replaces its whole record. `GET /environments/{name}` returns variable names with values; a value whose name looks like a secret's (`…_API_KEY`, `…TOKEN…`) comes back as `[REDACTED]`, and a `PUT` that sends `[REDACTED]` for a name keeps the stored value, whatever the name. An environment's name is up to 64 letters, digits, `.`, `-`, and `_`; creating a microVM in one that doesn't exist answers `404 not_found`.
+- A microVM gets its environment's variables when it is created: they are in `/etc/environment`, `/etc/profile.d/ring0-env.sh`, and the environment of commands run through the API. A later change to the environment reaches microVMs created after it.
+- The image has Node 22, with npm's global prefix at `/usr/local`, and Docker, started with `systemctl start docker`.
+- A job's machine is a microVM with its own kernel, and kiln gives `user` passwordless sudo and the `docker` group, so anything on it (a file, an environment, a local proxy's memory) is readable by the coding CLI. Hiding a secret from the CLI means keeping it off the machine.
 
 ## Vercel
 

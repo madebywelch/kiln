@@ -1,8 +1,8 @@
 /**
- * What kiln records about each secret beside its value in boat, which keeps
+ * What kiln records about each secret beside its value in ring0, which keeps
  * names and values only: what the secret is, who saved it, when, and when it
- * expires. One JSON file, keyed by boat environment, then by name. Never a
- * value. boat stays the truth for which secrets exist: a label without a
+ * expires. One JSON file, keyed by ring0 environment, then by name. Never a
+ * value. ring0 stays the truth for which secrets exist: a label without a
  * secret is ignored, and a secret without a label lists without one.
  */
 

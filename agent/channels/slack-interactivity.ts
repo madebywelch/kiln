@@ -10,16 +10,23 @@ import { defineChannel, POST } from "eve/channels";
 import { resumeAfterSecrets } from "../../lib/board-jobs.ts";
 import { agentGitHubToken } from "../../lib/config.ts";
 import { configuredProjects } from "../../lib/deployment.ts";
-import { copySecretsToGitHub, describeCopy, updateGitHubCopies } from "../../lib/github-secrets.ts";
+import { describeCopy, updateGitHubCopies } from "../../lib/github-secrets.ts";
 import { readSecretLabels, updateSecretLabel } from "../../lib/secret-labels.ts";
 import { deleteSecret, environmentName, secretNames, setSecret } from "../../lib/secrets.ts";
 import { team } from "../lib/board.ts";
 import { secretLabelStore } from "../lib/drive.ts";
 import { handleJobAction } from "../lib/job-card-actions.ts";
 import { refreshCard } from "../lib/job-cards.ts";
-import { boatClient, launchNow, log } from "../lib/machines.ts";
+import { launchNow, log, ring0Client } from "../lib/machines.ts";
 import { handleInteractivity, secretEditors } from "../lib/secret-prompt.ts";
 import { slackApi } from "../lib/slack.ts";
+
+/** ring0, or a refusal the form shows the person who clicked. */
+function secretStore() {
+  const ring0 = ring0Client();
+  if (typeof ring0 === "string") throw new Error(ring0);
+  return ring0;
+}
 
 const githubToken = () => agentGitHubToken();
 const githubRepos = (key: string) => configuredProjects()?.[key]?.repos.map((repo) => repo.github) ?? [];
@@ -41,9 +48,7 @@ export default defineChannel({
         mayEdit: secretEditors(process.env.KILN_SECRET_ADMINS),
         openView: (triggerId, view) => slackApi("views.open", { trigger_id: triggerId, view }),
         setSecret: async (request, value, savedBy) => {
-          const boat = boatClient();
-          if (typeof boat === "string") throw new Error(boat);
-          await setSecret(boat, request.repo, request.group, request.name, value);
+          await setSecret(secretStore(), request.repo, request.group, request.name, value);
           await updateSecretLabel(
             secretLabelStore(),
             environmentName(request.repo, request.group),
@@ -59,37 +64,25 @@ export default defineChannel({
         },
         updateGitHubCopies: (request, value) =>
           updateGitHubCopies(
-            { labels: secretLabelStore(), token: githubToken() },
-            environmentName(request.repo, request.group),
-            request.name,
-            value,
-          ),
-        copyToGitHub: async (request) => {
-          const boat = boatClient();
-          if (typeof boat === "string") throw new Error(boat);
-          return copySecretsToGitHub(
-            { boat, labels: secretLabelStore(), token: githubToken(), githubRepos },
+            { labels: secretLabelStore(), token: githubToken(), githubRepos },
             request,
-          );
-        },
+            value,
+            request.github,
+          ),
         deleteSecret: async ({ repo, group, name }) => {
-          const boat = boatClient();
-          if (typeof boat === "string") throw new Error(boat);
           const store = secretLabelStore();
           const github = (await readSecretLabels(store))[environmentName(repo, group)]?.[name]?.github ?? [];
-          const deleted = await deleteSecret(boat, repo, group, name);
+          const deleted = await deleteSecret(secretStore(), repo, group, name);
           await updateSecretLabel(store, environmentName(repo, group), name, () => null);
           return { deleted, github: github.map(describeCopy) };
         },
         resumeJob: async (job, repo, group) => {
-          const boat = boatClient();
-          if (typeof boat === "string") throw new Error(boat);
-          const outcome = await resumeAfterSecrets(team, job, await secretNames(boat, repo, group));
+          const outcome = await resumeAfterSecrets(team, job, await secretNames(secretStore(), repo, group));
           if (!outcome) return undefined;
           if (!outcome.resumed) return `Job #${job} still needs ${outcome.missing.join(", ")}.`;
           await launchNow();
           await refreshCard(job);
-          return `Job #${job} is resuming.`;
+          return `Job #${job} is starting again on a new machine, which has it.`;
         },
         postMessage: (channel, thread, text) =>
           slackApi("chat.postMessage", { channel, text, ...(thread ? { thread_ts: thread } : {}) }),

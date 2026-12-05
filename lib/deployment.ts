@@ -12,13 +12,13 @@
  *
  * MCP values may name the repo's secrets as ${NAME}; the worker fills them in
  * from the machine's environment, so no secret is in the file. A hosted server
- * marked `agent` is also the agent's own connection, once per project that
- * lists it (lib/agent-connections.ts); kiln fills its ${NAME}s from boat. One
- * marked `agent: { everywhere: true }` is the agent's alone: one connection in
- * every conversation, no project lists it, and its ${NAME}s come from the
- * agent's Vercel project, named with AGENT_SECRET_PREFIX. One marked
- * `jobs: { everywhere: true }` is every job's, on every project, with its
- * ${NAME}s from the same place: set once, for projects that don't exist yet too.
+ * marked `agent: { everywhere: true }` is the agent's own
+ * (lib/agent-connections.ts): one connection in every conversation, no project
+ * lists it, and its ${NAME}s come from the agent's Vercel project, named with
+ * AGENT_SECRET_PREFIX. A project's secrets are never the agent's: kiln writes
+ * them and can't read them back. One marked `jobs: { everywhere: true }` is
+ * every job's, on every project, with its ${NAME}s from the agent's Vercel
+ * project too: set once, for projects that don't exist yet too.
  */
 
 import { z } from "zod";
@@ -43,15 +43,18 @@ export const AGENT_SECRET_PREFIX = "MCP_";
 /** A server every job gets, whatever its project or secret group. */
 const JobsSchema = z.strictObject({ everywhere: z.literal(true) });
 
-const AgentSchema = z.union([
-  z.literal(true),
-  z.strictObject({
+/** Said to a config that marks a server the agent's any other way, such as the `agent: true` of earlier versions. */
+const AGENT_RULE = `the agent's own server is agent: { everywhere: true }, with its secrets on the agent's Vercel project as ${AGENT_SECRET_PREFIX} variables: kiln can't read a project's secrets back to fill them in`;
+
+const AgentSchema = z.strictObject(
+  {
     /** Only some of the server's tools. */
     tools: ToolFilterSchema.optional(),
-    /** The agent's, in every conversation rather than per project; jobs get it only with `jobs: { everywhere: true }`. */
-    everywhere: z.literal(true).optional(),
-  }),
-]);
+    /** The agent's, in every conversation; jobs get the server only with `jobs: { everywhere: true }`. */
+    everywhere: z.literal(true, { error: AGENT_RULE }),
+  },
+  { error: (issue) => (issue.code === "invalid_type" ? AGENT_RULE : undefined) },
+);
 
 export const McpServerSchema = z.union([
   z.strictObject({
@@ -59,7 +62,7 @@ export const McpServerSchema = z.union([
     headers: strings.optional(),
     /** What the server is for, in a sentence: the agent reads it to pick a connection. Needed with `agent`. */
     description: text.optional(),
-    /** Also the agent's own connection, for every project that lists the server, or `everywhere`. */
+    /** The agent's own connection, in every conversation. */
     agent: AgentSchema.optional(),
     /** Every job's, on every project, rather than the jobs of projects that list it. */
     jobs: JobsSchema.optional(),
@@ -76,7 +79,7 @@ export type McpServer = z.infer<typeof McpServerSchema>;
 
 /** A server that is the agent's in every conversation, with secrets from the agent's environment. */
 export function isEverywhere(server: McpServer): boolean {
-  return "url" in server && typeof server.agent === "object" && server.agent.everywhere === true;
+  return "url" in server && server.agent !== undefined;
 }
 
 /** A server every job gets, on every project, with secrets from the agent's environment. */
@@ -134,6 +137,14 @@ export const ProjectSchema = z.strictObject({
 export const DEFAULT_AGENT_NAME = "eve";
 
 const name = (what: string) => z.string().regex(/^[a-zA-Z0-9._-]+$/, `${what}: letters, digits, ., - and _`);
+/**
+ * The most characters a repo's or project's key may have. Its secrets live in ring0 environments named for the
+ * key and a group (environmentName in lib/secrets.ts), and ring0 takes names of up to 64 characters: a longer
+ * key would lose the end of its group, and two groups would share one environment.
+ */
+export const MAX_PROJECT_KEY = 42;
+const projectKey = (what: string) =>
+  name(what).max(MAX_PROJECT_KEY, `${what}: at most ${MAX_PROJECT_KEY} characters`);
 
 export const DeploymentSchema = z
   .strictObject({
@@ -142,8 +153,8 @@ export const DeploymentSchema = z
       .string()
       .regex(/^[A-Za-z0-9][\w .-]{0,34}$/, "up to 35 letters, digits, spaces, and . _ -")
       .optional(),
-    repos: z.record(name("repo"), RepoSchema).default({}),
-    projects: z.record(name("project"), ProjectSchema).default({}),
+    repos: z.record(projectKey("repo"), RepoSchema).default({}),
+    projects: z.record(projectKey("project"), ProjectSchema).default({}),
     mcpServers: z.record(name("server"), McpServerSchema).default({}),
     /** Claude jobs' prompt cache TTL: `1h` when their model calls are often more than 5 minutes apart. Default: defaultPromptCacheTtl. */
     promptCacheTtl: z.enum(PROMPT_CACHE_TTLS).optional(),
@@ -178,13 +189,6 @@ export const DeploymentSchema = z
               message: `an everywhere server's secrets come from the agent's Vercel project and start with ${AGENT_SECRET_PREFIX}: rename ${secret}`,
             });
       if (!("url" in server) || !server.agent) continue;
-      if (server.agent === true && inEveryJob(server))
-        ctx.addIssue({
-          code: "custom",
-          path,
-          message:
-            "a server every job gets is listed on no project, so the agent's own is agent: { everywhere: true }, not agent: true",
-        });
       if (!server.description)
         ctx.addIssue({
           code: "custom",
@@ -269,8 +273,26 @@ export function projectsOf(config: Deployment): Record<string, Project> {
   return projects;
 }
 
+type Issue = z.core.$ZodIssue;
+
+/**
+ * An issue as its most specific causes. A union says only that no shape matched; what the closest shape (the
+ * one with the fewest complaints) made of the value says what to fix. A record says only that a key is
+ * invalid; what the key's own rule made of it says why.
+ */
+function causes(issue: Issue): Issue[] {
+  if (issue.code === "invalid_key" && issue.issues.length > 0)
+    return issue.issues.flatMap((inner) => causes({ ...inner, path: issue.path }));
+  if (issue.code !== "invalid_union" || issue.errors.length === 0) return [issue];
+  const closest = issue.errors.reduce((best, branch) => (branch.length < best.length ? branch : best));
+  return closest.flatMap((inner) => causes({ ...inner, path: [...issue.path, ...inner.path] }));
+}
+
 export function describeIssues(error: z.ZodError): string {
-  return error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
+  return error.issues
+    .flatMap(causes)
+    .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+    .join("; ");
 }
 
 /** Parses KILN_CONFIG. Unset means a clean slate; anything malformed is an error, never silently ignored. */

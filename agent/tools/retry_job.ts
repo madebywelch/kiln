@@ -4,7 +4,7 @@ import { resolveJobId, retryJob } from "../../lib/board-jobs.ts";
 import { discardKeptMachine } from "../../lib/machines.ts";
 import { team } from "../lib/board.ts";
 import { refreshCard } from "../lib/job-cards.ts";
-import { boatClient, launchNow } from "../lib/machines.ts";
+import { launchNow, ring0Client } from "../lib/machines.ts";
 import { reportsTo, reportThread, slackHere } from "../lib/slack.ts";
 
 export default defineTool({
@@ -37,8 +37,8 @@ export default defineTool({
   async execute({ job: named, fresh, channel_id, thread_ts }, ctx) {
     const id = await resolveJobId(team, named);
     if (fresh) {
-      const boat = boatClient();
-      if (typeof boat !== "string") await discardKeptMachine({ team, boat }, id);
+      const ring0 = ring0Client();
+      if (typeof ring0 !== "string") await discardKeptMachine({ team, ring0 }, id);
     }
     const here = slackHere(ctx);
     const job = await retryJob(

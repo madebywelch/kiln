@@ -1,36 +1,33 @@
-import { defineDynamic, defineTool } from "eve/tools";
+import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { jobRef } from "../../lib/jobs.ts";
-import { jobMachines } from "../../lib/machine-logs.ts";
+import { machineViews } from "../../lib/machine-logs.ts";
 import { team } from "../lib/board.ts";
-import { boatClient } from "../lib/machines.ts";
+import { ring0Client } from "../lib/machines.ts";
 
-export default defineDynamic(() => {
-  const boat = boatClient();
-  if (typeof boat === "string") return null;
-  return defineTool({
-    description:
-      "List the job machines on boat.dev, kiln's compute: one per job, each with its job, harness, state, setup " +
-      "progress or error, and age. For diagnosing jobs that sit ready, never start, or stall. A stopped machine " +
-      "holds a job's kept work. Read a running one's worker log with machine_log.",
-    inputSchema: z.object({}),
-    label: { start: () => "List job machines" },
-    async execute() {
-      const machines = await jobMachines(boat);
-      return {
-        machines: await Promise.all(
-          machines.map(async ({ job, ...machine }) => ({
-            ...machine,
-            job: job ? `#${jobRef(job)}` : null,
-            jobState: job
-              ? await team.thread(job, { limit: 1 }).then(
-                  ({ message }) => message.task?.state ?? "unknown",
-                  () => "gone",
-                )
-              : null,
-          })),
-        ),
-      };
-    },
-  });
+export default defineTool({
+  description:
+    "List the job machines on ring0.run, kiln's compute: one microVM per job, each with its job, harness, " +
+    "state, and age. For diagnosing jobs that sit ready, never start, or stall. A hibernated machine holds a " +
+    "job's kept work; a stopped or error one is over and is deleted within a minute. Read a running one's " +
+    "worker log with machine_log: a machine's first two minutes are its setup, and the log says how far it is.",
+  inputSchema: z.object({}),
+  label: { start: () => "List job machines" },
+  async execute() {
+    const ring0 = ring0Client();
+    if (typeof ring0 === "string") throw new Error(ring0);
+    const machines = await machineViews(ring0);
+    return {
+      machines: await Promise.all(
+        machines.map(async ({ job, ...machine }) => ({
+          ...machine,
+          job: `#${jobRef(job)}`,
+          jobState: await team.thread(job, { limit: 1 }).then(
+            ({ message }) => message.task?.state ?? "unknown",
+            () => "gone",
+          ),
+        })),
+      ),
+    };
+  },
 });

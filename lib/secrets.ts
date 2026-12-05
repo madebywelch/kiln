@@ -1,21 +1,16 @@
 /**
- * A repo's or project's secrets live in boat environments, one per group: how
+ * A repo's or project's secrets live in ring0 environments, one per group: how
  * far its secrets reach. A job names the group it needs (`none` by default)
- * and its machine starts in that group's environment, so it sees that group's
- * secrets and no other group's or project's. Values go from a person, through
- * code, into boat; they never pass through a model, a log, or the board.
+ * and its machine is created in that group's environment, so it sees that
+ * group's secrets and no other group's or project's. Values go from a person,
+ * through code, into ring0, and never come back: kiln reads names only, and a
+ * value never passes through a model, a log, or the board.
  */
 
-import { type Boat, type Environment, type EnvironmentFlags, variableNames, variableValue } from "./boat.ts";
+import { RING0_REDACTED, type Ring0Client } from "./ring0.ts";
 
-/** Secrets and nothing else: no GitHub login, no boat key, no agent logins on a job's machine. */
-export const REPO_ENVIRONMENT_FLAGS: EnvironmentFlags = {
-  safeForThirdParties: false,
-  passGithub: false,
-  passSecrets: true,
-  passSandboxCredentials: false,
-  passAgentsCredentials: false,
-};
+/** What kiln asks of ring0 to keep secrets. */
+export type SecretStore = Pick<Ring0Client, "getEnvironment" | "putEnvironment">;
 
 /** How far a group's secrets reach. A secret's name says what it is; its group says where. */
 export const SECRET_GROUPS = ["staging", "production-read", "production-write"] as const;
@@ -34,21 +29,18 @@ export const GROUP_MEANING: Readonly<Record<SecretGroup, string>> = {
     "production, able to change it: write database logins, deploy tokens, cluster credentials, admin API keys",
 };
 
-/** The environment of a job with no secrets: one for every project, holding nothing. */
-export const NO_SECRETS_ENVIRONMENT = "kiln-none";
-
+/**
+ * The ring0 environment a project's group lives in. A key is letters, digits, `.`, `-` and `_`, and short
+ * enough that the name fits what ring0 takes with its group whole (MAX_PROJECT_KEY in lib/deployment.ts).
+ */
 export function environmentName(repoKey: string, group: SecretGroup): string {
-  return `kiln-${repoKey}-${group}`.replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64);
-}
-
-/** The environment a job's machine starts in. */
-export function jobEnvironmentName(repoKey: string, secrets: JobSecrets): string {
-  return secrets === "none" ? NO_SECRETS_ENVIRONMENT : environmentName(repoKey, secrets);
+  return `kiln-${repoKey}-${group}`;
 }
 
 /**
- * Names a repo secret may not take: the worker's own settings, which a secret must not shadow, the
- * variables boat reserves, and the ones that change how programs run.
+ * Names a repo secret may not take: the worker's own settings, which a secret must not shadow, and the
+ * variables that change how programs run. Names starting RING0_ are the machine's own, and names starting
+ * MCP_ are the every-job servers' secrets, which the worker keeps from the coding CLI.
  */
 const RESERVED = new Set([
   "AI_GATEWAY_API_KEY",
@@ -67,6 +59,7 @@ const RESERVED = new Set([
   "JOB_TIMEOUT_MINUTES",
   "LD_LIBRARY_PATH",
   "LD_PRELOAD",
+  "LOGNAME",
   "NODE_OPTIONS",
   "PATH",
   "SHELL",
@@ -75,15 +68,8 @@ const RESERVED = new Set([
   "VERCEL_TOKEN",
   "WORK_DIR",
   "WORKER_HARNESS",
-  "ASCII_TOKEN",
-  "ASCII_API_URL",
-  "AGENT_ID",
-  "PRODUCT_MODE",
-  "ENVIRONMENT_ID",
-  "BOAT_ID",
-  "SERVICE_PREVIEW_TOKEN",
-  "BOAT_CLI_TOKEN",
 ]);
+const RESERVED_PREFIXES = ["KILN_", "GIT_", "RING0_", "MCP_"];
 
 /**
  * Each group's name prefix. A production secret's name says so, so the repo's own code, which reads
@@ -125,7 +111,7 @@ export function secretNameIssue(name: string, group: SecretGroup): string | null
   if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(name)) {
     return "use capital letters, digits, and underscores, starting with a letter, like LINEAR_API_KEY";
   }
-  if (RESERVED.has(name) || name.startsWith("KILN_") || name.startsWith("GIT_")) {
+  if (RESERVED.has(name) || RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) {
     return `${name} is reserved for kiln's workers`;
   }
   const prefix = GROUP_PREFIX[group];
@@ -150,57 +136,47 @@ export class SecretError extends Error {
   override readonly name = "SecretError";
 }
 
-const flagsDrift = (environment: Environment) =>
-  (Object.keys(REPO_ENVIRONMENT_FLAGS) as (keyof EnvironmentFlags)[]).filter(
-    (flag) => environment[flag] !== REPO_ENVIRONMENT_FLAGS[flag],
-  );
-
-type Log = (event: string, fields: Record<string, unknown>) => void;
-
-/**
- * A job's environment, created on first use. A new boat environment passes everything, and someone
- * could switch a pass on in the dashboard later, so the flags are set on creation and put back whenever
- * they drift: a job's CLI runs without permission prompts and must not get the owner's logins.
- */
-export async function jobEnvironment(
-  boat: Boat,
-  repoKey: string,
-  secrets: JobSecrets,
-  log: Log = () => undefined,
-): Promise<Environment> {
-  const name = jobEnvironmentName(repoKey, secrets);
-  let environment = (await boat.environments()).find((candidate) => candidate.name === name);
-  if (!environment) {
-    environment = await boat.createEnvironment(name);
-    log("secrets.environment_created", { repo: repoKey, secrets, environment: name });
-  }
-  const drift = flagsDrift(environment);
-  if (drift.length > 0) {
-    await boat.updateEnvironment(environment.id, REPO_ENVIRONMENT_FLAGS);
-    log("secrets.environment_flags_reset", { repo: repoKey, environment: name, flags: drift });
-    environment = { ...environment, ...REPO_ENVIRONMENT_FLAGS };
-  }
-  return environment;
+/** The names in an environment, sorted, or undefined when there is no such environment. Never the values. */
+async function namesIn(ring0: SecretStore, environment: string): Promise<string[] | undefined> {
+  const found = await ring0.getEnvironment(environment);
+  return found ? Object.keys(found.env_vars).sort() : undefined;
 }
 
 /**
- * A secret's value, for copying it on to GitHub from the agent's own function. Never hand it to a
- * model, a sandbox, a log, or the board.
+ * Writes an environment's whole set of variables, as ring0 takes it: every name it keeps, with
+ * RING0_REDACTED for the stored value, and the one that changes. So a value kiln wrote never comes back
+ * to it, and two saves to one group at the same instant can lose one of them.
  */
-export async function secretValue(
-  boat: Boat,
-  key: string,
-  group: SecretGroup,
-  name: string,
-): Promise<string> {
-  const environment = (await boat.environments()).find((e) => e.name === environmentName(key, group));
-  const value = environment ? variableValue(environment.envContents, name) : undefined;
-  if (!value) throw new SecretError(`${name} isn't in ${key}'s ${group} secrets`);
-  return value;
+async function writeNames(
+  ring0: SecretStore,
+  environment: string,
+  keep: readonly string[],
+  set: Readonly<Record<string, string>> = {},
+): Promise<void> {
+  await ring0.putEnvironment(environment, {
+    env_vars: { ...Object.fromEntries(keep.map((name) => [name, RING0_REDACTED])), ...set },
+  });
+}
+
+/**
+ * The environment a job's machine is created in, with the names of the secrets it holds. Undefined for a
+ * machine created in none: a job with no secrets, or one whose group no secret was ever saved to, which has
+ * no environment yet. A launch never creates one: only a save writes an environment, so a launch can't
+ * write over a save made at the same moment.
+ */
+export async function jobEnvironment(
+  ring0: SecretStore,
+  repoKey: string,
+  secrets: JobSecrets,
+): Promise<{ readonly name: string; readonly secrets: string[] } | undefined> {
+  if (secrets === "none") return undefined;
+  const name = environmentName(repoKey, secrets);
+  const names = await namesIn(ring0, name);
+  return names ? { name, secrets: names } : undefined;
 }
 
 export async function setSecret(
-  boat: Boat,
+  ring0: SecretStore,
   repoKey: string,
   group: SecretGroup,
   name: string,
@@ -210,46 +186,55 @@ export async function setSecret(
   if (issue) throw new SecretError(issue);
   if (value.length === 0) throw new SecretError("the value is empty");
   if (/[\r\n]/.test(value)) throw new SecretError("the value must be one line");
-  const environment = await jobEnvironment(boat, repoKey, group);
-  await boat.setVariable(environment.id, name, value);
+  if (value === RING0_REDACTED) throw new SecretError(`the value can't be ${RING0_REDACTED}`);
+  const environment = environmentName(repoKey, group);
+  const names = (await namesIn(ring0, environment)) ?? [];
+  await writeNames(
+    ring0,
+    environment,
+    names.filter((other) => other !== name),
+    { [name]: value },
+  );
 }
 
 /** Deletes a secret from a group. False when the group had no such secret. */
 export async function deleteSecret(
-  boat: Boat,
+  ring0: SecretStore,
   repoKey: string,
   group: SecretGroup,
   name: string,
 ): Promise<boolean> {
-  const environment = (await boat.environments()).find(
-    (candidate) => candidate.name === environmentName(repoKey, group),
+  const environment = environmentName(repoKey, group);
+  const names = (await namesIn(ring0, environment)) ?? [];
+  if (!names.includes(name)) return false;
+  await writeNames(
+    ring0,
+    environment,
+    names.filter((other) => other !== name),
   );
-  if (!environment || !variableNames(environment.envContents).includes(name)) return false;
-  await boat.deleteVariable(environment.id, name);
   return true;
 }
 
 /** The names of a group's secrets, or of none for a job without secrets. Never the values. */
-export async function secretNames(boat: Boat, repoKey: string, secrets: JobSecrets): Promise<string[]> {
+export async function secretNames(
+  ring0: SecretStore,
+  repoKey: string,
+  secrets: JobSecrets,
+): Promise<string[]> {
   if (secrets === "none") return [];
-  const name = environmentName(repoKey, secrets);
-  const environment = (await boat.environments()).find((candidate) => candidate.name === name);
-  return environment ? variableNames(environment.envContents) : [];
+  return (await namesIn(ring0, environmentName(repoKey, secrets))) ?? [];
 }
 
-/** The names in every group of a repo or project, from one read of boat. */
+/** The names in every group of a repo or project. */
 export async function secretNamesByGroup(
-  boat: Boat,
+  ring0: SecretStore,
   repoKey: string,
 ): Promise<Record<SecretGroup, string[]>> {
-  const environments = await boat.environments();
-  const namesIn = (group: SecretGroup) => {
-    const environment = environments.find((candidate) => candidate.name === environmentName(repoKey, group));
-    return environment ? variableNames(environment.envContents) : [];
-  };
-  return {
-    staging: namesIn("staging"),
-    "production-read": namesIn("production-read"),
-    "production-write": namesIn("production-write"),
-  };
+  const names = (group: SecretGroup) => secretNames(ring0, repoKey, group);
+  const [staging, read, write] = await Promise.all([
+    names("staging"),
+    names("production-read"),
+    names("production-write"),
+  ]);
+  return { staging, "production-read": read, "production-write": write };
 }

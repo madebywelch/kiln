@@ -93,12 +93,11 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
       response: {
         machines: [
           {
-            machine: "bx_uz66699h",
+            machine: "sbx-0f3a9c21de",
             job: "#b799fe5c",
             jobState: "ready",
             harness: "claude",
-            state: "idle",
-            setup: "done",
+            state: "running",
             minutes: 7,
           },
         ],
@@ -110,7 +109,7 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
     tool: "machine_log",
     outcome: {
       response: {
-        machine: "bx_uz66699h",
+        machine: "sbx-0f3a9c21de",
         job: "#b799fe5c",
         log: [
           '{"event":"worker.ready","task":"msg_b799fe5c-0000-4000-8000-000000000000_1"}',
@@ -134,17 +133,6 @@ export const stubsFor = (runsOn: string): ToolStub[] => [
     id: "request-secret",
     tool: "request_secret",
     outcome: { response: { asked: "LINEAR_API_KEY", repo: "web", group: "staging" } },
-  },
-  {
-    id: "copy-secrets-to-github",
-    tool: "copy_secrets_to_github",
-    outcome: {
-      response: {
-        offered: [
-          { secrets: ["PROD_WRITE_FLY_API_TOKEN as FLY_API_TOKEN"], to: "acme/web environment production" },
-        ],
-      },
-    },
   },
   {
     id: "delete-secret",

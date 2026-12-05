@@ -1,17 +1,20 @@
 /**
  * Copies a kiln secret into GitHub Actions, for a repo's deploy workflows,
- * without a model or a sandbox seeing it. The agent's function reads the value
- * from boat (or has it in hand from the Slack form that just saved it), seals
- * it with the target's public key as GitHub requires, and PUTs it. The agent
- * does everything else on GitHub with `gh` in its sandbox: environments and
- * their protection rules, workflows, listing and deleting GitHub secrets.
+ * without a model or a sandbox seeing it. kiln never reads a saved secret back,
+ * so a copy is made while the value is in hand: the Slack form that saves a
+ * secret also seals it with each target's public key, as GitHub requires, and
+ * PUTs it, to the targets asked for with the secret and to every copy an
+ * earlier save recorded. The agent does everything else on GitHub with `gh` in
+ * its sandbox: environments and their protection rules, workflows, listing and
+ * deleting GitHub secrets.
  */
 
 import sodium from "libsodium-wrappers";
-import type { Boat, Fetch } from "./boat.ts";
 import type { DriveStore } from "./drive.ts";
 import { readSecretLabels, updateSecretLabel } from "./secret-labels.ts";
-import { environmentName, GROUP_PREFIX, type SecretGroup, secretValue } from "./secrets.ts";
+import { environmentName, GROUP_PREFIX, type SecretGroup } from "./secrets.ts";
+
+type Fetch = typeof fetch;
 
 const API = "https://api.github.com";
 
@@ -108,7 +111,6 @@ export async function putGitHubSecret(
 }
 
 export interface CopyDeps {
-  readonly boat: Boat;
   /** Where secret labels live; each copy is recorded on its secret's label. */
   readonly labels: DriveStore;
   /** The agent's GitHub token, used here in its own function and never in a sandbox. */
@@ -118,101 +120,82 @@ export interface CopyDeps {
   readonly fetch?: Fetch;
 }
 
-export interface CopyRequest {
+/** A kiln secret: its repo or project, its group, and its name. */
+export interface SecretRef {
   readonly repo: string;
   readonly group: SecretGroup;
-  readonly github: string;
-  readonly environment?: string;
-  readonly secrets: readonly { readonly name: string; readonly as: string }[];
+  readonly name: string;
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Why these secrets can't go to this GitHub target, or null when they can. */
+/** Why a secret can't go to this GitHub target, or null when it can. */
 export function copyIssue(
   deps: Pick<CopyDeps, "token" | "githubRepos">,
-  request: CopyRequest,
+  secret: Pick<SecretRef, "repo" | "group">,
+  copy: GitHubCopy,
 ): string | null {
   if (!deps.token) return "the agent has no GitHub token (KILN_GH_TOKEN)";
-  const repos = deps.githubRepos(request.repo);
-  if (!repos.some((repo) => repo.toLowerCase() === request.github.toLowerCase()))
-    return `${request.github} isn't one of ${request.repo}'s repos (${repos.join(", ") || "none"})`;
-  if (request.group !== "staging" && !request.environment)
-    return `${request.group} secrets go only into a GitHub environment, whose protection rules say which branches and people can deploy with them`;
-  for (const { as } of request.secrets) {
-    const issue = githubNameIssue(as);
-    if (issue) return issue;
-  }
-  return null;
+  const repos = deps.githubRepos(secret.repo);
+  if (!repos.some((repo) => repo.toLowerCase() === copy.repo.toLowerCase()))
+    return `${copy.repo} isn't one of ${secret.repo}'s repos (${repos.join(", ") || "none"})`;
+  if (secret.group !== "staging" && !copy.environment)
+    return `${secret.group} secrets go only into a GitHub environment, whose protection rules say which branches and people can deploy with them`;
+  return githubNameIssue(copy.name);
 }
 
 /**
- * Copies secrets from boat into GitHub Actions and records each copy on its secret's label, so saving
- * the secret again updates it. Returns what happened, as a sentence for the thread, without values.
- */
-export async function copySecretsToGitHub(deps: CopyDeps, request: CopyRequest): Promise<string> {
-  const issue = copyIssue(deps, request);
-  if (issue) return `couldn't copy secrets to GitHub: ${issue}.`;
-  const token = deps.token as string;
-  const copied: string[] = [];
-  const failed: string[] = [];
-  for (const { name, as } of request.secrets) {
-    const copy: GitHubCopy = {
-      repo: request.github,
-      ...(request.environment ? { environment: request.environment } : {}),
-      name: as,
-    };
-    try {
-      await putGitHubSecret(
-        token,
-        copy,
-        await secretValue(deps.boat, request.repo, request.group, name),
-        deps.fetch,
-      );
-      await updateSecretLabel(deps.labels, environmentName(request.repo, request.group), name, (label) => ({
-        ...(label ?? { description: "", savedBy: "", savedAt: "" }),
-        github: [...(label?.github ?? []).filter((other) => !sameCopy(other, copy)), copy],
-      }));
-      copied.push(name === as ? `\`${name}\`` : `\`${name}\` as \`${as}\``);
-    } catch (error) {
-      failed.push(`\`${name}\`: ${errorText(error)}`);
-    }
-  }
-  const target = request.environment
-    ? `${request.github}'s ${request.environment} environment`
-    : `${request.github}'s repository secrets`;
-  const done = copied.length
-    ? `copied ${copied.join(", ")} from *${request.repo}*'s *${request.group}* secrets to ${target}.`
-    : `couldn't copy secrets to ${target}.`;
-  return failed.length ? `${done} Not copied: ${failed.join("; ")}.` : done;
-}
-
-/**
- * After a secret is saved again, puts the new value in each of its GitHub copies. Returns what happened,
- * as a sentence for the thread, or undefined when it has none.
+ * Puts a secret's value, in hand from the form that just saved it, in GitHub Actions: in every copy an
+ * earlier save recorded on its label, and in each of `add`, the targets asked for with the secret, recording
+ * those that worked so the next save updates them too. Returns what happened, as a sentence for the thread
+ * without the value, or undefined when the secret has no copies.
  */
 export async function updateGitHubCopies(
-  deps: Pick<CopyDeps, "labels" | "token" | "fetch">,
-  environment: string,
-  name: string,
+  deps: CopyDeps,
+  secret: SecretRef,
   value: string,
+  add: readonly GitHubCopy[] = [],
 ): Promise<string | undefined> {
-  const copies = (await readSecretLabels(deps.labels))[environment]?.[name]?.github ?? [];
-  if (copies.length === 0) return undefined;
-  if (!deps.token) return "Its GitHub copies weren't updated: the agent has no GitHub token (KILN_GH_TOKEN).";
+  const environment = environmentName(secret.repo, secret.group);
+  const recorded = (await readSecretLabels(deps.labels))[environment]?.[secret.name]?.github ?? [];
+  const asked = add.filter((copy) => !recorded.some((other) => sameCopy(other, copy)));
+  if (recorded.length + asked.length === 0) return undefined;
+  if (!deps.token) return "Not copied to GitHub: the agent has no GitHub token (KILN_GH_TOKEN).";
   const updated: string[] = [];
-  const failed: string[] = [];
-  for (const copy of copies) {
+  const stale: string[] = [];
+  const copied: GitHubCopy[] = [];
+  const refused: string[] = [];
+  for (const copy of recorded) {
     try {
       await putGitHubSecret(deps.token, copy, value, deps.fetch);
       updated.push(describeCopy(copy));
     } catch (error) {
-      failed.push(`${describeCopy(copy)}: ${errorText(error)}`);
+      stale.push(`${describeCopy(copy)}: ${errorText(error)}`);
     }
   }
+  for (const copy of asked) {
+    try {
+      const issue = copyIssue(deps, secret, copy);
+      if (issue) throw new GitHubSecretError(issue);
+      await putGitHubSecret(deps.token, copy, value, deps.fetch);
+      copied.push(copy);
+    } catch (error) {
+      refused.push(`${describeCopy(copy)}: ${errorText(error)}`);
+    }
+  }
+  if (copied.length > 0)
+    await updateSecretLabel(deps.labels, environment, secret.name, (label) => ({
+      ...(label ?? { description: "", savedBy: "", savedAt: "" }),
+      github: [
+        ...(label?.github ?? []).filter((other) => !copied.some((copy) => sameCopy(other, copy))),
+        ...copied,
+      ],
+    }));
   return [
+    copied.length ? `Copied to GitHub: ${copied.map(describeCopy).join("; ")}.` : "",
+    refused.length ? `Not copied to GitHub: ${refused.join("; ")}.` : "",
     updated.length ? `Updated in GitHub: ${updated.join("; ")}.` : "",
-    failed.length ? `Not updated in GitHub: ${failed.join("; ")}.` : "",
+    stale.length ? `Not updated in GitHub: ${stale.join("; ")}.` : "",
   ]
     .filter(Boolean)
     .join(" ");

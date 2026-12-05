@@ -1,17 +1,23 @@
 /**
- * One boat machine per job. The agent launches a machine when it starts a job
- * and, every minute, reconciles: a machine for each ready job, within each
- * harness's limit, and no running machine for a job that isn't running. A job
- * that pauses (for an answer, for secrets, for inference) or fails after real
- * work keeps its work on its machine: the agent stops the machine, which saves
- * its disk and costs nothing, and resumes it when the job is ready again. Every
+ * One ring0 microVM per job. The agent launches a machine when it starts a job
+ * and, every minute, reconciles: a machine for each ready job, within the limit
+ * on jobs at once, and no running machine for a job that isn't running. A job
+ * that pauses (for an answer, for inference) or fails after real work keeps its
+ * work on its machine: the agent hibernates the machine, which saves its memory
+ * and disk and costs nothing, and wakes it when the job is ready again. Every
  * other machine is deleted once its job settles.
+ *
+ * Every create makes a new microVM, whatever its name, so a machine's name
+ * carries its harness and its job, and the earliest live machine named for a
+ * job is that job's: a later one is deleted, by the launch that made it or by
+ * the next reconcile, and a worker starts once per machine start, behind a
+ * marker on the machine.
  */
 
 import { type Board, BoardError, board, type MessageView } from "@vercel/board";
-import { type Boat, BoatError, type Machine, STOPPED, variableNames } from "./boat.ts";
 import {
   BOARD_TOKEN_FIX,
+  CLAUDE_CODE_VERSION,
   defaultPromptCacheTtl,
   enabledHarnesses,
   endpointHarnesses,
@@ -22,6 +28,7 @@ import {
   PI_PACKAGE,
   PI_PREFIX,
   PI_VERSION,
+  UV_VERSION,
 } from "./config.ts";
 import {
   DEFAULT_AGENT_NAME,
@@ -58,15 +65,91 @@ import {
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
 } from "./jobs.ts";
+import {
+  type Ring0Client,
+  Ring0Error,
+  type Ring0NetworkPolicy,
+  type Ring0SandboxRecord,
+  type Ring0SandboxState,
+} from "./ring0.ts";
 import type { SecretLabels } from "./secret-labels.ts";
-import { type JobSecrets, jobEnvironment, jobEnvironmentName } from "./secrets.ts";
+import { environmentName, type JobSecrets, jobEnvironment } from "./secrets.ts";
 import { MAX_PRESIGN_MS, TRAJECTORY_URL_SETTING, trajectoryPath } from "./trajectories.ts";
 
-/** Machine labels: every kiln job machine has kiln=worker, its job's ID, and its harness. */
-export const MACHINE_LABEL = { kiln: "worker" } as const;
-/** Machine label for one launched without snapshots, because the boat account has them off: a stop erases it. */
-export const SNAPSHOTS_OFF_LABEL = { snapshots: "off" } as const;
-/** Board label counting the machines launched for a job; part of each launch's idempotency key. */
+/** What kiln asks of ring0 to run job machines and to hold their secrets. */
+export type MachineApi = Pick<
+  Ring0Client,
+  | "listSandboxes"
+  | "createSandbox"
+  | "updateSandbox"
+  | "destroySandbox"
+  | "hibernateSandbox"
+  | "wakeSandbox"
+  | "exec"
+  | "writeFile"
+  | "getEnvironment"
+  | "putEnvironment"
+>;
+
+/** Every job machine's name starts with this, then its harness and its job's board ID. */
+export const MACHINE_PREFIX = "kiln-job-";
+
+export interface Machine {
+  readonly id: string;
+  /** The board ID of the job the machine was launched for. */
+  readonly job: string;
+  readonly harness: string;
+  /** `hibernated` holds kept work and can wake; `stopped` and `error` are over. */
+  readonly state: Ring0SandboxState;
+  readonly createdAt: string;
+  /** ring0's count of the machine's starts: 1 when it is created, one more each time it wakes. */
+  readonly generation: number;
+  /** When ring0 stops the machine unless its deadline moves, in milliseconds: its hard TTL from its creation. */
+  readonly deadline: number;
+}
+
+export const machineName = (harness: Harness, jobId: string): string =>
+  `${MACHINE_PREFIX}${harness}-${jobId}`;
+
+/** The job machine a ring0 microVM is, from its name; undefined for every other microVM on the account. */
+export function machineOf(
+  sandbox: Pick<Ring0SandboxRecord, "id" | "name" | "state" | "created_at" | "generation" | "hard_ttl_secs">,
+): Machine | undefined {
+  const match = new RegExp(`^${MACHINE_PREFIX}([a-z]+)-(.+)$`).exec(sandbox.name ?? "");
+  if (!match?.[1] || !match[2]) return undefined;
+  return {
+    id: sandbox.id,
+    harness: match[1],
+    job: match[2],
+    state: sandbox.state,
+    createdAt: sandbox.created_at,
+    generation: sandbox.generation,
+    deadline: Date.parse(sandbox.created_at) + sandbox.hard_ttl_secs * 1000,
+  };
+}
+
+/** Every job machine, oldest first: the order that says which of two machines for one job is the job's. */
+export async function jobMachines(ring0: Pick<Ring0Client, "listSandboxes">): Promise<Machine[]> {
+  return (await ring0.listSandboxes())
+    .flatMap((sandbox) => machineOf(sandbox) ?? [])
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+/** A machine ring0 can still run: not one it stopped for good or that broke. */
+const isAlive = (machine: Machine) => machine.state !== "stopped" && machine.state !== "error";
+
+/** Runs a short command on a machine, as root, and returns its output; throws when it exits non-zero. */
+export async function runOn(ring0: Pick<Ring0Client, "exec">, id: string, cmd: string): Promise<string> {
+  const result = await ring0.exec(id, { cmd, timeout_secs: 60 });
+  if (result.exit_code !== 0) {
+    throw new Error(
+      `"${cmd.slice(0, 80)}" exited ${result.exit_code}: ${(result.stderr || result.stdout).slice(-1_500)}`,
+    );
+  }
+  return result.stdout.trim();
+}
+
+/** Board label counting the machines launched for a job. */
 export const LAUNCHES_LABEL = "launches";
 export interface FailedStarts {
   readonly count: number;
@@ -89,8 +172,11 @@ const TOKEN_REFUSED_WHY = "the board refuses the workers' token, so its worker c
 /** The most a failed start's error takes of its label: Board's 256 bytes, less the count before it. */
 const START_ERROR_BYTES = 240;
 export const MAX_FAILED_STARTS = 3;
-/** A machine whose job is still unclaimed after this long never got its worker running. */
-export const STARTUP_GRACE_MS = 10 * 60_000;
+/**
+ * A machine whose job is still unclaimed after this long never got its worker running. A fresh machine
+ * installs its tools first: about 95 seconds, and longer when its disk is busy.
+ */
+export const STARTUP_GRACE_MS = 30 * 60_000;
 /** A job that has waited this long for inference fails, keeping its machine for retry_job. */
 export const MAX_INFERENCE_WAIT_MS = 24 * 60 * 60_000;
 /** How long to wait before checking the endpoint again when it doesn't say when its limit resets. */
@@ -103,9 +189,33 @@ const REQUIRED = ["BOARD_TOKEN", "VERCEL_ORG_ID", "GH_TOKEN"] as const;
 const ENV_PREFIX = "WORKER_";
 const AGENT_BROWSER_VERSION = "0.43.0";
 const PNPM = "pnpm@12.11.2";
-/** Where the worker finds its settings; it deletes the file once read. */
+const CHROME_PACKAGE = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
+/** The account on a machine that the worker and the coding CLI run as, and its home. */
+const MACHINE_USER = "user";
+export const MACHINE_HOME = `/home/${MACHINE_USER}`;
+/** Where the worker finds its settings, under its home; it deletes the file once read. */
 export const WORKER_SETTINGS_PATH = ".kiln/worker.json";
 export const WORKER_LOG_PATH = ".kiln/worker.log";
+const START_SCRIPT_PATH = ".kiln/start.sh";
+/** Left by a start script that failed: the command that failed. */
+const SETUP_FAILED_PATH = ".kiln/setup-failed";
+/**
+ * Where a start of a machine is marked as taken, then ring0's generation. In memory, which hibernation keeps
+ * and a boot from disk empties: a machine that boots again starts its worker, whatever ring0 counts it as.
+ */
+export const START_MARKER = "/run/kiln-started-";
+/**
+ * A job's machine reaches the internet freely and takes no connections from it. Sent with every create,
+ * so a policy someone put on a group's environment never applies to a job.
+ */
+const MACHINE_NETWORK: Ring0NetworkPolicy = {
+  outbound: "open",
+  inbound: "ring0-only",
+  allow_domains: [],
+  credentials: [],
+  budgets: [],
+  approvals: [],
+};
 
 export interface LaunchConfig {
   /** A tarball of the kiln commit the agent was deployed from, which the machine runs. */
@@ -221,21 +331,32 @@ export function serversWithSecrets(
   );
 }
 
-/** What the worker learns about a job's secrets, from its environment and the labels kiln keeps. */
-async function jobSecrets(deps: MachineDeps, spec: JobSpec): Promise<JobSecretsSettings> {
+/** A job's secrets: what its worker learns about them, and the environment a new machine is created in to have them. */
+interface JobSecretsFound {
+  readonly settings: JobSecretsSettings;
+  /** Undefined for a machine created in no environment: no group, or a group nothing was saved to yet. */
+  readonly environment: string | undefined;
+}
+
+/** A job's secrets, from its group's environment as it is now and the labels kiln keeps. */
+async function jobSecrets(deps: MachineDeps, spec: JobSpec): Promise<JobSecretsFound> {
   const group = spec.secrets ?? "none";
-  const environment = await jobEnvironment(deps.boat, spec.repo, group, deps.log);
+  const found = await jobEnvironment(deps.ring0, spec.repo, group);
+  if (group === "none" || !found) return { settings: { group, secrets: {} }, environment: undefined };
   let labels: SecretLabels = {};
   try {
     labels = (await deps.secretLabels?.()) ?? {};
   } catch (error) {
     deps.log("machines.secret_labels_unreadable", { error: String(error) });
   }
-  const about = labels[environment.name] ?? {};
-  const secrets = Object.fromEntries(
-    variableNames(environment.envContents).map((name) => [name, about[name]?.description ?? ""]),
-  );
-  return { group, secrets };
+  const about = labels[environmentName(spec.repo, group)] ?? {};
+  return {
+    settings: {
+      group,
+      secrets: Object.fromEntries(found.secrets.map((name) => [name, about[name]?.description ?? ""])),
+    },
+    environment: found.name,
+  };
 }
 
 /** The servers every job gets whose secrets aren't all set on the agent's Vercel project, with the unset names. */
@@ -313,7 +434,7 @@ export function workerSettings(
     BOARD_PROFILE: harness,
     WORKER_HARNESS: harness,
     KILN_JOB_ID: jobId,
-    WORK_DIR: "/home/user/work",
+    WORK_DIR: `${MACHINE_HOME}/work`,
     AGENT_BROWSER_EXECUTABLE_PATH: "/usr/bin/google-chrome-stable",
   };
 }
@@ -321,23 +442,50 @@ export function workerSettings(
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 /**
- * Runs once the machine is up, in the background, with the repo environment's secrets in its
- * environment. The worker inherits them; its own credentials come from the settings file. A Pi machine
- * gets the Pi release kiln pins at `pi`, unless an earlier start put it there: a link to the image's own Pi
- * when that is the release, else an install, which first removes a link to an older release.
+ * Brings a machine up and runs the worker, in the background: at launch, and again each time a kept machine
+ * wakes for its job. As root it adds what the machine lacks, each step skipped when it is already there: the
+ * user (whose home the settings file already made, so it is filled in by hand), GitHub's CLI, Chrome for
+ * agent-browser, and Docker running. Packages install with dpkg's syncs and man-db's index off: both wait on
+ * the disk, and a setup that fails throws the machine away anyway. Then it runs itself again as that user,
+ * which gets the coding CLI, uv for MCP servers that run from it, the kiln commit, and the worker. The worker
+ * inherits the environment ring0 gave the machine, which holds the job's secrets; its own credentials come
+ * from the settings file. A command that fails leaves its text in SETUP_FAILED_PATH for the next reconcile.
+ * A Pi machine gets the Pi release kiln pins at `pi`, unless an earlier start put it there: a link to the
+ * image's own Pi when that is the release, else an install, which first removes a link to an older release.
  */
-export function setupScript(code: string, harness: Harness): string {
+export function startScript(code: string, harness: Harness): string {
+  const home = MACHINE_HOME;
+  const user = MACHINE_USER;
   const pi = `~/${PI_PREFIX}/bin/pi`;
   const isPinned = (command: string) => `[ "$(${command} --version 2>/dev/null)" = ${PI_VERSION} ]`;
+  const tools = ["gh", "rg", "zip", "unzip"].map((tool) => `command -v ${tool}`).join(" && ");
   return [
     "set -euo pipefail",
-    `exec >> ~/${WORKER_LOG_PATH} 2>&1`,
-    `chmod 700 ~/.kiln && chmod 600 ~/${WORKER_SETTINGS_PATH}`,
+    `exec >> ${home}/${WORKER_LOG_PATH} 2>&1`,
+    `trap 'echo "$BASH_COMMAND" > ${home}/${SETUP_FAILED_PATH}' ERR`,
+    'if [ "$(id -u)" = 0 ]; then',
+    `rm -f ${home}/${SETUP_FAILED_PATH}`,
+    "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1",
+    `id -u ${user} > /dev/null 2>&1 || { useradd --no-create-home --home-dir ${home} --shell /bin/bash ${user} && cp -a /etc/skel/. ${home}/ && chown -R ${user}:${user} ${home}; }`,
+    `echo '${user} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/kiln && chmod 440 /etc/sudoers.d/kiln`,
+    'grep -qw "$(hostname)" /etc/hosts || echo "127.0.1.1 $(hostname)" >> /etc/hosts',
+    "echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/kiln && rm -f /var/lib/man-db/auto-update",
+    `{ ${tools}; } > /dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends gh ripgrep zip unzip > /dev/null; }`,
+    `command -v google-chrome-stable > /dev/null || { curl -fsSL --retry 3 -o /tmp/chrome.deb ${CHROME_PACKAGE} && apt-get install -y -qq /tmp/chrome.deb > /dev/null && rm /tmp/chrome.deb; }`,
+    `npm ls -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null 2>&1 || npm i -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null`,
+    "systemctl start docker",
+    `usermod -aG docker ${user}`,
+    `chown -R ${user}:${user} ${home}/.kiln`,
+    `chmod 700 ${home}/.kiln && chmod 600 ${home}/${WORKER_SETTINGS_PATH}`,
+    `exec runuser -u ${user} -- env HOME=${home} USER=${user} LOGNAME=${user} PATH=${home}/.local/bin:$PATH bash ${home}/${START_SCRIPT_PATH}`,
+    "fi",
+    "cd ~",
+    `[ "$(claude --version 2> /dev/null | cut -d' ' -f1)" = ${CLAUDE_CODE_VERSION} ] || curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION} > /dev/null`,
+    `[ "$(uv --version 2> /dev/null | cut -d' ' -f2)" = ${UV_VERSION} ] || curl -LsSf --retry 3 https://astral.sh/uv/${UV_VERSION}/install.sh | sh > /dev/null`,
     "rm -rf ~/kiln && mkdir -p ~/kiln ~/work",
-    `curl -fsSL ${shellQuote(code)} | tar xz --strip-components=1 -C ~/kiln`,
+    `curl -fsSL --retry 3 ${shellQuote(code)} | tar xz --strip-components=1 -C ~/kiln`,
     "cd ~/kiln",
     `npx -y ${PNPM} install --prod --frozen-lockfile --ignore-scripts > /dev/null`,
-    `npm ls -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null 2>&1 || npm i -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null`,
     ...(harness === "pi"
       ? [
           [
@@ -347,7 +495,7 @@ export function setupScript(code: string, harness: Harness): string {
           ].join(" || "),
         ]
       : []),
-    "nohup node worker/main.ts < /dev/null &",
+    "exec node worker/main.ts < /dev/null",
   ].join("\n");
 }
 
@@ -404,7 +552,7 @@ export interface InferenceNotices {
 
 export interface MachineDeps {
   readonly team: Board;
-  readonly boat: Boat;
+  readonly ring0: MachineApi;
   /** The launch configuration, or why there is none. */
   readonly config: LaunchConfig | string;
   readonly log: Log;
@@ -450,7 +598,7 @@ async function trajectorySetting(
 ): Promise<Record<string, string>> {
   if (!deps.trajectoryUrl) return {};
   const now = (deps.now ?? Date.now)();
-  const life = Math.min((config.jobTimeoutMinutes + 30) * 60_000, MAX_PRESIGN_MS);
+  const life = Math.min(machineLifeSeconds(config) * 1000, MAX_PRESIGN_MS);
   try {
     return {
       [TRAJECTORY_URL_SETTING]: await deps.trajectoryUrl(trajectoryPath(repo, jobId, now), now + life),
@@ -461,12 +609,6 @@ async function trajectorySetting(
   }
 }
 
-const shortId = (jobId: string) =>
-  jobId
-    .replace(/^msg_/, "")
-    .replace(/[^a-zA-Z0-9]/g, "")
-    .slice(0, 8);
-
 /** Fails a job kiln can't run, so its thread hears why instead of waiting. It settles no run, so it clears RUN_LABELS. */
 async function failJob(team: Board, id: string, reason: string): Promise<void> {
   const claim = await team.tasks.claim(id, { lease: 60 });
@@ -475,15 +617,49 @@ async function failJob(team: Board, id: string, reason: string): Promise<void> {
   await team.label(id, { set: { [REPORT_LABEL]: REPORT_PENDING } });
 }
 
+/** The life one run of a job needs of its machine: the job's timeout, and half an hour to push and settle. */
+const runLifeSeconds = (config: LaunchConfig) => (config.jobTimeoutMinutes + 30) * 60;
 /**
- * Starts a machine for a ready job. Two launches of the same job at once get the same machine: the
- * idempotency key is the job and its launch count, and boat returns the first machine for a repeat key.
+ * How long ring0 lets a machine run, from when it was created, before stopping it, the backstop if nothing
+ * deletes it: the time its start may take, and a run.
+ */
+const machineLifeSeconds = (config: LaunchConfig) => STARTUP_GRACE_MS / 1000 + runLifeSeconds(config);
+/** How far past a run's life an extension reaches, so a long job's machine is extended once an hour. */
+const DEADLINE_STEP_SECONDS = 60 * 60;
+
+/**
+ * Keeps a machine whose job is running clear of ring0's deadline, which stops it mid-run. A worker that
+ * continues after an answer gives its job its whole timeout again, so a job can outlast the life its machine
+ * was created with. While the job is claimed, a machine with less than a run's life left gets that and an
+ * hour more. A worker that hangs loses its claim, and its machine the extensions.
+ */
+async function keepClearOfDeadline(
+  deps: MachineDeps,
+  config: LaunchConfig,
+  machine: Machine,
+  now: number,
+): Promise<void> {
+  if (machine.state !== "running" || machine.deadline - now >= runLifeSeconds(config) * 1000) return;
+  const created = Date.parse(machine.createdAt);
+  const life = Math.ceil((now - created) / 1000) + runLifeSeconds(config) + DEADLINE_STEP_SECONDS;
+  await deps.ring0.updateSandbox(machine.id, { hard_ttl_secs: life });
+  deps.log("machines.deadline_extended", {
+    job: machine.job,
+    machine: machine.id,
+    until: new Date(created + life * 1000).toISOString(),
+  });
+}
+
+/**
+ * Starts a machine for a ready job, and its worker. ring0 makes a machine for every create, so two launches
+ * of one job at once make two: each then keeps the earliest machine named for the job and deletes the rest,
+ * and the worker starts once (startWorker).
  */
 export async function launchMachine(
   deps: MachineDeps,
   job: MessageView,
 ): Promise<{ machine?: Machine; failed?: string }> {
-  const { team, boat, config, log } = deps;
+  const { team, ring0, config, log } = deps;
   const spec: JobSpec = decodeJob(job);
   if (typeof config === "string") {
     log("machines.unconfigured", { job: job.id, problem: config });
@@ -509,7 +685,6 @@ export async function launchMachine(
   }
   const rules = await jobRulesSetting(deps, spec.repo);
   const launches = Number(job.labels[LAUNCHES_LABEL] ?? 0);
-  await team.label(job.id, { set: { [LAUNCHES_LABEL]: String(launches + 1) } });
   const secrets = await jobSecrets(deps, spec);
   for (const [server, unset] of Object.entries(unsetEveryJobSecrets(config)))
     log("machines.server_left_out", {
@@ -518,62 +693,73 @@ export async function launchMachine(
       unset,
       fix: "set them on the agent's Vercel project, then pnpm run deploy",
     });
-  const environment = jobEnvironmentName(spec.repo, secrets.group);
-  const trajectory = await trajectorySetting(deps, config, job.id, spec.repo);
-  const create = (snapshots: boolean) =>
-    boat.createMachine({
-      name: `kiln-${spec.harness}-${shortId(job.id)}`,
-      type: machineType,
-      environment,
-      ttlSeconds: (config.jobTimeoutMinutes + 30) * 60,
-      labels: {
-        ...MACHINE_LABEL,
-        job: job.id,
-        harness: spec.harness,
-        ...(snapshots ? {} : SNAPSHOTS_OFF_LABEL),
-      },
-      files: [
-        {
-          path: WORKER_SETTINGS_PATH,
-          content: JSON.stringify({
-            ...workerSettings(job.id, spec.harness, config, spec.repo, secrets),
-            ...trajectory,
-            ...rules,
-          }),
-        },
-      ],
-      setupScript: setupScript(config.code, spec.harness),
-      snapshots,
-      idempotencyKey: `kiln:${job.id}:${launches}${snapshots ? "" : ":no-snapshots"}`,
+  const { environment } = secrets;
+  const created = await ring0.createSandbox({
+    name: machineName(spec.harness, job.id),
+    size: machineType,
+    ...(environment ? { environment } : {}),
+    idle_hibernate_secs: 0,
+    hard_ttl_secs: machineLifeSeconds(config),
+    network_policy: MACHINE_NETWORK,
+  });
+  const stale = KEPT_WORK_LABELS.filter((label) => job.labels[label] !== undefined);
+  if (stale.length > 0) await team.label(job.id, { unset: stale });
+  await team.label(job.id, { set: { [LAUNCHES_LABEL]: String(launches + 1) } });
+  const [machine, ...later] = (await jobMachines(ring0)).filter(
+    (candidate) => candidate.job === job.id && isAlive(candidate),
+  );
+  if (!machine) throw new Error(`ring0 made ${created.id} for ${job.id} and doesn't list it`);
+  for (const extra of later) {
+    await ring0.destroySandbox(extra.id).catch((error: unknown) => {
+      if (!isGone(error))
+        log("machines.action_failed", { machine: extra.id, act: "delete", error: String(error) });
     });
-  let machine: Machine;
-  try {
-    machine = await create(true);
-  } catch (error) {
-    if (!(error instanceof BoatError && error.code === "snapshots_off_for_account")) throw error;
-    log("machines.snapshots_off", {
-      job: job.id,
-      fix: "turn snapshots on in boat's dashboard, Account tab, so paused and failed jobs keep their work",
-    });
-    machine = await create(false);
+    log("machines.duplicate_deleted", { job: job.id, machine: extra.id, kept: machine.id });
   }
+  await startWorker(deps, config, machine, job, { rules, secrets });
   log("machines.launched", {
     job: job.id,
     machine: machine.id,
     harness: spec.harness,
-    environment,
-    secrets: Object.keys(secrets.secrets),
+    environment: environment ?? null,
+    secrets: Object.keys(secrets.settings.secrets),
     launch: launches + 1,
     rules: rules[JOB_RULES_SETTING]?.length ?? 0,
   });
   return { machine };
 }
 
+/**
+ * Whether ring0 refused because it has no such machine. Its other 404 (`node_not_found`) is about a machine
+ * it still lists, which is still the job's.
+ */
+const isGone = (error: unknown) =>
+  error instanceof Ring0Error && error.status === 404 && error.code === "not_found";
+/** Deletes a machine. One already gone counts as deleted, so what follows a delete still happens. */
+const deleteMachine = (ring0: MachineApi, id: string) =>
+  ring0.destroySandbox(id).catch((error: unknown) => {
+    if (!isGone(error)) throw error;
+  });
+/**
+ * The labels that say a job's work is kept on a machine. A machine launched fresh has none of it, so they
+ * come off: left on, they would read as kept work on the new machine and hibernate it in the middle of its start.
+ */
+const KEPT_WORK_LABELS = [RESUME_LABEL, KEPT_UNTIL_LABEL, RESUMED_AT_LABEL];
+/**
+ * ring0's answers to a wake that mean the machine's kept work can't come back: no such machine, or its saved
+ * state is gone. A conflict (409) is no such answer: the machine is in a state the next pass reads for itself.
+ */
+const WORK_GONE_STATUS = new Set([404, 410]);
+
+/** ring0 has no room for the machine right now: its answer to a create or a wake it can't place. */
+const isCapacityRefusal = (error: unknown) => error instanceof Ring0Error && error.status === 429;
+
 export interface ReconcileResult {
   readonly launched: string[];
   /** Jobs whose stopped machine was resumed, to continue on it. */
   readonly resumed: string[];
-  readonly stopped: { readonly machine: string; readonly job: string; readonly why: string }[];
+  /** Machines hibernated with a job's kept work. */
+  readonly hibernated: { readonly machine: string; readonly job: string; readonly why: string }[];
   readonly deleted: { readonly machine: string; readonly job: string; readonly why: string }[];
   readonly failed: string[];
   /** Jobs held back by a harness's limit, or while inference is rate limited. */
@@ -604,22 +790,24 @@ async function openJobs(team: Board): Promise<Map<string, MessageView>> {
   return jobs;
 }
 
-/** A job's task as the board has it now, open or not. Undefined when the board has no such task. */
+/**
+ * A job's task as the board has it now, open or not. Undefined when the board has no such task. A board that
+ * can't be asked throws: a machine whose job can't be read is left alone, never taken for one whose job is over.
+ */
 async function jobRoot(team: Board, id: string): Promise<MessageView | undefined> {
   if (!id) return undefined;
   try {
     return (await team.thread(id, { limit: 1 })).message;
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof BoardError && (error.status === 404 || error.status === 400)) return undefined;
+    throw error;
   }
 }
 
-const isRunning = (machine: Machine) => ["ready", "idle", "running"].includes(machine.state);
-
 /**
  * Why a machine never got its job's worker running, from the end of its worker log: the worker's last event
- * that names a fix or an error. Undefined when it logged none. Lines that aren't the worker's JSON (setup
- * output) are skipped; a failed setup says why in boat's setupError instead.
+ * that names a fix or an error. Undefined when it logged none. Lines that aren't the worker's JSON (the start
+ * script's output) are skipped; a start script that failed says so in SETUP_FAILED_PATH instead.
  */
 export function startError(log: string): string | undefined {
   for (const line of log.split("\n").reverse()) {
@@ -636,17 +824,18 @@ export function startError(log: string): string | undefined {
   return undefined;
 }
 
-/** A failed start's error, one line and short enough for a label. Undefined when the machine said nothing. */
-async function failedStartError(boat: Boat, machine: Machine): Promise<string | undefined> {
-  let said = machine.setupError ?? undefined;
-  if (!said && isRunning(machine)) {
-    said = await boat
-      .run(machine.id, `tail -n 50 ~/${WORKER_LOG_PATH} 2>/dev/null || true`)
-      .then(startError, () => undefined);
-  }
-  if (!said) return undefined;
-  return clipBytes(said.replace(/[\p{Cc}]+/gu, " ").trim(), START_ERROR_BYTES);
+/** What a running machine's worker last said went wrong. Undefined when it said nothing or can't be asked. */
+async function workerError(ring0: MachineApi, machine: Machine): Promise<string | undefined> {
+  if (machine.state !== "running") return undefined;
+  return runOn(ring0, machine.id, `tail -n 50 ${MACHINE_HOME}/${WORKER_LOG_PATH} 2> /dev/null || true`).then(
+    startError,
+    () => undefined,
+  );
 }
+
+/** A failed start's error, one line and short enough for a label. */
+const startErrorLabel = (said: string) =>
+  clipBytes(said.replace(/[\p{Cc}]+/gu, " ").trim(), START_ERROR_BYTES);
 
 /** The text cut to at most `max` UTF-8 bytes, ending in an ellipsis when it was cut. */
 export function clipBytes(text: string, max: number): string {
@@ -664,9 +853,9 @@ const waitsForInference = (job: MessageView) =>
 
 type Disposition =
   | { readonly act: "keep" }
-  /** A resumed machine whose worker the agent starts. */
+  /** A running machine whose job is still unclaimed: the agent makes sure its worker was started. */
   | { readonly act: "start" }
-  | { readonly act: "stop"; readonly why: string }
+  | { readonly act: "hibernate"; readonly why: string }
   | { readonly act: "delete"; readonly why: string; readonly failedStart?: boolean };
 
 /** What to do with a machine, given its job. */
@@ -678,30 +867,31 @@ function disposition(
 ): Disposition {
   if (!job) return { act: "delete", why: "its job is over" };
   const state = job.task?.state;
-  const stopped = machine.state === STOPPED;
-  const keepable = machine.labels?.snapshots !== SNAPSHOTS_OFF_LABEL.snapshots;
-  const holdsWork = job.labels[RESUME_LABEL] !== undefined && keepable;
-  if (machine.state === "archiving") return { act: "keep" };
+  if (!isAlive(machine)) {
+    return { act: "delete", why: `ring0 reports it as ${machine.state}`, failedStart: state === "ready" };
+  }
+  const hibernated = machine.state === "hibernated";
+  const holdsWork = job.labels[RESUME_LABEL] !== undefined;
   if (state === "failed") {
     const until = since(job, KEPT_UNTIL_LABEL);
     if (holdsWork && (until === undefined || until > now)) {
-      return stopped
+      return hibernated
         ? { act: "keep" }
-        : { act: "stop", why: "its job failed; its work is kept for retry_job" };
+        : { act: "hibernate", why: "its job failed; its work is kept for retry_job" };
     }
     return { act: "delete", why: holdsWork ? "its job's kept work expired" : "its job is over" };
   }
   const awaitingAnswer = (since(job, ANSWER_WAIT_LABEL) ?? 0) > now;
   if (state === "blocked") {
     if (holdsWork) {
-      if (stopped || awaitingAnswer) return { act: "keep" };
-      return { act: "stop", why: "its job is paused; its work is kept" };
+      if (hibernated || awaitingAnswer) return { act: "keep" };
+      return { act: "hibernate", why: "its job is paused; its work is kept" };
     }
     return { act: "delete", why: "its job is waiting for an answer" };
   }
   if (state === "waiting") {
     if (holdsWork) {
-      return stopped ? { act: "keep" } : { act: "stop", why: "its job is waiting on prerequisites" };
+      return hibernated ? { act: "keep" } : { act: "hibernate", why: "its job is waiting on prerequisites" };
     }
     return { act: "delete", why: "its job is waiting on prerequisites" };
   }
@@ -709,72 +899,101 @@ function disposition(
     if (state === "claimed") return { act: "keep" };
     return { act: "delete", why: "its job is over" };
   }
-  if (stopped) return { act: "keep" };
+  if (hibernated) return { act: "keep" };
   if (tokenHeld) return holdsWork ? { act: "keep" } : { act: "delete", why: TOKEN_REFUSED_WHY };
   if (awaitingAnswer) return { act: "keep" };
-  if (machine.setupStatus === "failed") {
-    return {
-      act: "delete",
-      why: `setup failed: ${machine.setupError ?? "no error given"}`,
-      failedStart: true,
-    };
+  const createdAt = Date.parse(machine.createdAt);
+  const resumedAt = since(job, RESUMED_AT_LABEL) ?? 0;
+  if (holdsWork && resumedAt <= createdAt) {
+    return { act: "hibernate", why: "its job is ready again; its work is kept to resume" };
   }
-  const resumedAt = since(job, RESUMED_AT_LABEL);
-  if (holdsWork && (resumedAt ?? 0) <= Date.parse(machine.createdAt)) {
-    return { act: "stop", why: "its job is ready again; its work is kept to resume" };
-  }
-  const startedAt = Math.max(Date.parse(machine.createdAt), resumedAt ?? 0);
-  if (now - startedAt > STARTUP_GRACE_MS) {
+  if (now - Math.max(createdAt, resumedAt) > STARTUP_GRACE_MS) {
     return { act: "delete", why: "its worker never claimed the job", failedStart: true };
   }
-  return resumedAt !== undefined && resumedAt > Date.parse(machine.createdAt) && isRunning(machine)
-    ? { act: "start" }
-    : { act: "keep" };
+  if (machine.state !== "running") return { act: "keep" };
+  return { act: "start" };
+}
+
+/** What starting a machine's worker came to: started now, started before, or its start script failed. */
+type Started = "started" | "running" | { readonly failed: string };
+
+/**
+ * Starts the worker on a running machine, once per start of the machine: its launch, and each wake, which
+ * ring0 counts as the machine's generation. A folder made on the machine (START_MARKER), named for the
+ * generation, marks the start as taken, so two launches at once, two passes waking one machine, or a launch
+ * and the next reconcile, start one worker. The settings go in a file, never in the command. Reports a start
+ * script that already failed instead of starting another. A start that fails here gives its marker back, so
+ * the next reconcile tries again.
+ */
+async function startWorker(
+  deps: MachineDeps,
+  config: LaunchConfig,
+  machine: Machine,
+  job: MessageView,
+  known: { readonly rules?: Record<string, string>; readonly secrets?: JobSecretsFound } = {},
+): Promise<Started> {
+  const { ring0 } = deps;
+  const marker = `${START_MARKER}${machine.generation}`;
+  const failed = `${MACHINE_HOME}/${SETUP_FAILED_PATH}`;
+  const claimed = await runOn(
+    ring0,
+    machine.id,
+    `mkdir -p ${MACHINE_HOME}/.kiln && if [ -s ${failed} ]; then printf 'failed: ' && head -c 300 ${failed}; elif mkdir ${marker} 2> /dev/null; then echo start; else echo started; fi`,
+  );
+  if (claimed.startsWith("failed: ")) return { failed: claimed.slice("failed: ".length).trim() };
+  if (claimed !== "start") return "running";
+  try {
+    const spec = decodeJob(job);
+    const rules = known.rules ?? (await jobRulesSetting(deps, spec.repo));
+    const secrets = known.secrets ?? (await jobSecrets(deps, spec));
+    await ring0.writeFile(machine.id, {
+      path: `${MACHINE_HOME}/${WORKER_SETTINGS_PATH}`,
+      content: JSON.stringify({
+        ...workerSettings(job.id, spec.harness, config, spec.repo, secrets.settings),
+        ...(await trajectorySetting(deps, config, job.id, spec.repo)),
+        ...rules,
+      }),
+      mode: 0o600,
+    });
+    await ring0.writeFile(machine.id, {
+      path: `${MACHINE_HOME}/${START_SCRIPT_PATH}`,
+      content: startScript(config.code, spec.harness),
+      mode: 0o700,
+    });
+    await runOn(
+      ring0,
+      machine.id,
+      `nohup setsid bash ${MACHINE_HOME}/${START_SCRIPT_PATH} > /dev/null 2>&1 < /dev/null &`,
+    );
+  } catch (error) {
+    await ring0.exec(machine.id, { cmd: `rmdir ${marker}`, timeout_secs: 30 }).catch(() => undefined);
+    throw error;
+  }
+  deps.log("machines.worker_started", { job: job.id, machine: machine.id });
+  return "started";
 }
 
 /**
- * Starts the worker on a machine resumed for its job, once per resume: boat doesn't run the setup
- * script again, and running programs don't survive a stop. The settings go in a file, as at launch,
- * never in the command, which boat keeps in the machine's history.
+ * Wakes a job's hibernated machine, so it continues where it stopped, and starts its worker. ring0 counts a
+ * machine's life from when it was created, so the machine gets a fresh one from now first. The machine keeps
+ * the environment it was created with: a secret saved since isn't on it. Waking a machine another pass just
+ * woke changes nothing, and the generation both read names one marker, so one worker starts.
  */
-async function startResumed(deps: MachineDeps, config: LaunchConfig, machine: Machine, job: MessageView) {
-  const spec = decodeJob(job);
-  const rules = await jobRulesSetting(deps, spec.repo);
-  const marker = `~/.kiln/started-${since(job, RESUMED_AT_LABEL) ?? 0}`;
-  const claimed = await deps.boat.run(
-    machine.id,
-    `mkdir -p ~/.kiln && mkdir ${marker} 2>/dev/null && echo start || echo started`,
-  );
-  if (claimed !== "start") return;
-  const secrets = await jobSecrets(deps, spec);
-  await deps.boat.writeFile(
-    machine.id,
-    WORKER_SETTINGS_PATH,
-    JSON.stringify({
-      ...workerSettings(job.id, spec.harness, config, spec.repo, secrets),
-      ...(await trajectorySetting(deps, config, job.id, spec.repo)),
-      ...rules,
-    }),
-  );
-  await deps.boat.startCommand(machine.id, setupScript(config.code, spec.harness));
-  deps.log("machines.worker_started", { job: job.id, machine: machine.id });
-}
-
-/** Resumes a job's stopped machine on the latest version of its secrets, so it continues where it stopped. */
 async function resumeMachine(deps: MachineDeps, config: LaunchConfig, machine: Machine, job: MessageView) {
-  const spec = decodeJob(job);
-  const environment = await jobEnvironment(deps.boat, spec.repo, spec.secrets ?? "none", deps.log);
-  try {
-    await deps.boat.upgradeEnvironment(environment.id, machine.id);
-  } catch (error) {
-    deps.log("machines.upgrade_skipped", { job: job.id, machine: machine.id, error: String(error) });
-  }
+  const now = (deps.now ?? Date.now)();
+  const lived = Math.ceil((now - Date.parse(machine.createdAt)) / 1000);
+  await deps.ring0.updateSandbox(machine.id, { hard_ttl_secs: lived + machineLifeSeconds(config) });
   await deps.team.label(job.id, {
-    set: { [RESUMED_AT_LABEL]: new Date((deps.now ?? Date.now)()).toISOString() },
+    set: { [RESUMED_AT_LABEL]: new Date(now).toISOString() },
     unset: [KEPT_UNTIL_LABEL],
   });
-  await deps.boat.resumeMachine(machine.id, (config.jobTimeoutMinutes + 30) * 60);
+  const { generation } = await deps.ring0.wakeSandbox(machine.id);
   deps.log("machines.resumed", { job: job.id, machine: machine.id, continuing: job.labels[RESUME_LABEL] });
+  try {
+    await startWorker(deps, config, { ...machine, state: "running", generation }, job);
+  } catch (error) {
+    deps.log("machines.start_deferred", { job: job.id, machine: machine.id, error: String(error) });
+  }
 }
 
 /** The person a job reports to, for the outage notice. */
@@ -946,33 +1165,59 @@ async function holdForInference(
 }
 
 /**
- * Brings the machines in line with the jobs: a running machine for each ready or running job, within
- * each harness's limit; a stopped one for a paused job, or a failed one whose work is kept; none for
- * anything else. A ready job with a stopped machine resumes on it.
+ * Brings the machines in line with the jobs: a running machine for each ready or running job, within the
+ * limit on jobs at once; a hibernated one for a paused job, or a failed one whose work is kept; none for
+ * anything else, and one at most for a job. A ready job with a hibernated machine resumes on it. Once ring0
+ * has no room for a machine, the pass asks it for no more: the jobs stay ready for the next.
  */
 export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileResult> {
-  const { team, boat, log, config } = deps;
+  const { team, ring0, log, config } = deps;
   const now = (deps.now ?? Date.now)();
   const result: ReconcileResult = {
     launched: [],
     resumed: [],
-    stopped: [],
+    hibernated: [],
     deleted: [],
     failed: [],
     waiting: [],
     inferenceHeld: false,
     tokenHeld: false,
   };
-  const [jobs, machines] = await Promise.all([openJobs(team), boat.machines(MACHINE_LABEL)]);
+  const [jobs, every] = await Promise.all([openJobs(team), jobMachines(ring0)]);
   const inferenceHeld = typeof config === "string" ? false : await holdForInference(deps, config, jobs, now);
   const tokenHeld = typeof config === "string" ? false : await holdForToken(deps, jobs);
 
+  const machines: Machine[] = [];
+  const taken = new Set<string>();
+  for (const machine of every) {
+    if (!isAlive(machine) || !taken.has(machine.job)) {
+      if (isAlive(machine)) taken.add(machine.job);
+      machines.push(machine);
+      continue;
+    }
+    try {
+      await ring0.destroySandbox(machine.id);
+      result.deleted.push({ machine: machine.id, job: machine.job, why: "an earlier machine has its job" });
+    } catch (error) {
+      if (!isGone(error))
+        log("machines.action_failed", { machine: machine.id, act: "delete", error: String(error) });
+    }
+  }
+
   const live: Machine[] = [];
-  const stopped = new Map<string, Machine>();
+  const kept = new Map<string, Machine>();
   for (const machine of machines) {
-    const jobId = machine.labels?.job ?? "";
-    const job = jobs.get(jobId) ?? (await jobRoot(team, jobId));
-    const action = disposition(machine, job, now, tokenHeld);
+    const jobId = machine.job;
+    let job: MessageView | undefined;
+    try {
+      job = jobs.get(jobId) ?? (await jobRoot(team, jobId));
+    } catch (error) {
+      log("machines.job_unreadable", { machine: machine.id, job: jobId, error: String(error) });
+      if (machine.state === "hibernated") kept.set(jobId, machine);
+      else live.push(machine);
+      continue;
+    }
+    let action = disposition(machine, job, now, tokenHeld);
     try {
       if (
         job?.task?.state === "failed" &&
@@ -982,69 +1227,84 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
         const until = new Date(now + keptMachineDays * 24 * 60 * 60_000).toISOString();
         await team.label(jobId, { set: { [KEPT_UNTIL_LABEL]: until } });
       }
-      if (action.act === "keep" || action.act === "start") {
-        if (machine.state === STOPPED) stopped.set(jobId, machine);
-        else live.push(machine);
-        if (action.act === "start" && job && typeof config !== "string") {
-          await startResumed(deps, config, machine, job);
+      let said: string | undefined;
+      if (action.act === "start" && job && typeof config !== "string") {
+        const started = await startWorker(deps, config, machine, job);
+        if (typeof started === "object") {
+          said = `setup failed: ${started.failed}`;
+          action = { act: "delete", why: said, failedStart: true };
         }
-      } else if (action.act === "stop") {
-        await boat.stopMachine(machine.id);
-        result.stopped.push({ machine: machine.id, job: jobId, why: action.why });
+      }
+      if (action.act === "keep" || action.act === "start") {
+        if (job?.task?.state === "claimed" && typeof config !== "string")
+          await keepClearOfDeadline(deps, config, machine, now);
+        if (machine.state === "hibernated") kept.set(jobId, machine);
+        else live.push(machine);
+      } else if (action.act === "hibernate") {
+        await ring0.hibernateSandbox(machine.id);
+        result.hibernated.push({ machine: machine.id, job: jobId, why: action.why });
+        kept.set(jobId, { ...machine, state: "hibernated" });
       } else {
-        const said = action.failedStart && job ? await failedStartError(boat, machine) : undefined;
-        await boat.deleteMachine(machine.id);
+        if (action.failedStart && job) said ??= await workerError(ring0, machine);
+        await deleteMachine(ring0, machine.id);
         result.deleted.push({ machine: machine.id, job: jobId, why: action.why });
         if (job && job.labels[RESUME_LABEL] !== undefined) {
           await team.label(jobId, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL] });
         }
         if (action.failedStart && job) {
+          const error = said ? startErrorLabel(said) : undefined;
           const failed = encodeFailedStarts({
             count: failedStartsOf(job.labels).count + 1,
-            ...(said ? { error: said } : {}),
+            ...(error ? { error } : {}),
           });
           await team.label(jobId, { set: { [FAILED_STARTS_LABEL]: failed } });
           if (jobs.has(jobId))
             jobs.set(jobId, { ...job, labels: { ...job.labels, [FAILED_STARTS_LABEL]: failed } });
-          log("machines.start_failed", { job: jobId, machine: machine.id, error: said ?? null });
+          log("machines.start_failed", { job: jobId, machine: machine.id, error: error ?? null });
         }
       }
     } catch (error) {
-      if (!(error instanceof BoatError && error.status === 404)) {
+      if (!isGone(error)) {
         log("machines.action_failed", { machine: machine.id, act: action.act, error: String(error) });
-        if (machine.state === STOPPED) stopped.set(jobId, machine);
+        if (machine.state === "hibernated") kept.set(jobId, machine);
         else live.push(machine);
       }
     }
   }
 
-  const covered = new Set(live.map((machine) => machine.labels?.job));
+  const covered = new Set(live.map((machine) => machine.job));
   const urgent = (job: MessageView) => Number(job.labels[PRIORITY_LABEL] === PRIORITY_HIGH);
   const ready = [...jobs.values()]
     .filter((job) => job.task?.state === "ready" && !covered.has(job.id))
     .sort(
       (a, b) =>
-        Number(stopped.has(b.id)) - Number(stopped.has(a.id)) ||
+        Number(kept.has(b.id)) - Number(kept.has(a.id)) ||
         urgent(b) - urgent(a) ||
         a.createdAt.localeCompare(b.createdAt),
     );
+  let capacityRefused = false;
   for (const job of ready) {
     const spec = decodeJob(job);
     try {
-      if (tokenHeld || (spec.harness === "claude" && inferenceHeld) || live.length >= maxRunningJobs) {
+      if (
+        capacityRefused ||
+        tokenHeld ||
+        (spec.harness === "claude" && inferenceHeld) ||
+        live.length >= maxRunningJobs
+      ) {
         result.waiting.push(job.id);
         continue;
       }
-      const kept = stopped.get(job.id);
-      if (kept && typeof config !== "string") {
+      const hibernated = kept.get(job.id);
+      if (hibernated && typeof config !== "string") {
         try {
-          await resumeMachine(deps, config, kept, job);
-          live.push(kept);
+          await resumeMachine(deps, config, hibernated, job);
+          live.push(hibernated);
           result.resumed.push(job.id);
         } catch (error) {
-          if (!(error instanceof BoatError && error.status === 409)) throw error;
-          log("machines.resume_failed", { job: job.id, machine: kept.id, error: String(error) });
-          await boat.deleteMachine(kept.id).catch(() => {});
+          if (!(error instanceof Ring0Error && WORK_GONE_STATUS.has(error.status))) throw error;
+          log("machines.resume_failed", { job: job.id, machine: hibernated.id, error: String(error) });
+          await ring0.destroySandbox(hibernated.id).catch(() => {});
           await team.label(job.id, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL, RESUMED_AT_LABEL] });
           result.waiting.push(job.id);
         }
@@ -1057,7 +1317,10 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
       } else if (failed) result.failed.push(job.id);
       else result.waiting.push(job.id);
     } catch (error) {
-      log("machines.launch_failed", { job: job.id, error: String(error) });
+      if (isCapacityRefusal(error)) {
+        capacityRefused = true;
+        log("machines.capacity_refused", { job: job.id, error: String(error) });
+      } else log("machines.launch_failed", { job: job.id, error: String(error) });
       result.waiting.push(job.id);
     }
   }
@@ -1066,11 +1329,11 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
 
 /** Deletes the machine a job's work is kept on, so its next run starts over from a fresh clone. */
 export async function discardKeptMachine(
-  deps: Pick<MachineDeps, "team" | "boat">,
+  deps: Pick<MachineDeps, "team" | "ring0">,
   jobId: string,
 ): Promise<boolean> {
-  const machines = await deps.boat.machines({ ...MACHINE_LABEL, job: jobId });
-  for (const machine of machines) await deps.boat.deleteMachine(machine.id);
+  const machines = (await jobMachines(deps.ring0)).filter((machine) => machine.job === jobId);
+  for (const machine of machines) await deleteMachine(deps.ring0, machine.id);
   await deps.team.label(jobId, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL] });
   return machines.length > 0;
 }

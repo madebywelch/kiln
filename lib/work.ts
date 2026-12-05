@@ -1,5 +1,5 @@
 /**
- * Durable work items ("efforts") that outlive any single job, pull request, boat machine, or Slack thread.
+ * Durable work items ("efforts") that outlive any single job, pull request, machine, or Slack thread.
  * Each work item is a Vercel Board task in WORK_CHANNEL, labeled kiln=work:
  *
  * - Its root text holds its title, goal, and a fenced `kiln-work` JSON block with its structured state

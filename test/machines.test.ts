@@ -1,12 +1,18 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, readlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Board, ClaimedTask } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import { postJob, prioritizeJob } from "../lib/board-jobs.ts";
-import { Boat } from "../lib/boat.ts";
-import { maxRunningJobs, PI_PACKAGE, PI_PREFIX, PI_VERSION } from "../lib/config.ts";
+import {
+  CLAUDE_CODE_VERSION,
+  maxRunningJobs,
+  PI_PACKAGE,
+  PI_PREFIX,
+  PI_VERSION,
+  UV_VERSION,
+} from "../lib/config.ts";
 import type { ProbeResult } from "../lib/inference.ts";
 import {
   ANSWER_WAIT_LABEL,
@@ -33,25 +39,31 @@ import {
   type LaunchConfig,
   launchConfig,
   launchMachine,
+  MACHINE_HOME,
   MAX_FAILED_STARTS,
   MAX_INFERENCE_WAIT_MS,
   type MachineDeps,
+  machineName,
+  machineOf,
   reconcileMachines,
+  START_MARKER,
   STARTUP_GRACE_MS,
   serversWithSecrets,
-  setupScript,
   startError,
+  startScript,
   TOKEN_HELD_LABEL,
   type TokenNotices,
   unsetEveryJobSecrets,
+  WORKER_LOG_PATH,
   WORKER_SETTINGS_PATH,
   workerCode,
   workerSettings,
   workerTokenCheck,
 } from "../lib/machines.ts";
+import { createRing0Client, type Ring0Client } from "../lib/ring0.ts";
 import { setSecret } from "../lib/secrets.ts";
 import { testBoard } from "./fixtures/board.ts";
-import { FakeBoat } from "./fixtures/fake-boat.ts";
+import { type FakeMachine, FakeRing0 } from "./fixtures/fake-ring0.ts";
 
 const env = {
   KILN_WORKER_CODE: "https://codeload.github.com/acme/kiln/tar.gz/abc123",
@@ -81,20 +93,22 @@ const spec: JobSpec = {
 };
 
 let team: Board;
-let fake: FakeBoat;
+let fake: FakeRing0;
+let ring0: Ring0Client;
 let deps: MachineDeps;
 let now: number;
 const events: { event: string; fields?: Record<string, unknown> }[] = [];
 
 beforeEach(() => {
   team = testBoard();
-  fake = new FakeBoat();
+  fake = new FakeRing0();
   now = Date.now();
   fake.now = () => new Date(now).toISOString();
   events.length = 0;
+  ring0 = createRing0Client({ apiKey: "ring0_test", fetch: fake.fetch, retryAttempts: 1 });
   deps = {
     team,
-    boat: new Boat("key", fake.fetch),
+    ring0,
     config: everyHarness,
     log: (event, fields) => events.push({ event, ...(fields ? { fields } : {}) }),
     now: () => now,
@@ -102,6 +116,23 @@ beforeEach(() => {
 });
 
 const message = async (id: string) => (await team.thread(id, { limit: 1 })).message;
+const iso = (ms: number) => new Date(ms).toISOString();
+const asker = {
+  authenticator: "slack-webhook",
+  principalType: "user",
+  principalId: "slack:T1:U1",
+  issuer: "slack:T1",
+  userId: "U1",
+} as const;
+
+const settingsPath = `${MACHINE_HOME}/${WORKER_SETTINGS_PATH}`;
+/** Every settings file written to a machine, oldest first, as the worker would read it. */
+const settingsOn = (machine: FakeMachine | undefined): Record<string, string>[] =>
+  (machine?.files ?? []).filter((file) => file.path === settingsPath).map((file) => JSON.parse(file.content));
+/** The machine named for a job. */
+const machineFor = (jobId: string) => fake.machines.find((machine) => machine.name.endsWith(`-${jobId}`));
+/** The jobs that have a machine, by the machines' names. */
+const jobsWithMachines = () => fake.machines.map((machine) => machine.name.replace(/^kiln-job-[a-z]+-/, ""));
 
 describe("launchConfig", () => {
   it("names what the agent's project is missing", () => {
@@ -170,17 +201,21 @@ describe("workerSettings", () => {
     expect(workerSettings("msg_1", "claude", config).KILN_SECRETS).toBeUndefined();
   });
 
-  it("sends a job's machine its servers without what only the agent uses", () => {
-    const withAgent = launchConfig({
+  it("sends a job's machine its servers without what only the agent reads", () => {
+    const described = launchConfig({
       ...env,
       KILN_CONFIG: JSON.stringify({
         repos: { web: { github: "acme/web", description: "games", mcp: ["sentry"] } },
-        mcpServers: { sentry: { url: "https://mcp.sentry.dev/mcp", description: "Sentry", agent: true } },
+        mcpServers: { sentry: { url: "https://mcp.sentry.dev/mcp", description: "Sentry" } },
       }),
     }) as LaunchConfig;
-    expect(JSON.parse(workerSettings("msg_1", "claude", withAgent, "web").KILN_MCP_SERVERS ?? "{}")).toEqual({
+    expect(JSON.parse(workerSettings("msg_1", "claude", described, "web").KILN_MCP_SERVERS ?? "{}")).toEqual({
       sentry: { url: "https://mcp.sentry.dev/mcp" },
     });
+  });
+
+  it("puts a job's work under the machine user's home", () => {
+    expect(workerSettings("msg_1", "claude", config).WORK_DIR).toBe("/home/user/work");
   });
 
   it("gives a job only the MCP servers its group holds every secret for", () => {
@@ -367,25 +402,174 @@ describe("workerSettings", () => {
   });
 });
 
-describe("setupScript", () => {
-  it("downloads the pinned commit, locks down the settings file, and starts the worker in the background", () => {
-    const script = setupScript("https://codeload.github.com/acme/kiln/tar.gz/abc'123", "claude");
-    expect(script).toContain("curl -fsSL 'https://codeload.github.com/acme/kiln/tar.gz/abc'\\''123'");
-    expect(script).toContain(`chmod 600 ~/${WORKER_SETTINGS_PATH}`);
-    expect(script.trim().endsWith("nohup node worker/main.ts < /dev/null &")).toBe(true);
+describe("machine names", () => {
+  it("carry the harness and the job, and nothing else on the account reads as a job machine", () => {
+    expect(machineName("pi", "msg_1-a")).toBe("kiln-job-pi-msg_1-a");
+    const sandbox = {
+      id: "sbx-9",
+      state: "running" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      generation: 3,
+      hard_ttl_secs: 3600,
+    };
+    expect(machineOf({ ...sandbox, name: "kiln-job-pi-msg_1-a" })).toEqual({
+      id: "sbx-9",
+      harness: "pi",
+      job: "msg_1-a",
+      state: "running",
+      createdAt: "2026-01-01T00:00:00Z",
+      generation: 3,
+      deadline: Date.parse("2026-01-01T01:00:00Z"),
+    });
+    for (const name of [
+      undefined,
+      "",
+      "kiln-job-",
+      "kiln-job-pi",
+      "kiln-job-pi-",
+      "eve-sbx-ring0-1",
+      "x-kiln-job-pi-1",
+    ])
+      expect(machineOf({ ...sandbox, ...(name === undefined ? {} : { name }) })).toBeUndefined();
+  });
+});
+
+describe("startScript", () => {
+  const code = "https://codeload.github.com/acme/kiln/tar.gz/abc'123";
+
+  it("parses as bash, for a Claude machine and a Pi machine", () => {
+    for (const harness of ["claude", "pi"] as const)
+      expect(() => execFileSync("bash", ["-n"], { input: startScript(code, harness) })).not.toThrow();
+  });
+
+  it("logs to the worker log and leaves the command that failed, from its first line", () => {
+    expect(startScript(code, "claude").split("\n").slice(0, 3)).toEqual([
+      "set -euo pipefail",
+      `exec >> ${MACHINE_HOME}/${WORKER_LOG_PATH} 2>&1`,
+      `trap 'echo "$BASH_COMMAND" > ${MACHINE_HOME}/.kiln/setup-failed' ERR`,
+    ]);
+  });
+
+  it("sets the machine up as root, locks down the settings file, and hands over to the user", () => {
+    const lines = startScript(code, "claude").split("\n");
+    const root = lines.slice(lines.indexOf('if [ "$(id -u)" = 0 ]; then') + 1, lines.indexOf("fi"));
+    expect(root[0]).toBe(`rm -f ${MACHINE_HOME}/.kiln/setup-failed`);
+    expect(root.some((line) => line.includes("useradd") && line.includes(`--home-dir ${MACHINE_HOME}`))).toBe(
+      true,
+    );
+    const install = root.findIndex((line) => line.includes("apt-get install") && line.includes(" gh "));
+    expect(install).toBeGreaterThan(-1);
+    expect(
+      root.indexOf("echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/kiln && rm -f /var/lib/man-db/auto-update"),
+    ).toBe(install - 1);
+    expect(root.some((line) => line.startsWith("command -v google-chrome-stable"))).toBe(true);
+    expect(root).toContain("systemctl start docker");
+    expect(root).toContain("usermod -aG docker user");
+    expect(root).toContain(
+      `chmod 700 ${MACHINE_HOME}/.kiln && chmod 600 ${MACHINE_HOME}/${WORKER_SETTINGS_PATH}`,
+    );
+    expect(root.at(-1)).toBe(
+      `exec runuser -u user -- env HOME=${MACHINE_HOME} USER=user LOGNAME=user PATH=${MACHINE_HOME}/.local/bin:$PATH bash ${MACHINE_HOME}/.kiln/start.sh`,
+    );
+    expect(root.join("\n")).not.toContain("worker/main.ts");
+  });
+
+  it("downloads the pinned commit as the user and runs the worker last, in place of the script", () => {
+    const lines = startScript(code, "claude").split("\n");
+    const user = lines.slice(lines.indexOf("fi") + 1);
+    expect(user[0]).toBe("cd ~");
+    expect(user).toContain(
+      "curl -fsSL --retry 3 'https://codeload.github.com/acme/kiln/tar.gz/abc'\\''123' | tar xz --strip-components=1 -C ~/kiln",
+    );
+    expect(user.some((line) => line.includes(`bash -s ${CLAUDE_CODE_VERSION}`))).toBe(true);
+    expect(user.some((line) => line.includes(`astral.sh/uv/${UV_VERSION}/install.sh`))).toBe(true);
+    expect(user.at(-1)).toBe("exec node worker/main.ts < /dev/null");
   });
 
   it("gets the pinned Pi on a Pi machine, before the worker starts, and only there", () => {
-    const pi = setupScript("https://example.com/kiln.tgz", "pi").split("\n");
+    const pi = startScript("https://example.com/kiln.tgz", "pi").split("\n");
     const line = pi.findIndex((text) => text.includes(PI_PACKAGE));
-    expect(line).toBeGreaterThan(0);
-    expect(line).toBeLessThan(pi.findIndex((text) => text.startsWith("nohup node worker/main.ts")));
-    expect(setupScript("https://example.com/kiln.tgz", "claude")).not.toContain(PI_PACKAGE);
+    expect(line).toBeGreaterThan(pi.indexOf("fi"));
+    expect(line).toBeLessThan(pi.findIndex((text) => text.startsWith("exec node worker/main.ts")));
+    expect(startScript("https://example.com/kiln.tgz", "claude")).not.toContain(PI_PACKAGE);
+  });
+
+  describe("the user's part, run under bash", () => {
+    let home: string;
+    let bin: string;
+    let source: string;
+
+    const stub = async (name: string, body: string) => {
+      await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`);
+      await chmod(join(bin, name), 0o755);
+    };
+
+    beforeEach(async () => {
+      const dir = await mkdtemp(join(tmpdir(), "kiln-start-"));
+      home = join(dir, "home");
+      bin = join(dir, "bin");
+      source = join(dir, "source");
+      await mkdir(join(home, ".kiln"), { recursive: true });
+      await mkdir(bin, { recursive: true });
+      await mkdir(join(source, "kiln-abc123", "worker"), { recursive: true });
+      await writeFile(join(source, "kiln-abc123", "worker", "main.ts"), "");
+      await stub("claude", `echo "${CLAUDE_CODE_VERSION} (Claude Code)"`);
+      await stub("uv", `echo "uv ${UV_VERSION} (test)"`);
+      await stub("npx", 'echo "npx $@" >> "$HOME/calls.log"');
+      await stub("node", 'echo "node $@ in $PWD" >> "$HOME/calls.log"');
+      await stub(
+        "curl",
+        [
+          'case "$*" in',
+          `*claude.ai/install.sh*) echo 'echo "claude installer $1" >> "$HOME/calls.log"' ;;`,
+          `*astral.sh*) echo 'echo "uv installer" >> "$HOME/calls.log"' ;;`,
+          '*) tar czf - -C "$SOURCE" kiln-abc123 ;;',
+          "esac",
+        ].join("\n"),
+      );
+    });
+
+    /** Runs what the script does once it is the machine's user, with that user's home in a folder of the test's. */
+    const run = () => {
+      const lines = startScript("https://example.com/kiln.tgz", "claude").split("\n");
+      const script = [...lines.slice(0, 3), ...lines.slice(lines.indexOf("fi") + 1)]
+        .join("\n")
+        .replaceAll(MACHINE_HOME, home);
+      return spawnSync("bash", ["-c", script], {
+        env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SOURCE: source },
+      }).status;
+    };
+    const calls = async () =>
+      (await readFile(join(home, "calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean);
+    const setupFailed = () => readFile(join(home, ".kiln", "setup-failed"), "utf8").catch(() => "");
+
+    it("leaves the failing command and never runs the worker when the commit can't be downloaded", async () => {
+      await stub("curl", "exit 22");
+      expect(run()).not.toBe(0);
+      expect(await setupFailed()).toMatch(/curl|tar/);
+      expect((await calls()).some((call) => call.startsWith("node"))).toBe(false);
+    });
+
+    it("unpacks the commit, installs its packages, and runs the worker from it, installing no CLI it already has", async () => {
+      expect(run()).toBe(0);
+      expect(await calls()).toEqual([
+        "npx -y pnpm@12.11.2 install --prod --frozen-lockfile --ignore-scripts",
+        `node worker/main.ts in ${join(home, "kiln")}`,
+      ]);
+      expect(await setupFailed()).toBe("");
+    });
+
+    it("installs the pinned Claude Code when the machine has another release", async () => {
+      await stub("claude", 'echo "2.0.0 (Claude Code)"');
+      expect(run()).toBe(0);
+      expect((await calls())[0]).toBe(`claude installer ${CLAUDE_CODE_VERSION}`);
+      expect(await calls()).not.toContain("uv installer");
+    });
   });
 
   describe("Pi's line", () => {
     const line =
-      setupScript("https://example.com/kiln.tgz", "pi")
+      startScript("https://example.com/kiln.tgz", "pi")
         .split("\n")
         .find((text) => text.includes(PI_PACKAGE)) ?? "";
     let home: string;
@@ -445,101 +629,6 @@ describe("setupScript", () => {
 });
 
 describe("launchMachine", () => {
-  it("starts a job with no secrets in the empty environment, with the job's settings in a file", async () => {
-    const job = await postJob(team, spec);
-    const { machine } = await launchMachine(deps, job.message);
-    expect(machine?.id).toBe("bx_2");
-
-    const [launched] = fake.machines;
-    expect(launched?.environment).toBe("kiln-none");
-    expect(launched?.labels).toEqual({ kiln: "worker", job: job.id, harness: "claude" });
-    expect(launched?.snapshots).toBe(true);
-    expect(launched?.ttlSeconds).toBe((180 + 30) * 60);
-    const settings = JSON.parse(launched?.files[0]?.content ?? "{}");
-    expect(settings).toMatchObject({
-      KILN_JOB_ID: job.id,
-      GH_TOKEN: "ghp_push",
-      INFERENCE_API_KEY: "sk-endpoint",
-    });
-    expect(settings.UNRELATED).toBeUndefined();
-
-    const [environment] = fake.environments;
-    expect(environment).toMatchObject({
-      passGithub: false,
-      passSecrets: true,
-      passSandboxCredentials: false,
-      passAgentsCredentials: false,
-    });
-    expect((await message(job.id)).labels).toMatchObject({ [LAUNCHES_LABEL]: "1" });
-  });
-
-  it("starts a job in its group's environment and tells the worker that group's secrets and what they are", async () => {
-    const boat = new Boat("key", fake.fetch);
-    await setSecret(boat, "web", "production-read", "PROD_READ_DATABASE_URL", "postgres://reader:pw@db/app");
-    await setSecret(boat, "web", "production-write", "PROD_WRITE_DEPLOY_TOKEN", "never-this-one");
-    const job = await postJob(team, { ...spec, secrets: "production-read" });
-    const labels = {
-      "kiln-web-production-read": {
-        PROD_READ_DATABASE_URL: { description: "read only", savedBy: "U", savedAt: "t" },
-      },
-    };
-    await launchMachine({ ...deps, secretLabels: async () => labels }, job.message);
-    const [launched] = fake.machines;
-    expect(launched?.environment).toBe("kiln-web-production-read");
-    const settings = JSON.parse(launched?.files[0]?.content ?? "{}");
-    expect(JSON.parse(settings.KILN_SECRETS)).toEqual({
-      group: "production-read",
-      secrets: { PROD_READ_DATABASE_URL: "read only" },
-    });
-    expect(launched?.files[0]?.content).not.toContain("postgres://");
-  });
-
-  it("gives the machine an upload URL for its trajectory, good until the machine's own deadline", async () => {
-    const issued: { pathname: string; validUntil: number }[] = [];
-    const trajectoryUrl = async (pathname: string, validUntil: number) => {
-      issued.push({ pathname, validUntil });
-      return `https://blob.example/put?pathname=${pathname}`;
-    };
-    const job = await postJob(team, spec);
-    await launchMachine({ ...deps, trajectoryUrl }, job.message);
-    expect(issued).toEqual([
-      {
-        pathname: `kiln/trajectories/web/${job.id}/${new Date(now)
-          .toISOString()
-          .replace(/\.\d{3}Z$/, "Z")
-          .replaceAll(":", "-")}.tar.gz`,
-        validUntil: now + (180 + 30) * 60_000,
-      },
-    ]);
-    const settings = JSON.parse(fake.machines[0]?.files[0]?.content ?? "{}");
-    expect(settings.KILN_TRAJECTORY_URL).toBe(`https://blob.example/put?pathname=${issued[0]?.pathname}`);
-  });
-
-  it("launches without a trajectory when Blob won't presign one, and says so", async () => {
-    const job = await postJob(team, spec);
-    const { machine } = await launchMachine(
-      {
-        ...deps,
-        trajectoryUrl: async () => {
-          throw new Error("Vercel Blob: forbidden");
-        },
-      },
-      job.message,
-    );
-    expect(machine).toBeDefined();
-    expect(JSON.parse(fake.machines[0]?.files[0]?.content ?? "{}").KILN_TRAJECTORY_URL).toBeUndefined();
-    expect(events).toContainEqual({
-      event: "machines.trajectory_url_failed",
-      fields: { job: job.id, error: "Error: Vercel Blob: forbidden" },
-    });
-  });
-
-  it("gives two launches of the same job one machine", async () => {
-    const job = await postJob(team, spec);
-    await Promise.all([launchMachine(deps, job.message), launchMachine(deps, job.message)]);
-    expect(fake.machines).toHaveLength(1);
-  });
-
   it("fails a job whose harness can't run, so the thread hears why", async () => {
     const job = await postJob(team, { ...spec, harness: "opencode", model: "openai/gpt-6-luna-fast" });
     const { failed } = await launchMachine({ ...deps, config }, job.message);
@@ -560,6 +649,7 @@ describe("launchMachine", () => {
       "its worker machine failed to start 3 times; the last one said: job.claim_refused: replace it",
     );
     expect((await message(job.id)).task?.state).toBe("failed");
+    expect(fake.machines).toHaveLength(0);
   });
 
   it("gives up saying no error was logged when the last machine said nothing", async () => {
@@ -575,10 +665,336 @@ describe("launchMachine", () => {
     expect(result).toEqual({});
     expect((await message(job.id)).task?.state).toBe("ready");
     expect(events.map((e) => e.event)).toEqual(["machines.unconfigured"]);
+    expect(fake.requests).toEqual([]);
+  });
+
+  it("launches nothing, and counts no launch, when the drive can't be read", async () => {
+    const job = await postJob(team, spec);
+    const failing: MachineDeps = {
+      ...deps,
+      jobRules: async () => {
+        throw new Error("Vercel Blob: service unavailable");
+      },
+    };
+    await expect(launchMachine(failing, job.message)).rejects.toThrow(/service unavailable/);
+    expect(fake.machines).toHaveLength(0);
+    expect((await message(job.id)).labels).not.toHaveProperty(LAUNCHES_LABEL);
+  });
+
+  it("starts a job with no secrets in no environment, awake until its deadline, with its settings in a file", async () => {
+    const job = await postJob(team, spec);
+    const { machine } = await launchMachine(deps, job.message);
+    expect(machine).toMatchObject({ id: "sbx-1", job: job.id, harness: "claude", state: "running" });
+
+    const [launched] = fake.machines;
+    expect(launched).toMatchObject({
+      name: `kiln-job-claude-${job.id}`,
+      size: "default",
+      environment: undefined,
+      idle_hibernate_secs: 0,
+      hard_ttl_secs: STARTUP_GRACE_MS / 1000 + (180 + 30) * 60,
+      network_policy: {
+        outbound: "open",
+        inbound: "ring0-only",
+        allow_domains: [],
+        credentials: [],
+        budgets: [],
+        approvals: [],
+      },
+      starts: 1,
+    });
+    const create = fake.requests.find((r) => r.method === "POST" && r.path === "/sandboxes");
+    expect(create?.body).not.toHaveProperty("environment");
+    expect(create?.body).not.toHaveProperty("env_vars");
+    expect(fake.environments.size).toBe(0);
+
+    expect(launched?.files.map(({ path, mode }) => ({ path, mode }))).toEqual([
+      { path: settingsPath, mode: 0o600 },
+      { path: `${MACHINE_HOME}/.kiln/start.sh`, mode: 0o700 },
+    ]);
+    const [settings] = settingsOn(launched);
+    expect(settings).toMatchObject({
+      KILN_JOB_ID: job.id,
+      GH_TOKEN: "ghp_push",
+      INFERENCE_API_KEY: "sk-endpoint",
+      WORK_DIR: `${MACHINE_HOME}/work`,
+    });
+    expect(settings?.UNRELATED).toBeUndefined();
+    expect(launched?.files[1]?.content).toBe(startScript(everyHarness.code, "claude"));
+    expect(launched?.commands.at(-1)).toBe(
+      `nohup setsid bash ${MACHINE_HOME}/.kiln/start.sh > /dev/null 2>&1 < /dev/null &`,
+    );
+    expect(launched?.commands.some((command) => command.includes("ghp_push"))).toBe(false);
+    expect((await message(job.id)).labels).toMatchObject({ [LAUNCHES_LABEL]: "1" });
+  });
+
+  it("starts a job in its group's environment and tells the worker that group's secrets by name and description, never a value", async () => {
+    await setSecret(ring0, "web", "production-read", "PROD_READ_DATABASE_URL", "postgres://reader:pw@db/app");
+    await setSecret(ring0, "web", "production-write", "PROD_WRITE_DEPLOY_TOKEN", "never-this-one");
+    const job = await postJob(team, { ...spec, secrets: "production-read" });
+    const labels = {
+      "kiln-web-production-read": {
+        PROD_READ_DATABASE_URL: { description: "read only", savedBy: "U", savedAt: "t" },
+      },
+    };
+    await launchMachine({ ...deps, secretLabels: async () => labels }, job.message);
+    const [launched] = fake.machines;
+    expect(launched?.environment).toBe("kiln-web-production-read");
+    expect(launched?.env).toEqual({ PROD_READ_DATABASE_URL: "postgres://reader:pw@db/app" });
+    const [settings] = settingsOn(launched);
+    expect(JSON.parse(settings?.KILN_SECRETS ?? "{}")).toEqual({
+      group: "production-read",
+      secrets: { PROD_READ_DATABASE_URL: "read only" },
+    });
+    const toMachines = JSON.stringify(fake.requests.filter((r) => r.path.startsWith("/sandboxes")));
+    expect(toMachines).not.toContain("postgres://");
+    expect(toMachines).not.toContain("never-this-one");
+  });
+
+  it("launches a job whose group holds nothing yet in no environment, and writes none", async () => {
+    const job = await postJob(team, { ...spec, secrets: "staging" });
+    await launchMachine(deps, job.message);
+    expect(fake.environments.size).toBe(0);
+    expect(fake.requests.filter((r) => r.method === "PUT" && r.path.startsWith("/environments"))).toEqual([]);
+    expect(fake.machines[0]?.environment).toBeUndefined();
+    expect(settingsOn(fake.machines[0])[0]).not.toHaveProperty("KILN_SECRETS");
+    expect(events.find((e) => e.event === "machines.launched")?.fields).toMatchObject({
+      environment: null,
+      secrets: [],
+    });
+  });
+
+  it("gives the machine an upload URL for its trajectory, good until the machine's own deadline", async () => {
+    const issued: { pathname: string; validUntil: number }[] = [];
+    const trajectoryUrl = async (pathname: string, validUntil: number) => {
+      issued.push({ pathname, validUntil });
+      return `https://blob.example/put?pathname=${pathname}`;
+    };
+    const job = await postJob(team, spec);
+    await launchMachine({ ...deps, trajectoryUrl }, job.message);
+    expect(issued).toEqual([
+      {
+        pathname: `kiln/trajectories/web/${job.id}/${new Date(now)
+          .toISOString()
+          .replace(/\.\d{3}Z$/, "Z")
+          .replaceAll(":", "-")}.tar.gz`,
+        validUntil: now + STARTUP_GRACE_MS + (180 + 30) * 60_000,
+      },
+    ]);
+    expect(settingsOn(fake.machines[0])[0]?.KILN_TRAJECTORY_URL).toBe(
+      `https://blob.example/put?pathname=${issued[0]?.pathname}`,
+    );
+  });
+
+  it("launches without a trajectory when Blob won't presign one, and says so", async () => {
+    const job = await postJob(team, spec);
+    const { machine } = await launchMachine(
+      {
+        ...deps,
+        trajectoryUrl: async () => {
+          throw new Error("Vercel Blob: forbidden");
+        },
+      },
+      job.message,
+    );
+    expect(machine).toBeDefined();
+    expect(settingsOn(fake.machines[0])[0]?.KILN_TRAJECTORY_URL).toBeUndefined();
+    expect(events).toContainEqual({
+      event: "machines.trajectory_url_failed",
+      fields: { job: job.id, error: "Error: Vercel Blob: forbidden" },
+    });
+  });
+
+  it("sends no rules setting when the drive has none", async () => {
+    const job = await postJob(team, spec);
+    await launchMachine({ ...deps, jobRules: async () => "" }, job.message);
+    expect(settingsOn(fake.machines[0])[0]).not.toHaveProperty("KILN_JOB_RULES");
+  });
+});
+
+describe("two machines named for one job", () => {
+  it("leaves one machine and one worker when two launches race", async () => {
+    const job = await postJob(team, spec);
+    await Promise.all([launchMachine(deps, job.message), launchMachine(deps, job.message)]);
+    expect(fake.machines).toHaveLength(1);
+    expect(fake.machines[0]?.starts).toBe(1);
+  });
+
+  it("keeps the earliest for a launch that finds one already there: its own is deleted and no second worker starts", async () => {
+    const job = await postJob(team, spec);
+    const first = await launchMachine(deps, job.message);
+    now += 1_000;
+    const second = await launchMachine(deps, await message(job.id));
+    expect(first.machine?.id).toBe("sbx-1");
+    expect(second.machine?.id).toBe("sbx-1");
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-1"]);
+    expect(fake.machine("sbx-1").starts).toBe(1);
+    expect(settingsOn(fake.machine("sbx-1"))).toHaveLength(1);
+    expect(events).toContainEqual({
+      event: "machines.duplicate_deleted",
+      fields: { job: job.id, machine: "sbx-2", kept: "sbx-1" },
+    });
+  });
+
+  it("are brought back to the earliest by the next reconcile, which starts nothing again", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    now += 1_000;
+    await ring0.createSandbox({ name: machineName("claude", job.id) });
+    const result = await reconcileMachines(deps);
+    expect(result.deleted).toEqual([
+      { machine: "sbx-2", job: job.id, why: "an earlier machine has its job" },
+    ]);
+    expect(result.launched).toEqual([]);
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-1"]);
+    expect(fake.machine("sbx-1").starts).toBe(1);
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBeUndefined();
+  });
+
+  it("give the job to the later one when ring0 stopped the earliest", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    fake.machine("sbx-1").state = "stopped";
+    now += 1_000;
+    await ring0.createSandbox({ name: machineName("claude", job.id) });
+    const result = await reconcileMachines(deps);
+    expect(result.deleted).toEqual([{ machine: "sbx-1", job: job.id, why: "ring0 reports it as stopped" }]);
+    expect(result.launched).toEqual([]);
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-2"]);
+    expect(fake.machine("sbx-2").starts).toBe(1);
+  });
+});
+
+/** A ring0 client whose next file write fails, once, when armed: a worker start that breaks after its marker. */
+function flakyWrites() {
+  const state = { armed: false };
+  const fetchFn: typeof fetch = async (input, init) => {
+    if (state.armed && init?.method === "PUT" && String(input).endsWith("/files")) {
+      state.armed = false;
+      return Response.json({ error: "internal", message: "disk full" }, { status: 500 });
+    }
+    return fake.fetch(input, init);
+  };
+  return { state, ring0: createRing0Client({ apiKey: "ring0_test", fetch: fetchFn, retryAttempts: 1 }) };
+}
+
+describe("starting a machine's worker", () => {
+  it("gives its marker back when the start fails, so the next reconcile starts the worker on the same machine", async () => {
+    const flaky = flakyWrites();
+    const job = await postJob(team, spec);
+    flaky.state.armed = true;
+    const first = await reconcileMachines({ ...deps, ring0: flaky.ring0 });
+    expect(first).toMatchObject({ launched: [], waiting: [job.id], failed: [] });
+    const machine = fake.machine("sbx-1");
+    expect(machine.starts).toBe(0);
+    expect(machine.folders.size).toBe(0);
+    expect(machine.commands.at(-1)).toBe(`rmdir ${START_MARKER}1`);
+    expect(events.find((e) => e.event === "machines.launch_failed")?.fields).toMatchObject({
+      job: job.id,
+      error: expect.stringContaining("disk full"),
+    });
+
+    const second = await reconcileMachines({ ...deps, ring0: flaky.ring0 });
+    expect(second).toMatchObject({ launched: [], waiting: [], deleted: [] });
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-1"]);
+    expect(machine.starts).toBe(1);
+    expect(events.map((e) => e.event)).toContain("machines.worker_started");
+    expect((await message(job.id)).labels[LAUNCHES_LABEL]).toBe("1");
+  });
+
+  it("happens once, however many reconciles find its job still unclaimed", async () => {
+    await postJob(team, spec);
+    await reconcileMachines(deps);
+    await reconcileMachines(deps);
+    await reconcileMachines(deps);
+    const machine = fake.machine("sbx-1");
+    expect(machine.starts).toBe(1);
+    expect(settingsOn(machine)).toHaveLength(1);
+    expect([...machine.folders]).toEqual([`${START_MARKER}1`]);
+    expect(events.filter((e) => e.event === "machines.worker_started")).toHaveLength(1);
   });
 });
 
 describe("reconcileMachines", () => {
+  it("launches nothing for a job someone other than the agent posted", async () => {
+    await postJob(team.as("intruder"), spec);
+    const result = await reconcileMachines(deps);
+    expect(result).toEqual({
+      launched: [],
+      resumed: [],
+      hibernated: [],
+      deleted: [],
+      failed: [],
+      waiting: [],
+      inferenceHeld: false,
+      tokenHeld: false,
+    });
+    expect(fake.machines).toHaveLength(0);
+  });
+
+  it("leaves a job ready when ring0 has no room for its machine, counting no launch and no failed start, and launches it the next minute", async () => {
+    const job = await postJob(team, spec);
+    fake.refuseCreate = { status: 429, error: "resource_exhausted" };
+    const refused = await reconcileMachines(deps);
+    expect(refused).toMatchObject({ launched: [], waiting: [job.id], failed: [] });
+    expect(fake.machines).toHaveLength(0);
+    expect(events.find((e) => e.event === "machines.capacity_refused")?.fields).toMatchObject({
+      job: job.id,
+      error: expect.stringContaining("429 resource_exhausted"),
+    });
+    expect(events.map((e) => e.event)).not.toContain("machines.launch_failed");
+    const held = await message(job.id);
+    expect(held.labels[FAILED_STARTS_LABEL]).toBeUndefined();
+    expect(held.labels).not.toHaveProperty(LAUNCHES_LABEL);
+    expect(held.task?.state).toBe("ready");
+
+    expect((await reconcileMachines(deps)).launched).toEqual([job.id]);
+    expect(fake.machines).toHaveLength(1);
+    expect((await message(job.id)).labels[LAUNCHES_LABEL]).toBe("1");
+  });
+
+  it("asks ring0 for nothing more in a pass once it has no room, and launches every job the next minute", async () => {
+    const first = await postJob(team, spec);
+    const second = await postJob(team, { ...spec, title: "Snow again" });
+    fake.refuseCreate = { status: 429, error: "resource_exhausted" };
+    const refused = await reconcileMachines(deps);
+    expect(refused).toMatchObject({ launched: [], waiting: [first.id, second.id], failed: [] });
+    expect(fake.requests.filter((r) => r.method === "POST" && r.path === "/sandboxes")).toHaveLength(1);
+    expect(events.filter((e) => e.event === "machines.capacity_refused")).toHaveLength(1);
+    expect(fake.machines).toHaveLength(0);
+
+    expect((await reconcileMachines(deps)).launched).toEqual([first.id, second.id]);
+  });
+
+  it("keeps launching the other jobs after a create that failed for another reason", async () => {
+    const first = await postJob(team, spec);
+    const second = await postJob(team, { ...spec, title: "Snow again" });
+    fake.refuseCreate = { status: 500, error: "internal" };
+    const result = await reconcileMachines(deps);
+    expect(result).toMatchObject({ launched: [second.id], waiting: [first.id], failed: [] });
+    expect(events.find((e) => e.event === "machines.launch_failed")?.fields).toMatchObject({
+      job: first.id,
+      error: expect.stringContaining("500 internal"),
+    });
+    expect(events.map((e) => e.event)).not.toContain("machines.capacity_refused");
+  });
+
+  it("never touches a microVM that isn't a job machine, whatever its state", async () => {
+    fake.others = [
+      { id: "sbx-agent", name: "eve-sbx-ring0-thread", state: "running", created_at: iso(now) },
+      { id: "sbx-runner", name: "ring0-runner-7", state: "stopped", created_at: iso(now) },
+      { id: "sbx-unnamed", state: "error", created_at: iso(now) },
+      { id: "sbx-near", name: "kiln-job-", state: "hibernated", created_at: iso(now) },
+    ];
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await runUntil(job.id, (claim) => claim.complete("done"));
+    const result = await reconcileMachines(deps);
+    expect(result.deleted.map((d) => d.machine)).toEqual(["sbx-1"]);
+    expect(await discardKeptMachine(deps, job.id)).toBe(false);
+    expect(fake.requests.filter((r) => /sbx-(agent|runner|unnamed|near)/.test(r.path))).toEqual([]);
+  });
+
   it("starts a priority job before older queued jobs, and a job moved up later the same way", async () => {
     const limit = maxRunningJobs;
     const queued = [];
@@ -591,7 +1007,7 @@ describe("reconcileMachines", () => {
 
     const moved = queued.at(-1);
     await prioritizeJob(team, moved?.id ?? "");
-    const done = fake.machines.find((machine) => machine.labels.job === urgent.id);
+    const done = machineFor(urgent.id);
     if (done) fake.machines.splice(fake.machines.indexOf(done), 1);
     const claim = await team.tasks.claim(urgent.id, { lease: 60 });
     await claim.complete("done");
@@ -622,6 +1038,7 @@ describe("reconcileMachines", () => {
     expect(result.launched.sort()).toEqual([...claude, research].map((job) => job.id).sort());
     expect(result.waiting).toEqual([overClaude.id, overOther.id]);
     expect(fake.machines).toHaveLength(maxRunningJobs);
+    expect(machineFor(research.id)?.name).toBe(`kiln-job-opencode-${research.id}`);
 
     const again = await reconcileMachines(deps);
     expect(again.launched).toEqual([]);
@@ -633,30 +1050,14 @@ describe("reconcileMachines", () => {
     const second = await postJob(team, { ...spec, title: "Fix" }, [], { needs: [first.id] });
     const before = await reconcileMachines(deps);
     expect(before.launched).toEqual([first.id]);
-    expect(fake.machines.map((m) => m.labels.job)).toEqual([first.id]);
+    expect(jobsWithMachines()).toEqual([first.id]);
 
     const claim = await team.as("claude").tasks.claim(first.id, { lease: 60 });
     await claim.complete("Found root cause");
 
     const after = await reconcileMachines(deps);
     expect(after.launched).toEqual([second.id]);
-    expect(fake.machines.map((m) => m.labels.job)).toEqual([second.id]);
-  });
-
-  it("launches nothing for a job someone other than the agent posted", async () => {
-    await postJob(team.as("intruder"), spec);
-    const result = await reconcileMachines(deps);
-    expect(result).toEqual({
-      launched: [],
-      resumed: [],
-      stopped: [],
-      deleted: [],
-      failed: [],
-      waiting: [],
-      inferenceHeld: false,
-      tokenHeld: false,
-    });
-    expect(fake.machines).toHaveLength(0);
+    expect(jobsWithMachines()).toEqual([second.id]);
   });
 
   it("deletes the machine once its job is over, and starts the next job", async () => {
@@ -664,14 +1065,14 @@ describe("reconcileMachines", () => {
     for (let i = 1; i < maxRunningJobs; i++) await postJob(team, { ...spec, title: `Snow ${i}` });
     const next = await postJob(team, { ...spec, title: "Most snow" });
     await reconcileMachines(deps);
-    const machine = fake.machines.find((m) => m.labels.job === first.id)?.id;
+    const machine = machineFor(first.id)?.id;
     const claim = await team.as("claude").tasks.claim(first.id, { lease: 60 });
     await claim.complete("done");
 
     const result = await reconcileMachines(deps);
     expect(result.deleted).toEqual([{ machine, job: first.id, why: "its job is over" }]);
     expect(result.launched).toEqual([next.id]);
-    expect(fake.machines.map((m) => m.labels.job)).not.toContain(first.id);
+    expect(jobsWithMachines()).not.toContain(first.id);
   });
 
   it("deletes the machine of a job waiting for an answer, and of a canceled job", async () => {
@@ -695,16 +1096,26 @@ describe("reconcileMachines", () => {
     expect(fake.machines).toHaveLength(0);
   });
 
+  it("deletes the machine of a job paused for secrets, which only a new machine would have", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await runUntil(job.id, (claim) => claim.block("Set LINEAR_API_KEY for web.", { kind: "needs_secret" }));
+    const result = await reconcileMachines(deps);
+    expect(result.deleted[0]?.why).toBe("its job is waiting for an answer");
+    expect(result.hibernated).toEqual([]);
+    expect(fake.machines).toHaveLength(0);
+  });
+
   it("replaces a machine whose worker never claimed the job, counting the failed start", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
     now += STARTUP_GRACE_MS + 1;
     const result = await reconcileMachines(deps);
     expect(result.deleted).toEqual([
-      { machine: "bx_2", job: job.id, why: "its worker never claimed the job" },
+      { machine: "sbx-1", job: job.id, why: "its worker never claimed the job" },
     ]);
     expect(result.launched).toEqual([job.id]);
-    expect(fake.machines.map((m) => m.id)).toEqual(["bx_3"]);
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-2"]);
     expect((await message(job.id)).labels).toMatchObject({
       [LAUNCHES_LABEL]: "2",
       [FAILED_STARTS_LABEL]: "1",
@@ -718,10 +1129,8 @@ describe("reconcileMachines", () => {
     let result: Awaited<ReturnType<typeof reconcileMachines>> | undefined;
     for (let start = 1; start <= MAX_FAILED_STARTS; start++) {
       const [machine] = fake.machines;
-      if (machine) {
-        machine.state = "idle";
+      if (machine)
         machine.log = JSON.stringify({ at: "t", event: "job.claim_refused", fix: `replace it ${start}` });
-      }
       now += STARTUP_GRACE_MS + 1;
       result = await reconcileMachines(deps);
     }
@@ -743,20 +1152,17 @@ describe("reconcileMachines", () => {
   it("records the worker's last error from its log before deleting a machine that never claimed the job", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
-    const [machine] = fake.machines;
-    if (machine) machine.state = "idle";
-    if (machine)
-      machine.log = [
-        "npm warn install-scripts 1 package has install scripts",
-        JSON.stringify({ at: "t", event: "worker.ready", task: job.id }),
-        JSON.stringify({
-          at: "t",
-          event: "job.claim_refused",
-          error: "Not authorized",
-          fix: "replace WORKER_BOARD_TOKEN",
-        }),
-        JSON.stringify({ at: "t", event: "worker.done", task: job.id }),
-      ].join("\n");
+    fake.machine("sbx-1").log = [
+      "npm warn install-scripts 1 package has install scripts",
+      JSON.stringify({ at: "t", event: "worker.ready", task: job.id }),
+      JSON.stringify({
+        at: "t",
+        event: "job.claim_refused",
+        error: "Not authorized",
+        fix: "replace WORKER_BOARD_TOKEN",
+      }),
+      JSON.stringify({ at: "t", event: "worker.done", task: job.id }),
+    ].join("\n");
     now += STARTUP_GRACE_MS + 1;
     await reconcileMachines(deps);
     expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBe(
@@ -764,18 +1170,34 @@ describe("reconcileMachines", () => {
     );
     expect(events).toContainEqual({
       event: "machines.start_failed",
-      fields: { job: job.id, machine: "bx_2", error: "job.claim_refused: replace WORKER_BOARD_TOKEN" },
+      fields: { job: job.id, machine: "sbx-1", error: "job.claim_refused: replace WORKER_BOARD_TOKEN" },
     });
   });
 
-  it("replaces a machine whose setup failed", async () => {
+  it("replaces a machine whose start script failed at once, counting the failed start with the command that failed", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
-    const [machine] = fake.machines;
-    if (machine) Object.assign(machine, { setupStatus: "failed", setupError: "curl: (22) 404" });
+    fake.machine("sbx-1").setupFailed = "curl -fsSL 'https://codeload.github.com/acme/kiln/tar.gz/abc123'";
     const result = await reconcileMachines(deps);
-    expect(result.deleted[0]?.why).toBe("setup failed: curl: (22) 404");
+    const why = "setup failed: curl -fsSL 'https://codeload.github.com/acme/kiln/tar.gz/abc123'";
+    expect(result.deleted).toEqual([{ machine: "sbx-1", job: job.id, why }]);
     expect(result.launched).toEqual([job.id]);
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-2"]);
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBe(`1: ${why}`);
+    expect(events).toContainEqual({
+      event: "machines.start_failed",
+      fields: { job: job.id, machine: "sbx-1", error: why },
+    });
+  });
+
+  it("cuts a long failing command to what a label holds", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    fake.machine("sbx-1").setupFailed = `apt-get install ${"x".repeat(400)}`;
+    await reconcileMachines(deps);
+    const label = (await message(job.id)).labels[FAILED_STARTS_LABEL] ?? "";
+    expect(label).toMatch(/^1: setup failed: apt-get install x+…$/);
+    expect(Buffer.byteLength(label)).toBeLessThanOrEqual(256);
   });
 
   it("leaves a running job's machine alone", async () => {
@@ -789,14 +1211,238 @@ describe("reconcileMachines", () => {
   });
 });
 
-const iso = (ms: number) => new Date(ms).toISOString();
-const asker = {
-  authenticator: "slack-webhook",
-  principalType: "user",
-  principalId: "slack:T1:U1",
-  issuer: "slack:T1",
-  userId: "U1",
-} as const;
+describe("a running job's machine and ring0's deadline", () => {
+  const minutes = 60_000;
+  const run = (180 + 30) * 60;
+  const patches = () => fake.requests.filter((request) => request.method === "PATCH");
+
+  it("is left running, and still counted, when ring0 refuses to move its deadline", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await team.as("claude").tasks.claim(job.id, { lease: 300 });
+    now += 31 * minutes;
+    const refusing = createRing0Client({
+      apiKey: "ring0_test",
+      retryAttempts: 1,
+      fetch: async (input, init) =>
+        init?.method === "PATCH"
+          ? Response.json({ error: "node_unavailable", message: "no node" }, { status: 503 })
+          : fake.fetch(input, init),
+    });
+    const queued = [];
+    for (let i = 1; i < maxRunningJobs + 1; i++)
+      queued.push(await postJob(team, { ...spec, title: `Snow ${i}` }));
+    const result = await reconcileMachines({ ...deps, ring0: refusing });
+    expect(result.deleted).toEqual([]);
+    expect(result.launched).toHaveLength(maxRunningJobs - 1);
+    expect(fake.machine("sbx-1")).toMatchObject({ state: "running", hard_ttl_secs: 30 * 60 + run });
+    expect(events.find((e) => e.event === "machines.action_failed")?.fields).toMatchObject({
+      machine: "sbx-1",
+      act: "keep",
+      error: expect.stringContaining("503 node_unavailable"),
+    });
+    expect(events.map((e) => e.event)).not.toContain("machines.deadline_extended");
+  });
+
+  it("moves to an hour past a run's life once the machine has less than a run's life left, and says so", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    const created = now;
+    await team.as("claude").tasks.claim(job.id, { lease: 300 });
+
+    now += 30 * minutes;
+    await reconcileMachines(deps);
+    expect(patches()).toEqual([]);
+
+    now += minutes;
+    await reconcileMachines(deps);
+    const life = 31 * 60 + run + 60 * 60;
+    expect(fake.machine("sbx-1").hard_ttl_secs).toBe(life);
+    expect(events.filter((e) => e.event === "machines.deadline_extended").map((e) => e.fields)).toEqual([
+      { job: job.id, machine: "sbx-1", until: iso(created + life * 1000) },
+    ]);
+
+    now += 59 * minutes;
+    await reconcileMachines(deps);
+    expect(patches()).toHaveLength(1);
+    now += 2 * minutes;
+    await reconcileMachines(deps);
+    expect(patches()).toHaveLength(2);
+    expect(fake.machine("sbx-1").hard_ttl_secs).toBe(92 * 60 + run + 60 * 60);
+  });
+
+  it("stays where it is for a machine whose job isn't running on it", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    now += 100 * minutes;
+    await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+      [ANSWER_WAIT_LABEL]: iso(now + 5 * minutes),
+    });
+    const result = await reconcileMachines(deps);
+    expect(result).toMatchObject({ hibernated: [], deleted: [] });
+    expect(fake.machine("sbx-1").state).toBe("running");
+    expect(patches()).toEqual([]);
+  });
+});
+
+describe("a machine ring0 lists and answers node_not_found for", () => {
+  it("stays the job's, so no second machine is made for it, and each refusal is logged", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    fake.lost.add("sbx-1");
+    const result = await reconcileMachines(deps);
+    expect(result).toMatchObject({ launched: [], deleted: [] });
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-1"]);
+    expect(
+      fake.requests.filter((request) => request.method === "POST" && request.path === "/sandboxes"),
+    ).toHaveLength(1);
+    expect(events.find((e) => e.event === "machines.action_failed")?.fields).toMatchObject({
+      machine: "sbx-1",
+      act: "start",
+      error: expect.stringContaining("404 node_not_found"),
+    });
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBeUndefined();
+  });
+
+  it("is replaced once its start has taken too long, counted as a failed start", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    fake.lost.add("sbx-1");
+    now += STARTUP_GRACE_MS + 1;
+    const result = await reconcileMachines(deps);
+    expect(result.deleted).toEqual([
+      { machine: "sbx-1", job: job.id, why: "its worker never claimed the job" },
+    ]);
+    expect(result.launched).toEqual([job.id]);
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-2"]);
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBe("1");
+  });
+});
+
+describe("a machine ring0 stopped, or that broke", () => {
+  it("is deleted and counted as a failed start when its job never started, then replaced", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    fake.machine("sbx-1").state = "error";
+    const result = await reconcileMachines(deps);
+    expect(result.deleted).toEqual([{ machine: "sbx-1", job: job.id, why: "ring0 reports it as error" }]);
+    expect(result.launched).toEqual([job.id]);
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBe("1");
+  });
+
+  it("is deleted without counting a failed start when its job was running on it", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await team.as("claude").tasks.claim(job.id, { lease: 300 });
+    fake.machine("sbx-1").state = "stopped";
+    const result = await reconcileMachines(deps);
+    expect(result.deleted).toEqual([{ machine: "sbx-1", job: job.id, why: "ring0 reports it as stopped" }]);
+    expect(result.launched).toEqual([]);
+    expect(fake.machines).toHaveLength(0);
+    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBeUndefined();
+  });
+
+  it("takes a failed job's kept work with it, so a retry starts over", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await runUntil(job.id, (claim) => claim.fail("boom"), { [RESUME_LABEL]: "ses-1" });
+    expect((await reconcileMachines(deps)).hibernated).toHaveLength(1);
+    fake.machine("sbx-1").state = "stopped";
+    const result = await reconcileMachines(deps);
+    expect(result.deleted).toEqual([{ machine: "sbx-1", job: job.id, why: "ring0 reports it as stopped" }]);
+    const labels = (await message(job.id)).labels;
+    expect(labels).not.toHaveProperty(RESUME_LABEL);
+    expect(labels).not.toHaveProperty(KEPT_UNTIL_LABEL);
+    expect(labels).not.toHaveProperty(FAILED_STARTS_LABEL);
+  });
+
+  it("clears a job's kept-work labels when ring0 says its machine is already gone", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await runUntil(job.id, (claim) => claim.fail("boom"), { [RESUME_LABEL]: "ses-1" });
+    await reconcileMachines(deps);
+    fake.machine("sbx-1").state = "stopped";
+    const vanishing: typeof fake.fetch = async (input, init) => {
+      if (init?.method === "DELETE" && String(input).endsWith("/sandboxes/sbx-1"))
+        fake.machines = fake.machines.filter((machine) => machine.id !== "sbx-1");
+      return fake.fetch(input, init);
+    };
+    const gone = createRing0Client({ apiKey: "ring0_test", fetch: vanishing, retryAttempts: 1 });
+    const result = await reconcileMachines({ ...deps, ring0: gone });
+    expect(result.deleted).toEqual([{ machine: "sbx-1", job: job.id, why: "ring0 reports it as stopped" }]);
+    expect(events.map((e) => e.event)).not.toContain("machines.action_failed");
+    const labels = (await message(job.id)).labels;
+    expect(labels).not.toHaveProperty(RESUME_LABEL);
+    expect(labels).not.toHaveProperty(KEPT_UNTIL_LABEL);
+  });
+});
+
+describe("a job labeled with kept work that no machine holds", () => {
+  it("starts over on a fresh machine without the labels, which is left to finish its start", async () => {
+    const job = await postJob(team, spec);
+    await team.label(job.id, {
+      set: {
+        [RESUME_LABEL]: "ses-gone",
+        [KEPT_UNTIL_LABEL]: iso(now + 60_000),
+        [RESUMED_AT_LABEL]: iso(now - 60_000),
+      },
+    });
+    const first = await reconcileMachines(deps);
+    expect(first).toMatchObject({ launched: [job.id], resumed: [], hibernated: [] });
+    const labels = (await message(job.id)).labels;
+    for (const label of [RESUME_LABEL, KEPT_UNTIL_LABEL, RESUMED_AT_LABEL])
+      expect(labels).not.toHaveProperty(label);
+    expect(labels[LAUNCHES_LABEL]).toBe("1");
+
+    now += 60_000;
+    const next = await reconcileMachines(deps);
+    expect(next).toMatchObject({ launched: [], resumed: [], hibernated: [], deleted: [] });
+    expect(fake.machine("sbx-1")).toMatchObject({ state: "running", wakes: 0, starts: 1 });
+  });
+});
+
+describe("a board that can't be asked about a machine's job", () => {
+  const down = (board: Board): Board =>
+    new Proxy(board, {
+      get(target, prop, receiver) {
+        if (prop === "thread")
+          return async () => {
+            throw new Error("fetch failed");
+          };
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+  it("leaves a failed job's kept machine and its labels alone, and says so", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await runUntil(job.id, (claim) => claim.fail("boom"), { [RESUME_LABEL]: "ses-1" });
+    await reconcileMachines(deps);
+    expect(fake.machine("sbx-1").state).toBe("hibernated");
+
+    const result = await reconcileMachines({ ...deps, team: down(team) });
+    expect(result).toMatchObject({ deleted: [], hibernated: [], resumed: [], launched: [] });
+    expect(fake.machine("sbx-1").state).toBe("hibernated");
+    expect((await message(job.id)).labels[RESUME_LABEL]).toBe("ses-1");
+    expect(events.find((e) => e.event === "machines.job_unreadable")?.fields).toMatchObject({
+      machine: "sbx-1",
+      job: job.id,
+      error: expect.stringContaining("fetch failed"),
+    });
+  });
+
+  it("deletes a machine whose job the board says it never had", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    fake.machine("sbx-1").name = "kiln-job-claude-msg_00000000-0000-4000-8000-000000000000_1";
+    await runUntil(job.id, (claim) => claim.complete("done"));
+    const result = await reconcileMachines(deps);
+    expect(result.deleted).toEqual([
+      { machine: "sbx-1", job: "msg_00000000-0000-4000-8000-000000000000_1", why: "its job is over" },
+    ]);
+  });
+});
 
 /** Runs a job on its machine until the worker settles it the way `settle` says, as a worker does. */
 async function runUntil(
@@ -809,7 +1455,7 @@ async function runUntil(
   await settle(claim);
 }
 
-describe("keeping a job's work on its stopped machine", () => {
+describe("keeping a job's work on its hibernated machine", () => {
   it("keeps the machine of a job waiting for an answer running, holding its slot, until the wait runs out", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
@@ -823,16 +1469,17 @@ describe("keeping a job's work on its stopped machine", () => {
       queued.push(await postJob(team, { ...spec, title: `Snow ${i}` }));
 
     const waiting = await reconcileMachines(deps);
-    expect(waiting.stopped).toEqual([]);
+    expect(waiting.hibernated).toEqual([]);
     expect(waiting.deleted).toEqual([]);
-    expect(machine?.state).not.toBe("archived");
+    expect(machine?.state).toBe("running");
     expect(waiting.launched).toHaveLength(maxRunningJobs - 1);
 
     now += 5 * 60_000 + 1;
     const over = await reconcileMachines(deps);
-    expect(over.stopped).toEqual([
+    expect(over.hibernated).toEqual([
       { machine: machine?.id, job: job.id, why: "its job is paused; its work is kept" },
     ]);
+    expect(machine?.state).toBe("hibernated");
   });
 
   it("leaves a machine whose worker is taking back its answered job alone while the wait lasts", async () => {
@@ -845,13 +1492,14 @@ describe("keeping a job's work on its stopped machine", () => {
     await team.tasks.unblock(job.id);
     now += STARTUP_GRACE_MS + 1;
     const result = await reconcileMachines(deps);
-    expect(result).toMatchObject({ stopped: [], deleted: [], launched: [], resumed: [] });
+    expect(result).toMatchObject({ hibernated: [], deleted: [], launched: [], resumed: [] });
+    expect(fake.machine("sbx-1").starts).toBe(1);
   });
 
-  it("stops, never deletes, a running machine holding the work of a job answered after its worker stopped waiting", async () => {
+  it("continues a job answered after its worker stopped waiting on the machine holding its work: never deleted, no second machine", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
-    const machine = fake.machines[0];
+    const machine = fake.machine("sbx-1");
     await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
       [RESUME_LABEL]: "ses-1",
     });
@@ -859,30 +1507,135 @@ describe("keeping a job's work on its stopped machine", () => {
     now += STARTUP_GRACE_MS + 1;
     const ready = await reconcileMachines(deps);
     expect(ready.deleted).toEqual([]);
-    expect(ready.stopped).toEqual([
-      { machine: machine?.id, job: job.id, why: "its job is ready again; its work is kept to resume" },
+    expect(ready.launched).toEqual([]);
+    expect(ready.hibernated).toEqual([
+      { machine: "sbx-1", job: job.id, why: "its job is ready again; its work is kept to resume" },
     ]);
-    expect((await message(job.id)).labels[FAILED_STARTS_LABEL]).toBeUndefined();
+    expect(ready.resumed).toEqual([job.id]);
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-1"]);
+    expect(machine).toMatchObject({ state: "running", wakes: 1, starts: 2 });
+    expect([...machine.folders]).toEqual([`${START_MARKER}1`, `${START_MARKER}2`]);
+    expect(events.map((e) => e.event)).not.toContain("machines.launch_failed");
+    const labels = (await message(job.id)).labels;
+    expect(labels).toMatchObject({ [LAUNCHES_LABEL]: "1", [RESUMED_AT_LABEL]: iso(now) });
+    expect(labels[FAILED_STARTS_LABEL]).toBeUndefined();
+
     const next = await reconcileMachines(deps);
-    expect(next.resumed).toEqual([job.id]);
+    expect(next).toMatchObject({ hibernated: [], deleted: [], launched: [], resumed: [] });
+    expect(machine.starts).toBe(2);
   });
 
-  it("stops the machine of a job paused with its work, and resumes it, worker and all, once answered", async () => {
+  it("leaves a hibernated machine and its work alone when ring0 has no room to wake it, launches nothing else that pass, and wakes it the next minute", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
-    const machine = fake.machines[0];
+    const machine = fake.machine("sbx-1");
+    await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await reconcileMachines(deps);
+    expect(machine.state).toBe("hibernated");
+
+    await team.tasks.unblock(job.id);
+    const queued = await postJob(team, { ...spec, title: "Snow again" });
+    fake.refuseWake = { status: 429, error: "resource_exhausted" };
+    const refused = await reconcileMachines(deps);
+    expect(refused).toMatchObject({ resumed: [], launched: [], deleted: [], waiting: [job.id, queued.id] });
+    expect(machine).toMatchObject({ state: "hibernated", wakes: 0, starts: 1 });
+    expect(fake.machines).toHaveLength(1);
+    expect((await message(job.id)).labels[RESUME_LABEL]).toBe("ses-1");
+    expect(events.find((e) => e.event === "machines.capacity_refused")?.fields).toMatchObject({
+      job: job.id,
+      error: expect.stringContaining("429 resource_exhausted"),
+    });
+    expect(events.map((e) => e.event)).not.toContain("machines.resume_failed");
+
+    const next = await reconcileMachines(deps);
+    expect(next).toMatchObject({ resumed: [job.id], launched: [queued.id] });
+    expect(machine).toMatchObject({ state: "running", wakes: 1, starts: 2 });
+  });
+
+  it("starts one worker when two passes wake the same machine at once", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    const machine = fake.machine("sbx-1");
+    await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await reconcileMachines(deps);
+    expect(machine.state).toBe("hibernated");
+    await team.tasks.unblock(job.id);
+
+    const [first, second] = await Promise.all([
+      reconcileMachines(deps),
+      reconcileMachines({ ...deps, now: () => now + 7 }),
+    ]);
+    expect(first.resumed).toEqual([job.id]);
+    expect(second.resumed).toEqual([job.id]);
+    expect(machine).toMatchObject({ state: "running", wakes: 1, starts: 2 });
+    expect([...machine.folders]).toEqual([`${START_MARKER}1`, `${START_MARKER}2`]);
+    expect(events.filter((e) => e.event === "machines.worker_started")).toHaveLength(2);
+  });
+
+  it("starts the worker on a machine that woke by booting from its disk, which ring0 counts from 1 again", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    const machine = fake.machine("sbx-1");
+    await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await reconcileMachines(deps);
+    expect([...machine.folders]).toEqual([`${START_MARKER}1`]);
+    fake.bootsFromDisk.add("sbx-1");
+    await team.tasks.unblock(job.id);
+
+    expect((await reconcileMachines(deps)).resumed).toEqual([job.id]);
+    expect(machine).toMatchObject({ state: "running", wakes: 0, starts: 2 });
+    expect([...machine.folders]).toEqual([`${START_MARKER}1`]);
+    expect(events.filter((e) => e.event === "machines.worker_started")).toHaveLength(2);
+  });
+
+  it("leaves a machine and its kept work alone when ring0 answers its wake with a conflict", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    const machine = fake.machine("sbx-1");
+    await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await reconcileMachines(deps);
+    await team.tasks.unblock(job.id);
+
+    fake.refuseWake = { status: 409, error: "failed_precondition" };
+    const refused = await reconcileMachines(deps);
+    expect(refused).toMatchObject({ resumed: [], deleted: [], waiting: [job.id] });
+    expect(fake.machines.map((m) => m.id)).toEqual(["sbx-1"]);
+    expect(machine.state).toBe("hibernated");
+    expect((await message(job.id)).labels[RESUME_LABEL]).toBe("ses-1");
+    expect(events.map((e) => e.event)).not.toContain("machines.resume_failed");
+    expect(events.find((e) => e.event === "machines.launch_failed")?.fields).toMatchObject({
+      job: job.id,
+      error: expect.stringContaining("409 failed_precondition"),
+    });
+
+    expect((await reconcileMachines(deps)).resumed).toEqual([job.id]);
+    expect(machine).toMatchObject({ state: "running", wakes: 1, starts: 2 });
+  });
+
+  it("hibernates the machine of a job paused with its work, and wakes it with a fresh deadline and a worker once answered", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    const machine = fake.machine("sbx-1");
     await runUntil(job.id, (claim) => claim.block("which shade of white?", { kind: "needs_input" }), {
       [RESUME_LABEL]: "ses-1",
     });
 
     const paused = await reconcileMachines(deps);
-    expect(paused.stopped).toEqual([
-      { machine: machine?.id, job: job.id, why: "its job is paused; its work is kept" },
+    expect(paused.hibernated).toEqual([
+      { machine: "sbx-1", job: job.id, why: "its job is paused; its work is kept" },
     ]);
     expect(paused.deleted).toEqual([]);
-    expect(machine?.state).toBe("archived");
+    expect(machine.state).toBe("hibernated");
     expect(await reconcileMachines(deps)).toMatchObject({
-      stopped: [],
+      hibernated: [],
       deleted: [],
       resumed: [],
       launched: [],
@@ -893,23 +1646,55 @@ describe("keeping a job's work on its stopped machine", () => {
     const resumed = await reconcileMachines(deps);
     expect(resumed.resumed).toEqual([job.id]);
     expect(resumed.launched).toEqual([]);
-    expect(machine).toMatchObject({ state: "provisioning", resumes: 1, ttlSeconds: (180 + 30) * 60 });
-    expect(fake.upgrades).toEqual([{ environment: expect.any(String), machine: machine?.id }]);
-    expect((await message(job.id)).labels[RESUMED_AT_LABEL]).toBe(iso(now));
-
-    if (machine) machine.state = "ready";
-    await reconcileMachines(deps);
-    await reconcileMachines(deps);
-    const settings = machine?.files.filter((file) => file.path === WORKER_SETTINGS_PATH) ?? [];
-    expect(settings).toHaveLength(2);
-    expect(JSON.parse(settings[1]?.content ?? "{}")).toMatchObject({
-      KILN_JOB_ID: job.id,
-      GH_TOKEN: "ghp_push",
+    expect(machine).toMatchObject({
+      state: "running",
+      wakes: 1,
+      hard_ttl_secs: 60 * 60 + STARTUP_GRACE_MS / 1000 + (180 + 30) * 60,
     });
-    const started = machine?.commands.filter((command) => command.detached) ?? [];
-    expect(started).toHaveLength(1);
-    expect(started[0]?.command).toContain("nohup node worker/main.ts");
-    expect(machine?.commands.some((command) => command.command.includes("ghp_push"))).toBe(false);
+    const calls = fake.requests.map((r) => `${r.method} ${r.path}`);
+    expect(calls).toContain("PATCH /sandboxes/sbx-1");
+    expect(calls.indexOf("PATCH /sandboxes/sbx-1")).toBeLessThan(calls.indexOf("POST /sandboxes/sbx-1/wake"));
+    expect((await message(job.id)).labels[RESUMED_AT_LABEL]).toBe(iso(now));
+    expect(events).toContainEqual({
+      event: "machines.resumed",
+      fields: { job: job.id, machine: "sbx-1", continuing: "ses-1" },
+    });
+
+    await reconcileMachines(deps);
+    await reconcileMachines(deps);
+    const settings = settingsOn(machine);
+    expect(settings).toHaveLength(2);
+    expect(settings[1]).toMatchObject({ KILN_JOB_ID: job.id, GH_TOKEN: "ghp_push" });
+    expect(machine.starts).toBe(2);
+    expect([...machine.folders]).toEqual([`${START_MARKER}1`, `${START_MARKER}2`]);
+    expect(machine.commands.some((command) => command.includes("ghp_push"))).toBe(false);
+  });
+
+  it("still resumes a machine whose worker couldn't be started after the wake, and starts it the next minute", async () => {
+    const flaky = flakyWrites();
+    const flakyDeps = { ...deps, ring0: flaky.ring0 };
+    const job = await postJob(team, spec);
+    await reconcileMachines(flakyDeps);
+    const machine = fake.machine("sbx-1");
+    await runUntil(job.id, (claim) => claim.block("which shade?", { kind: "needs_input" }), {
+      [RESUME_LABEL]: "ses-1",
+    });
+    await reconcileMachines(flakyDeps);
+    now += 60_000;
+    await team.tasks.unblock(job.id);
+    flaky.state.armed = true;
+    const resumed = await reconcileMachines(flakyDeps);
+    expect(resumed.resumed).toEqual([job.id]);
+    expect(machine).toMatchObject({ state: "running", starts: 1 });
+    expect(events.find((e) => e.event === "machines.start_deferred")?.fields).toMatchObject({
+      job: job.id,
+      machine: "sbx-1",
+      error: expect.stringContaining("disk full"),
+    });
+
+    const next = await reconcileMachines(flakyDeps);
+    expect(next).toMatchObject({ hibernated: [], deleted: [], launched: [], resumed: [] });
+    expect(machine.starts).toBe(2);
   });
 
   it("sends a job its rules from the drive at launch and at each resume, as they are then", async () => {
@@ -924,7 +1709,6 @@ describe("keeping a job's work on its stopped machine", () => {
     };
     const job = await postJob(team, spec);
     await reconcileMachines(withRules);
-    const machine = fake.machines[0];
     await runUntil(job.id, (claim) => claim.block("which shade?", { kind: "needs_input" }), {
       [RESUME_LABEL]: "ses-1",
     });
@@ -933,34 +1717,13 @@ describe("keeping a job's work on its stopped machine", () => {
     now += 60 * 60_000;
     await team.tasks.unblock(job.id);
     await reconcileMachines(withRules);
-    if (machine) machine.state = "ready";
     await reconcileMachines(withRules);
 
-    const settings = machine?.files.filter((file) => file.path === WORKER_SETTINGS_PATH) ?? [];
-    expect(settings.map((file) => JSON.parse(file.content).KILN_JOB_RULES)).toEqual([
+    expect(settingsOn(fake.machine("sbx-1")).map((settings) => settings.KILN_JOB_RULES)).toEqual([
       "Never touch production.",
       "Never touch production. Write tests first.",
     ]);
     expect(asked.every((project) => project === "web")).toBe(true);
-  });
-
-  it("sends no rules setting when the drive has none", async () => {
-    const job = await postJob(team, spec);
-    await launchMachine({ ...deps, jobRules: async () => "" }, job.message);
-    expect(JSON.parse(fake.machines[0]?.files[0]?.content ?? "{}")).not.toHaveProperty("KILN_JOB_RULES");
-  });
-
-  it("launches nothing, and counts no launch, when the drive can't be read", async () => {
-    const job = await postJob(team, spec);
-    const failing: MachineDeps = {
-      ...deps,
-      jobRules: async () => {
-        throw new Error("Vercel Blob: service unavailable");
-      },
-    };
-    await expect(launchMachine(failing, job.message)).rejects.toThrow(/service unavailable/);
-    expect(fake.machines).toHaveLength(0);
-    expect((await message(job.id)).labels).not.toHaveProperty(LAUNCHES_LABEL);
   });
 
   it("gives a resumed machine a new trajectory path, so each start keeps its own", async () => {
@@ -974,7 +1737,6 @@ describe("keeping a job's work on its stopped machine", () => {
     };
     const job = await postJob(team, spec);
     await reconcileMachines(withUploads);
-    const machine = fake.machines[0];
     await runUntil(job.id, (claim) => claim.block("which shade?", { kind: "needs_input" }), {
       [RESUME_LABEL]: "ses-1",
     });
@@ -982,13 +1744,11 @@ describe("keeping a job's work on its stopped machine", () => {
     now += 60 * 60_000;
     await team.tasks.unblock(job.id);
     await reconcileMachines(withUploads);
-    if (machine) machine.state = "ready";
     await reconcileMachines(withUploads);
 
     expect(issued).toHaveLength(2);
     expect(issued[0]).not.toBe(issued[1]);
-    const settings = machine?.files.filter((file) => file.path === WORKER_SETTINGS_PATH) ?? [];
-    expect(settings.map((file) => JSON.parse(file.content).KILN_TRAJECTORY_URL)).toEqual([
+    expect(settingsOn(fake.machine("sbx-1")).map((settings) => settings.KILN_TRAJECTORY_URL)).toEqual([
       "https://blob.example/1",
       "https://blob.example/2",
     ]);
@@ -1008,14 +1768,8 @@ describe("keeping a job's work on its stopped machine", () => {
     now += STARTUP_GRACE_MS + 1;
     const result = await reconcileMachines(deps);
     expect(result.deleted[0]?.why).toBe("its worker never claimed the job");
+    expect(result.launched).toEqual([job.id]);
     expect((await message(job.id)).labels[RESUME_LABEL]).toBeUndefined();
-  });
-
-  it("deletes a paused job's machine when nothing ran on it, as before", async () => {
-    const job = await postJob(team, spec);
-    await reconcileMachines(deps);
-    await runUntil(job.id, (claim) => claim.block("Set LINEAR_API_KEY for web.", { kind: "needs_secret" }));
-    expect((await reconcileMachines(deps)).deleted[0]?.why).toBe("its job is waiting for an answer");
   });
 
   it("keeps a failed job's work for the kept days, then deletes it", async () => {
@@ -1023,7 +1777,7 @@ describe("keeping a job's work on its stopped machine", () => {
     await reconcileMachines(deps);
     await runUntil(job.id, (claim) => claim.fail("claude timed out after 180m"), { [RESUME_LABEL]: "ses-1" });
     const failed = await reconcileMachines(deps);
-    expect(failed.stopped[0]?.why).toBe("its job failed; its work is kept for retry_job");
+    expect(failed.hibernated[0]?.why).toBe("its job failed; its work is kept for retry_job");
     const until = now + 3 * 24 * 60 * 60_000;
     expect((await message(job.id)).labels[KEPT_UNTIL_LABEL]).toBe(iso(until));
 
@@ -1034,19 +1788,42 @@ describe("keeping a job's work on its stopped machine", () => {
     expect((await message(job.id)).labels).not.toHaveProperty(RESUME_LABEL);
   });
 
-  it("starts a job over on a fresh machine when its saved disk is gone", async () => {
+  it("starts a job over on a fresh machine when ring0 can no longer wake the one holding its work", async () => {
     const job = await postJob(team, spec);
     await reconcileMachines(deps);
     await runUntil(job.id, (claim) => claim.fail("boom"), { [RESUME_LABEL]: "ses-1" });
     await reconcileMachines(deps);
-    const kept = fake.machines[0];
-    if (kept) fake.expired.add(kept.id);
+    fake.expired.add("sbx-1");
     await team.tasks.reopen(job.id);
     const gone = await reconcileMachines(deps);
     expect(gone.waiting).toEqual([job.id]);
+    expect(gone.resumed).toEqual([]);
     expect(fake.machines).toHaveLength(0);
-    expect((await message(job.id)).labels).not.toHaveProperty(RESUME_LABEL);
+    expect(events.find((e) => e.event === "machines.resume_failed")?.fields).toMatchObject({
+      job: job.id,
+      machine: "sbx-1",
+      error: expect.stringContaining("410"),
+    });
+    const labels = (await message(job.id)).labels;
+    for (const label of [RESUME_LABEL, KEPT_UNTIL_LABEL, RESUMED_AT_LABEL])
+      expect(labels).not.toHaveProperty(label);
     expect((await reconcileMachines(deps)).launched).toEqual([job.id]);
+  });
+
+  it("still clears a job's kept-work labels when the machine is gone by the time it is discarded", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    await runUntil(job.id, (claim) => claim.fail("boom"), { [RESUME_LABEL]: "ses-1" });
+    await reconcileMachines(deps);
+    const vanishing: typeof fake.fetch = async (input, init) => {
+      if (init?.method === "DELETE") fake.machines = [];
+      return fake.fetch(input, init);
+    };
+    const gone = createRing0Client({ apiKey: "ring0_test", fetch: vanishing, retryAttempts: 1 });
+    expect(await discardKeptMachine({ ...deps, ring0: gone }, job.id)).toBe(true);
+    const labels = (await message(job.id)).labels;
+    expect(labels).not.toHaveProperty(RESUME_LABEL);
+    expect(labels).not.toHaveProperty(KEPT_UNTIL_LABEL);
   });
 
   it("discards kept work on request, so a retry starts over", async () => {
@@ -1056,24 +1833,6 @@ describe("keeping a job's work on its stopped machine", () => {
     await reconcileMachines(deps);
     expect(await discardKeptMachine(deps, job.id)).toBe(true);
     expect(fake.machines).toHaveLength(0);
-    expect((await message(job.id)).labels).not.toHaveProperty(RESUME_LABEL);
-  });
-});
-
-describe("an account with snapshots off", () => {
-  it("still runs jobs, on machines without snapshots, and deletes rather than stops them", async () => {
-    fake.snapshotsOff = true;
-    const job = await postJob(team, spec);
-    expect((await reconcileMachines(deps)).launched).toEqual([job.id]);
-    expect(fake.machines[0]).toMatchObject({ snapshots: false, labels: { snapshots: "off" } });
-    expect(events.map((e) => e.event)).toContain("machines.snapshots_off");
-
-    await runUntil(job.id, (claim) => claim.block("which shade?", { kind: "needs_input" }), {
-      [RESUME_LABEL]: "ses-1",
-    });
-    const result = await reconcileMachines(deps);
-    expect(result.stopped).toEqual([]);
-    expect(result.deleted[0]?.why).toBe("its job is waiting for an answer");
     expect((await message(job.id)).labels).not.toHaveProperty(RESUME_LABEL);
   });
 });
@@ -1149,7 +1908,7 @@ describe("holding the queue on the workers' token", () => {
     const result = await reconcileMachines(deps);
     expect(result.deleted).toEqual([
       {
-        machine: "bx_2",
+        machine: "sbx-1",
         job: job.id,
         why: "the board refuses the workers' token, so its worker can't claim the job",
       },
@@ -1159,7 +1918,7 @@ describe("holding the queue on the workers' token", () => {
     expect((await message(job.id)).task?.state).toBe("ready");
   });
 
-  it("neither resumes nor deletes a stopped machine holding a job's kept work", async () => {
+  it("neither wakes nor deletes a hibernated machine holding a job's kept work", async () => {
     refusal = null;
     const job = await postJob(team, asked);
     await reconcileMachines(deps);
@@ -1167,13 +1926,13 @@ describe("holding the queue on the workers' token", () => {
       [RESUME_LABEL]: "ses-1",
     });
     await reconcileMachines(deps);
-    expect(fake.machines[0]?.state).toBe("archived");
+    expect(fake.machines[0]?.state).toBe("hibernated");
     await team.tasks.unblock(job.id);
     refusal = "Not authorized";
     const result = await reconcileMachines(deps);
     expect(result.resumed).toEqual([]);
     expect(result.deleted).toEqual([]);
-    expect(fake.machines[0]?.state).toBe("archived");
+    expect(fake.machines[0]?.state).toBe("hibernated");
   });
 
   it("starts the held jobs once the token works, and edits the notice", async () => {
@@ -1265,7 +2024,7 @@ describe("waiting for inference", () => {
     const held = await reconcileMachines(deps);
     expect(held.inferenceHeld).toBe(true);
     expect(held.waiting).toEqual([queued.id]);
-    expect(held.stopped.map((s) => s.job).sort()).toEqual([first.id, second.id].sort());
+    expect(held.hibernated.map((s) => s.job).sort()).toEqual([first.id, second.id].sort());
     expect(probes).toEqual([]);
     expect(said).toEqual([{ kind: "paused", to: "U1", at: now + 60 * 60_000 }]);
     expect((await message(first.id)).labels[NOTICE_LABEL]).toBe("D1:1");

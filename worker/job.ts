@@ -334,12 +334,16 @@ interface Progress {
   session?: string | undefined;
 }
 
-/** Whether the run's machine holds work to continue from, and the label value that says how. */
+/**
+ * Whether the run's machine holds work to continue from, and the label value that says how. A job paused for
+ * secrets keeps none: a machine gets its group's variables when it is created, so a secret saved afterwards
+ * reaches only a new machine, and the job starts over there from its brief and thread.
+ */
 function keepFor(outcome: Outcome, progress: Progress): string | undefined {
   const keep =
     progress.cloned &&
     (outcome.kind === "paused" ||
-      (outcome.kind === "blocked" && progress.harnessRan) ||
+      (outcome.kind === "blocked" && progress.harnessRan && !outcome.secrets?.length) ||
       (outcome.kind === "failed" && (progress.continued || progress.harnessMs >= KEEP_AFTER_MS)));
   return keep ? (progress.session ?? RESUME_DISK) : undefined;
 }
@@ -1521,7 +1525,7 @@ function replyText(
     case "blocked":
       return clip(
         outcome.secrets?.length
-          ? `**Paused for secrets:** ${outcome.question} The job resumes once they're set.`
+          ? `**Paused for secrets:** ${outcome.question} The job starts again on a new machine, from its brief and this thread, once they're set.`
           : `**Question:** ${outcome.question}`,
         MAX_REPLY_CHARS,
       );

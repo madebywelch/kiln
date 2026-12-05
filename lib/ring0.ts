@@ -1,7 +1,8 @@
 /**
  * A small client for the ring0.run Control Plane API (`/api/v1`): the bare-metal
- * KVM microVMs the agent's sandbox runs on, their template snapshots, and Safe YOLO
- * egress policies. Takes `fetch` so tests run without the network.
+ * KVM microVMs the agent's sandbox and every job run on, their template snapshots,
+ * the environments that hold each project's secrets, and Safe YOLO egress
+ * policies. Takes `fetch` so tests run without the network.
  */
 
 export const DEFAULT_RING0_API_URL = "https://api.ring0.run";
@@ -157,6 +158,29 @@ export interface Ring0SecretView {
   readonly updated_at: string;
 }
 
+/** What ring0 shows in place of a variable's value, and what a write sends to keep the stored one. */
+export const RING0_REDACTED = "[REDACTED]";
+
+/** A named set of variables: a microVM created with `environment` starts with them in its environment. */
+export interface Ring0EnvironmentView {
+  readonly name: string;
+  /**
+   * Every variable by name. ring0 shows RING0_REDACTED for a value it takes for a secret and the stored
+   * value for any other, so read the names and never hand the values on.
+   */
+  readonly env_vars: Readonly<Record<string, string>>;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface PutRing0EnvironmentRequest {
+  /**
+   * The whole set: a variable left out is deleted, and RING0_REDACTED as a value keeps the one stored
+   * under that name.
+   */
+  readonly env_vars: Readonly<Record<string, string>>;
+}
+
 export interface Ring0BalanceSummary {
   readonly credits_remaining_usd?: number;
   readonly remaining_credits_usd?: number;
@@ -265,6 +289,14 @@ export interface Ring0Client {
     signal?: AbortSignal,
   ): Promise<Ring0SecretView>;
   deleteSecret(name: string, signal?: AbortSignal): Promise<void>;
+  /** An environment by name, or undefined when there is none. */
+  getEnvironment(name: string, signal?: AbortSignal): Promise<Ring0EnvironmentView | undefined>;
+  /** Creates the environment or replaces its variables. It passes variables and nothing else. */
+  putEnvironment(
+    name: string,
+    request: PutRing0EnvironmentRequest,
+    signal?: AbortSignal,
+  ): Promise<Ring0EnvironmentView>;
   getBalance(signal?: AbortSignal): Promise<Ring0BalanceSummary>;
 }
 
@@ -567,6 +599,35 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
     deleteSecret: async (name, signal) => {
       await rawRequest("deleteSecret", "DELETE", `/secrets/${encodeURIComponent(name)}`, { signal });
     },
+    getEnvironment: async (name, signal) => {
+      try {
+        return await jsonRequest<Ring0EnvironmentView>(
+          "getEnvironment",
+          "GET",
+          `/environments/${encodeURIComponent(name)}`,
+          { signal, retry: true },
+        );
+      } catch (error) {
+        if (error instanceof Ring0Error && error.status === 404) return undefined;
+        throw error;
+      }
+    },
+    putEnvironment: (name, request, signal) =>
+      jsonRequest<Ring0EnvironmentView>(
+        "putEnvironment",
+        "PUT",
+        `/environments/${encodeURIComponent(name)}`,
+        {
+          body: {
+            env_vars: request.env_vars,
+            repos: [],
+            setup_script: "",
+            secret_files: [],
+            safe_for_third_parties: false,
+          },
+          signal,
+        },
+      ),
     getBalance: (signal) =>
       jsonRequest<Ring0BalanceSummary>("getBalance", "GET", "/billing/balance", { signal, retry: true }),
   };

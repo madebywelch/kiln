@@ -1,9 +1,9 @@
 /**
- * A kiln worker: runs one job on its own boat machine. The agent launches the
+ * A kiln worker: runs one job on its own ring0 microVM. The agent launches the
  * machine with the job's ID and this worker's settings; the worker claims that
  * job, runs the coding CLI on it, settles it, and exits. The agent then deletes
- * the machine, or stops it when the job paused or failed with work worth
- * keeping, and resumes it, starting a worker again, when the job is ready.
+ * the machine, or hibernates it when the job paused or failed with work worth
+ * keeping, and wakes it, starting a worker again, when the job is ready.
  */
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
@@ -37,7 +37,7 @@ import {
   runJob,
   SHUTDOWN,
 } from "./job.ts";
-import { type Mask, noMask, secretMask } from "./mask.ts";
+import { MASKED_NAMES_PATH, type Mask, noMask, rememberedNames, secretMask } from "./mask.ts";
 import { installSkills, skillTargets } from "./skills.ts";
 
 const Config = z
@@ -445,9 +445,10 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const config = parsed.data;
-  const masked = [
-    ...new Set([...Object.keys(config.KILN_SECRETS.secrets), ...secretsNamedBy(config.KILN_MCP_SERVERS)]),
-  ];
+  const masked = rememberedNames(join(homedir(), MASKED_NAMES_PATH), [
+    ...Object.keys(config.KILN_SECRETS.secrets),
+    ...secretsNamedBy(config.KILN_MCP_SERVERS),
+  ]);
   logMask = secretMask(process.env, masked);
   log("secrets.masking", { group: config.KILN_SECRETS.group, names: masked });
   await run(exec, "gh", ["auth", "setup-git"]);

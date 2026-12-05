@@ -6,8 +6,9 @@
  * error, leaves `[NAME hidden]` in its place, and the job update says so.
  */
 
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** Shorter values are too likely to occur by chance; hiding them would garble output without protecting much. */
 const MIN_SECRET_CHARS = 8;
@@ -92,6 +93,26 @@ function sampleAround(text: string, marker: string): string {
     .replace(/`/g, "'")
     .trim();
   return `${from > 0 ? "…" : ""}${line}${to < text.length ? "…" : ""}`;
+}
+
+/** Where a machine keeps the names it has masked, under the home directory. Names only. */
+export const MASKED_NAMES_PATH = ".kiln/masked-names.json";
+
+/**
+ * The names to mask on this machine: this start's, with every earlier start's, which it keeps in a file. A
+ * machine has the variables it was created with, so a secret deleted from its group since is still in its
+ * environment while the agent no longer names it.
+ */
+export function rememberedNames(path: string, names: readonly string[]): string[] {
+  let earlier: string[] = [];
+  try {
+    const kept: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (Array.isArray(kept)) earlier = kept.filter((name): name is string => typeof name === "string");
+  } catch {}
+  const all = [...new Set([...earlier, ...names])].sort();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(all));
+  return all;
 }
 
 /** A mask for the named secrets in `env`. Unset and short ones are skipped. */

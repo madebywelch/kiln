@@ -1,19 +1,15 @@
 import sodium from "libsodium-wrappers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { Boat, variableValue } from "../lib/boat.ts";
 import { memoryDrive } from "../lib/drive.ts";
 import {
   type CopyDeps,
   copyIssue,
-  copySecretsToGitHub,
   githubName,
   githubNameIssue,
   putGitHubSecret,
   updateGitHubCopies,
 } from "../lib/github-secrets.ts";
-import { readSecretLabels } from "../lib/secret-labels.ts";
-import { setSecret } from "../lib/secrets.ts";
-import { FakeBoat } from "./fixtures/fake-boat.ts";
+import { labelSecret, readSecretLabels } from "../lib/secret-labels.ts";
 
 /** GitHub's secrets API: hands out a real public key and opens what it is sent, as GitHub would. */
 class FakeGitHub {
@@ -59,14 +55,11 @@ class FakeGitHub {
 }
 
 let github: FakeGitHub;
-let fake: FakeBoat;
 let deps: CopyDeps;
 
 beforeEach(() => {
   github = new FakeGitHub();
-  fake = new FakeBoat();
   deps = {
-    boat: new Boat("key", fake.fetch),
     labels: memoryDrive(),
     token: "ghp_agent",
     githubRepos: (key) => (key === "web" ? ["acme/web", "acme/api"] : []),
@@ -128,101 +121,98 @@ describe("GitHub names", () => {
 });
 
 describe("copyIssue", () => {
-  const request = {
-    repo: "web",
-    group: "production-write" as const,
-    github: "acme/web",
-    environment: "production",
-    secrets: [{ name: "PROD_WRITE_FLY_API_TOKEN", as: "FLY_API_TOKEN" }],
-  };
-
-  it("allows a project's own repo, and production only into an environment", () => {
-    expect(copyIssue(deps, request)).toBeNull();
-    expect(copyIssue(deps, { ...request, github: "ACME/API" })).toBeNull();
-    expect(copyIssue(deps, { ...request, environment: undefined })).toMatch(/only into a GitHub environment/);
-    expect(copyIssue(deps, { ...request, group: "staging", environment: undefined })).toBeNull();
-  });
+  const secret = { repo: "web", group: "production-write" as const };
+  const copy = { repo: "acme/web", environment: "production", name: "FLY_API_TOKEN" };
 
   it("refuses another repo, a reserved name, and a missing token", () => {
-    expect(copyIssue(deps, { ...request, github: "evil/repo" })).toBe(
+    expect(copyIssue(deps, secret, { ...copy, repo: "evil/repo" })).toBe(
       "evil/repo isn't one of web's repos (acme/web, acme/api)",
     );
-    expect(copyIssue(deps, { ...request, secrets: [{ name: "X_KEY", as: "GITHUB_X" }] })).toMatch(/reserves/);
-    expect(copyIssue({ ...deps, token: undefined }, request)).toMatch(/no GitHub token/);
+    expect(copyIssue(deps, secret, { ...copy, name: "GITHUB_X" })).toMatch(/reserves/);
+    expect(copyIssue({ ...deps, token: undefined }, secret, copy)).toMatch(/no GitHub token/);
+  });
+
+  it("allows a project's own repo, and production only into an environment", () => {
+    expect(copyIssue(deps, secret, copy)).toBeNull();
+    expect(copyIssue(deps, secret, { ...copy, repo: "ACME/API" })).toBeNull();
+    expect(copyIssue(deps, secret, { repo: "acme/web", name: "FLY_API_TOKEN" })).toMatch(
+      /only into a GitHub environment/,
+    );
+    expect(copyIssue(deps, { ...secret, group: "staging" }, { repo: "acme/web", name: "KEY" })).toBeNull();
   });
 });
 
-describe("copySecretsToGitHub and updateGitHubCopies", () => {
-  const copy = {
-    repo: "web",
-    group: "production-write" as const,
-    github: "acme/web",
-    environment: "production",
-    secrets: [{ name: "PROD_WRITE_FLY_API_TOKEN", as: "FLY_API_TOKEN" }],
-  };
+describe("updateGitHubCopies", () => {
+  const secret = { repo: "web", group: "production-write" as const, name: "PROD_WRITE_FLY_API_TOKEN" };
+  const production = { repo: "acme/web", environment: "production", name: "FLY_API_TOKEN" };
+  const recorded = async () =>
+    (await readSecretLabels(deps.labels))["kiln-web-production-write"]?.PROD_WRITE_FLY_API_TOKEN?.github;
 
-  it("copies a value from boat, quoted or not, records the copy once, and never says the value", async () => {
-    const value = "FlyV1 fm2_lJPE?a=1&b=2";
-    await setSecret(deps.boat, "web", "production-write", "PROD_WRITE_FLY_API_TOKEN", value);
-    const said = await copySecretsToGitHub(deps, copy);
-    await copySecretsToGitHub(deps, copy);
-    expect(said).toBe(
-      "copied `PROD_WRITE_FLY_API_TOKEN` as `FLY_API_TOKEN` from *web*'s *production-write* secrets to acme/web's production environment.",
-    );
-    expect(github.secrets.get("acme/web/production:FLY_API_TOKEN")).toBe(value);
-    const label = (await readSecretLabels(deps.labels))["kiln-web-production-write"]
-      ?.PROD_WRITE_FLY_API_TOKEN;
-    expect(label?.github).toEqual([{ repo: "acme/web", environment: "production", name: "FLY_API_TOKEN" }]);
-  });
-
-  it("copies what it can and names what it couldn't, with the reason", async () => {
-    await setSecret(deps.boat, "web", "production-write", "PROD_WRITE_FLY_API_TOKEN", "fly-token-value");
-    const said = await copySecretsToGitHub(deps, {
-      ...copy,
-      secrets: [...copy.secrets, { name: "PROD_WRITE_MISSING", as: "MISSING" }],
-    });
-    expect(said).toContain("copied `PROD_WRITE_FLY_API_TOKEN` as `FLY_API_TOKEN`");
-    expect(said).toContain(
-      "Not copied: `PROD_WRITE_MISSING`: PROD_WRITE_MISSING isn't in web's production-write secrets.",
-    );
-    expect(said).not.toContain("fly-token-value");
-  });
-
-  it("copies nothing when the target isn't allowed", async () => {
-    expect(await copySecretsToGitHub(deps, { ...copy, github: "evil/repo" })).toMatch(
-      /^couldn't copy secrets/,
-    );
+  it("says nothing, and asks GitHub nothing, for a secret with no copies", async () => {
+    expect(await updateGitHubCopies(deps, secret, "fly-token-value")).toBeUndefined();
     expect(github.requests).toEqual([]);
   });
 
-  it("puts a value saved again into every copy, and says nothing for a secret with none", async () => {
-    await setSecret(deps.boat, "web", "production-write", "PROD_WRITE_FLY_API_TOKEN", "old-token-value");
-    await copySecretsToGitHub(deps, copy);
-    const said = await updateGitHubCopies(
-      deps,
-      "kiln-web-production-write",
-      "PROD_WRITE_FLY_API_TOKEN",
-      "new-token",
+  it("copies nothing to a target that isn't allowed, records nothing, and says why without the value", async () => {
+    const said = await updateGitHubCopies(deps, secret, "fly-token-value", [
+      { repo: "evil/repo", environment: "production", name: "FLY_API_TOKEN" },
+      { repo: "acme/web", name: "FLY_API_TOKEN" },
+    ]);
+    expect(said).toBe(
+      "Not copied to GitHub: evil/repo's production environment as FLY_API_TOKEN: evil/repo isn't one of web's repos (acme/web, acme/api); acme/web as FLY_API_TOKEN: production-write secrets go only into a GitHub environment, whose protection rules say which branches and people can deploy with them.",
     );
-    expect(said).toBe("Updated in GitHub: acme/web's production environment as FLY_API_TOKEN.");
-    expect(github.secrets.get("acme/web/production:FLY_API_TOKEN")).toBe("new-token");
-    expect(await updateGitHubCopies(deps, "kiln-web-staging", "OTHER", "x")).toBeUndefined();
-    github.status = 403;
-    expect(
-      await updateGitHubCopies(deps, "kiln-web-production-write", "PROD_WRITE_FLY_API_TOKEN", "newer"),
-    ).toMatch(
-      /^Not updated in GitHub: acme\/web's production environment as FLY_API_TOKEN: the agent's GitHub token/,
+    expect(github.requests).toEqual([]);
+    expect(await recorded()).toBeUndefined();
+  });
+
+  it("records no copy GitHub refused, so a later save doesn't keep trying it", async () => {
+    const said = await updateGitHubCopies(deps, secret, "fly-token-value", [
+      { repo: "acme/web", environment: "preview", name: "FLY_API_TOKEN" },
+    ]);
+    expect(said).toMatch(
+      /^Not copied to GitHub: acme\/web's preview environment as FLY_API_TOKEN: acme\/web has no preview environment/,
+    );
+    expect(said).not.toContain("fly-token-value");
+    expect(await recorded()).toBeUndefined();
+  });
+
+  it("says a missing token stopped the copy", async () => {
+    expect(await updateGitHubCopies({ ...deps, token: undefined }, secret, "v", [production])).toBe(
+      "Not copied to GitHub: the agent has no GitHub token (KILN_GH_TOKEN).",
     );
   });
-});
 
-describe("variableValue", () => {
-  it("reads a value as boat writes it, bare or quoted, and refuses escapes it can't read back exactly", () => {
-    const env = 'A=plain\nB="has spaces?&"\nC=\'single\'\nD="esc\\"aped"\nA=last';
-    expect(variableValue(env, "A")).toBe("last");
-    expect(variableValue(env, "B")).toBe("has spaces?&");
-    expect(variableValue(env, "C")).toBe("single");
-    expect(variableValue(env, "MISSING")).toBeUndefined();
-    expect(() => variableValue(env, "D")).toThrow(/escapes/);
+  it("seals the value in hand into each target asked for, records each once, and never says the value", async () => {
+    const value = "FlyV1 fm2_lJPE?a=1&b=2";
+    const said = await updateGitHubCopies(deps, secret, value, [production]);
+    expect(said).toBe("Copied to GitHub: acme/web's production environment as FLY_API_TOKEN.");
+    expect(github.secrets.get("acme/web/production:FLY_API_TOKEN")).toBe(value);
+    expect(await recorded()).toEqual([production]);
+    expect(await updateGitHubCopies(deps, secret, value, [production])).toBe(
+      "Updated in GitHub: acme/web's production environment as FLY_API_TOKEN.",
+    );
+    expect(await recorded()).toEqual([production]);
+  });
+
+  it("keeps what a label already says when it records a copy", async () => {
+    const label = { description: "Fly deploy token", savedBy: "U1", savedAt: "2026-12-01T00:00:00Z" };
+    await labelSecret(deps.labels, "kiln-web-production-write", "PROD_WRITE_FLY_API_TOKEN", label);
+    await updateGitHubCopies(deps, secret, "fly-token-value", [production]);
+    expect(
+      (await readSecretLabels(deps.labels))["kiln-web-production-write"]?.PROD_WRITE_FLY_API_TOKEN,
+    ).toEqual({ ...label, github: [production] });
+  });
+
+  it("puts a value saved again into every recorded copy, and names the ones GitHub refused", async () => {
+    await updateGitHubCopies(deps, secret, "old-token-value", [production]);
+    expect(await updateGitHubCopies(deps, secret, "new-token")).toBe(
+      "Updated in GitHub: acme/web's production environment as FLY_API_TOKEN.",
+    );
+    expect(github.secrets.get("acme/web/production:FLY_API_TOKEN")).toBe("new-token");
+    github.status = 403;
+    expect(await updateGitHubCopies(deps, secret, "newer")).toMatch(
+      /^Not updated in GitHub: acme\/web's production environment as FLY_API_TOKEN: the agent's GitHub token/,
+    );
+    expect(await recorded()).toEqual([production]);
   });
 });

@@ -1,25 +1,30 @@
 /**
  * Collecting a repo secret in Slack without a model ever seeing it, and
- * deleting or copying one to GitHub only when a person confirms it.
+ * deleting one only when a person confirms it.
  *
  * The agent posts a "Set NAME" button (request_secret). A click opens a modal;
- * its submission goes straight to boat, and what the secret is goes to kiln's
- * labels. A "Delete NAME" button (delete_secret) asks Slack to confirm, then
- * deletes. A "Copy to GitHub" button (copy_secrets_to_github) asks Slack to
- * confirm, then copies values from boat into GitHub Actions secrets, and saving
- * a secret again updates its copies. eve's Slack channel drops modal
- * payloads it didn't create, so Slack's interactivity URL points at
- * /slack/interactivity (agent/channels/slack-interactivity.ts): it handles the
- * button and the modal here and forwards every other payload, byte for byte,
- * to eve's Slack route.
+ * its submission goes straight to ring0, and what the secret is goes to kiln's
+ * labels. The same submission, with the value in hand, seals it into the GitHub
+ * Actions secrets asked for with it and into every copy an earlier save
+ * recorded: kiln can't read a saved secret back, so that is the one moment a
+ * copy can be made. A "Delete NAME" button (delete_secret) asks Slack to
+ * confirm, then deletes. eve's Slack channel drops modal payloads it didn't
+ * create, so Slack's interactivity URL points at /slack/interactivity
+ * (agent/channels/slack-interactivity.ts): it handles the button and the modal
+ * here and forwards every other payload, byte for byte, to eve's Slack route.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { describeCopy, type GitHubCopy } from "../../lib/github-secrets.ts";
 import { environmentName, SECRET_GROUPS, type SecretGroup, secretNameIssue } from "../../lib/secrets.ts";
 
 export const OPEN_ACTION_ID = "kiln_secret_open";
 export const DELETE_ACTION_ID = "kiln_secret_delete";
-export const COPY_ACTION_ID = "kiln_secret_github";
+/**
+ * The "Copy to GitHub" button of earlier versions, which copied a saved secret by reading it back. Messages
+ * that carry one are still in Slack: a click says how a copy is made now.
+ */
+export const RETIRED_COPY_ACTION_ID = "kiln_secret_github";
 export const MODAL_CALLBACK_ID = "kiln_secret";
 const INPUT_BLOCK_ID = "secret";
 const INPUT_ACTION_ID = "value";
@@ -35,6 +40,8 @@ export interface SecretRequest {
   readonly expires?: string;
   /** The job paused for this secret, which saving it may resume. */
   readonly job?: string;
+  /** GitHub Actions secrets the same save also fills, while the value is in hand. */
+  readonly github?: readonly GitHubCopy[];
 }
 
 /** A secret to delete, once a person confirms. */
@@ -44,24 +51,7 @@ export interface SecretDeletion {
   readonly name: string;
 }
 
-/** Secrets to copy from one group into one GitHub target, once a person confirms. */
-export interface GitHubCopyRequest {
-  readonly repo: string;
-  readonly group: SecretGroup;
-  /** The GitHub repo, owner/name: one of the project's. */
-  readonly github: string;
-  /** A GitHub environment; without one, repository secrets. */
-  readonly environment?: string;
-  /** Each kiln name, and its name in GitHub. */
-  readonly secrets: readonly { readonly name: string; readonly as: string }[];
-  /** What this copy is for, shown beside it. */
-  readonly for?: string;
-}
-
-/**
- * Slack's limit on a button's value, which carries every copy behind one button. Five copies of one
- * secret take about 900 characters.
- */
+/** Slack's limit on a button's value, which carries the whole request, GitHub targets included. */
 export const MAX_BUTTON_VALUE = 2_000;
 
 /** What deleting a secret did, and the GitHub copies it left in place. */
@@ -91,15 +81,26 @@ export function verifySlackSignature(
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** The message the agent posts to ask for a secret: what it is, and a button. */
+/** Where a save also copies the secret in GitHub, as a sentence; empty when nowhere. */
+const alsoCopied = (request: SecretRequest): string =>
+  request.github?.length
+    ? ` Saving it also copies it to GitHub: ${request.github.map(describeCopy).join("; ")}.`
+    : "";
+
+/** The message the agent posts to ask for a secret: what it is, and a button. Throws when Slack wouldn't take it. */
 export function requestBlocks(request: SecretRequest): Record<string, unknown>[] {
   const expires = request.expires ? ` Expires ${request.expires}.` : "";
+  const value = JSON.stringify(request);
+  if (value.length > MAX_BUTTON_VALUE)
+    throw new Error(
+      `this request doesn't fit behind one Slack button (${value.length} of ${MAX_BUTTON_VALUE} characters): shorten the description or name fewer GitHub targets`,
+    );
   return [
     {
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*${request.repo}* needs \`${request.name}\` in its *${request.group}* secrets: ${request.description}${expires}`,
+        text: `*${request.repo}* needs \`${request.name}\` in its *${request.group}* secrets: ${request.description}${expires}${alsoCopied(request)}`,
       },
     },
     {
@@ -109,7 +110,7 @@ export function requestBlocks(request: SecretRequest): Record<string, unknown>[]
           type: "button",
           action_id: OPEN_ACTION_ID,
           text: { type: "plain_text", text: `Set ${request.name}` },
-          value: JSON.stringify(request),
+          value,
           style: "primary",
         },
       ],
@@ -119,7 +120,7 @@ export function requestBlocks(request: SecretRequest): Record<string, unknown>[]
       elements: [
         {
           type: "mrkdwn",
-          text: `Stored in boat environment \`${environmentName(request.repo, request.group)}\`. Only ${request.repo} jobs started with its ${request.group} secrets see it, and the agent never does.`,
+          text: `Stored in ring0 environment \`${environmentName(request.repo, request.group)}\`. Only ${request.repo} jobs started with its ${request.group} secrets see it, and the agent never does.`,
         },
       ],
     },
@@ -149,92 +150,12 @@ export function deleteBlocks(deletion: SecretDeletion, why: string): Record<stri
             title: { type: "plain_text", text: "Delete this secret?" },
             text: {
               type: "mrkdwn",
-              text: `\`${deletion.name}\` goes from boat environment \`${environmentName(deletion.repo, deletion.group)}\` for good. Jobs that start after this won't have it.`,
+              text: `\`${deletion.name}\` goes from ring0 environment \`${environmentName(deletion.repo, deletion.group)}\` for good. Jobs that start after this won't have it.`,
             },
             confirm: { type: "plain_text", text: "Delete" },
             deny: { type: "plain_text", text: "Keep it" },
             style: "danger",
           },
-        },
-      ],
-    },
-  ];
-}
-
-const copyTarget = (copy: GitHubCopyRequest) =>
-  copy.environment
-    ? `*${copy.github}*'s *${copy.environment}* environment`
-    : `*${copy.github}*'s repository secrets`;
-
-const copyList = (copy: GitHubCopyRequest) =>
-  copy.secrets.map(({ name, as }) => (name === as ? `\`${name}\`` : `\`${name}\` as \`${as}\``)).join(", ");
-
-const copyLine = (copy: GitHubCopyRequest) =>
-  `${copyList(copy)} from *${copy.repo}*'s *${copy.group}* secrets to ${copyTarget(copy)}`;
-
-/** The button's value: every copy, compact. Throws when Slack wouldn't take it. */
-export function copyButtonValue(copies: readonly GitHubCopyRequest[]): string {
-  const value = JSON.stringify(copies.map(({ for: _for, ...copy }) => copy));
-  if (value.length > MAX_BUTTON_VALUE)
-    throw new Error(
-      `these copies don't fit behind one Slack button (${value.length} of ${MAX_BUTTON_VALUE} characters); offer them in two`,
-    );
-  return value;
-}
-
-/**
- * The message the agent posts to copy secrets into GitHub Actions: every copy it proposes, behind one
- * button Slack makes the person confirm. Once clicked, the message becomes the record of what was copied.
- */
-export function copyBlocks(copies: readonly GitHubCopyRequest[], why: string): Record<string, unknown>[] {
-  const [only] = copies;
-  const text =
-    copies.length === 1 && only
-      ? [`Copy ${copyLine(only)}?`, only.for, why].filter(Boolean).join(" ")
-      : `Copy these to GitHub? ${why}`.trim() +
-        `\n${copies.map((copy) => `• ${copyLine(copy)}${copy.for ? `: ${copy.for}` : ""}`).join("\n")}`;
-  const production = copies.some((copy) => copy.group !== "staging");
-  const targets = [
-    ...new Set(
-      copies.map((copy) =>
-        copy.environment
-          ? `${copy.github}'s ${copy.environment} environment`
-          : `${copy.github}'s repository secrets`,
-      ),
-    ),
-  ];
-  return [
-    { type: "section", text: { type: "mrkdwn", text } },
-    {
-      type: "actions",
-      elements: [
-        {
-          type: "button",
-          action_id: COPY_ACTION_ID,
-          text: {
-            type: "plain_text",
-            text: copies.length === 1 ? "Copy to GitHub" : `Copy all ${copies.length} to GitHub`,
-          },
-          value: copyButtonValue(copies),
-          style: production ? "danger" : "primary",
-          confirm: {
-            title: { type: "plain_text", text: "Copy to GitHub?" },
-            text: {
-              type: "mrkdwn",
-              text: `Every workflow that can use ${targets.join(", ")} gets these values. Saving one of them again in kiln updates its copy.`,
-            },
-            confirm: { type: "plain_text", text: "Copy" },
-            deny: { type: "plain_text", text: "Don't" },
-          },
-        },
-      ],
-    },
-    {
-      type: "context",
-      elements: [
-        {
-          type: "mrkdwn",
-          text: "The values go from boat to GitHub, sealed with the repo's key; the agent never sees them.",
         },
       ],
     },
@@ -259,7 +180,7 @@ export function secretModal(context: ModalContext): Record<string, unknown> {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: `\`${context.name}\` for *${context.repo}*'s *${context.group}* secrets: ${context.description} Saved to boat environment \`${environmentName(context.repo, context.group)}\`; jobs started with these secrets get it as an environment variable. Setting it again replaces it.`,
+          text: `\`${context.name}\` for *${context.repo}*'s *${context.group}* secrets: ${context.description} Saved to ring0 environment \`${environmentName(context.repo, context.group)}\`; jobs started with these secrets get it as an environment variable. Setting it again replaces it.${alsoCopied(context)}`,
         },
       },
       {
@@ -292,8 +213,6 @@ export interface InteractivityDeps {
   readonly setSecret: (request: SecretRequest, value: string, savedBy: string) => Promise<void>;
   /** Deletes a secret and its label. */
   readonly deleteSecret: (deletion: SecretDeletion) => Promise<DeletionOutcome>;
-  /** Copies secrets into GitHub and records the copies; says what happened, in a sentence for the thread. */
-  readonly copyToGitHub: (copy: GitHubCopyRequest) => Promise<string>;
   /** Replaces a message's text and blocks: a clicked button's message becomes what happened. */
   readonly updateMessage: (
     channel: string,
@@ -302,8 +221,8 @@ export interface InteractivityDeps {
     blocks: Record<string, unknown>[],
   ) => Promise<unknown>;
   /**
-   * After a secret is saved: updates its GitHub copies with the value in hand, and says what happened in a
-   * sentence for the thread; undefined when it has none.
+   * After a secret is saved: with the value in hand, fills the GitHub targets asked for with it and updates
+   * the copies recorded before, and says what happened in a sentence for the thread; undefined when it has none.
    */
   readonly updateGitHubCopies: (request: SecretRequest, value: string) => Promise<string | undefined>;
   readonly postMessage: (channel: string, thread: string | undefined, text: string) => Promise<unknown>;
@@ -339,9 +258,27 @@ const notAllowed = (userId: string) =>
 const isGroup = (value: unknown): value is SecretGroup =>
   typeof value === "string" && (SECRET_GROUPS as readonly string[]).includes(value);
 
+function parseGitHub(value: unknown): GitHubCopy[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((copy: Partial<GitHubCopy> | null) =>
+    typeof copy?.repo === "string" && typeof copy.name === "string"
+      ? [
+          {
+            repo: copy.repo,
+            ...(typeof copy.environment === "string" && copy.environment
+              ? { environment: copy.environment }
+              : {}),
+            name: copy.name,
+          },
+        ]
+      : [],
+  );
+}
+
 function parseRequest(value: unknown, isRepo: (repo: string) => boolean): SecretRequest | null {
   try {
     const parsed = JSON.parse(String(value)) as Partial<SecretRequest>;
+    const github = parseGitHub(parsed.github);
     if (
       typeof parsed.repo === "string" &&
       typeof parsed.name === "string" &&
@@ -355,6 +292,7 @@ function parseRequest(value: unknown, isRepo: (repo: string) => boolean): Secret
         description: typeof parsed.description === "string" ? parsed.description : "",
         ...(typeof parsed.expires === "string" && parsed.expires ? { expires: parsed.expires } : {}),
         ...(typeof parsed.job === "string" && parsed.job ? { job: parsed.job } : {}),
+        ...(github.length > 0 ? { github } : {}),
       };
     }
   } catch {}
@@ -371,42 +309,6 @@ function parseDeletion(value: unknown, isRepo: (repo: string) => boolean): Secre
       isRepo(parsed.repo)
     )
       return { repo: parsed.repo, group: parsed.group, name: parsed.name };
-  } catch {}
-  return null;
-}
-
-function parseCopy(
-  parsed: Partial<GitHubCopyRequest>,
-  isRepo: (repo: string) => boolean,
-): GitHubCopyRequest | null {
-  if (
-    typeof parsed?.repo === "string" &&
-    isGroup(parsed.group) &&
-    isRepo(parsed.repo) &&
-    typeof parsed.github === "string" &&
-    Array.isArray(parsed.secrets) &&
-    parsed.secrets.length > 0 &&
-    parsed.secrets.every((s) => typeof s?.name === "string" && typeof s?.as === "string")
-  )
-    return {
-      repo: parsed.repo,
-      group: parsed.group,
-      github: parsed.github,
-      ...(typeof parsed.environment === "string" && parsed.environment
-        ? { environment: parsed.environment }
-        : {}),
-      secrets: parsed.secrets.map(({ name, as }) => ({ name, as })),
-    };
-  return null;
-}
-
-/** Every copy behind a button, or null when any is malformed. A button posted before batches holds one object. */
-function parseCopies(value: unknown, isRepo: (repo: string) => boolean): GitHubCopyRequest[] | null {
-  try {
-    const parsed = JSON.parse(String(value)) as unknown;
-    const list = (Array.isArray(parsed) ? parsed : [parsed]) as Partial<GitHubCopyRequest>[];
-    const copies = list.map((copy) => parseCopy(copy, isRepo));
-    if (copies.length > 0 && copies.every((copy) => copy !== null)) return copies as GitHubCopyRequest[];
   } catch {}
   return null;
 }
@@ -519,50 +421,21 @@ export async function handleInteractivity(request: Request, deps: InteractivityD
     return new Response(null, { status: 200 });
   }
 
-  const copy =
-    payload.type === "block_actions" && payload.actions?.find((a) => a.action_id === COPY_ACTION_ID);
-  if (copy) {
-    const copies = parseCopies(copy.value, deps.isRepo);
+  const retired =
+    payload.type === "block_actions" && payload.actions?.find((a) => a.action_id === RETIRED_COPY_ACTION_ID);
+  if (retired) {
     const channel = payload.channel?.id ?? payload.container?.channel_id;
-    const thread = payload.message?.thread_ts ?? payload.container?.thread_ts ?? payload.message?.ts;
     const message = payload.container?.message_ts ?? payload.message?.ts;
-    if (!copies || !channel) return new Response(null, { status: 200 });
-    deps.waitUntil(
-      (async () => {
-        if (!deps.mayEdit(userId)) return deps.postMessage(channel, thread, notAllowed(userId));
-        if (message) await settle(deps, channel, message, `<@${userId}> is copying to GitHub…`);
-        const outcomes: string[] = [];
-        for (const request of copies) {
-          try {
-            outcomes.push(await deps.copyToGitHub(request));
-            deps.log("secrets.github_copied", {
-              repo: request.repo,
-              group: request.group,
-              github: request.github,
-              environment: request.environment ?? null,
-              names: request.secrets.map((s) => s.name),
-              user: userId,
-            });
-          } catch (error) {
-            deps.log("secrets.github_copy_failed", {
-              repo: request.repo,
-              github: request.github,
-              environment: request.environment ?? null,
-              error: String(error),
-            });
-            outcomes.push(
-              `couldn't copy to ${request.github}${request.environment ? `'s ${request.environment} environment` : ""}: ${error instanceof Error ? error.message : String(error)}. Ask me to offer it again.`,
-            );
-          }
-        }
-        const [only] = outcomes;
-        const text =
-          outcomes.length === 1 && only
-            ? `<@${userId}> ${only}`
-            : `<@${userId}> copied to GitHub:\n${outcomes.map((outcome) => `• ${outcome}`).join("\n")}`;
-        return message ? settle(deps, channel, message, text) : deps.postMessage(channel, thread, text);
-      })().catch((error: unknown) => deps.log("secrets.notice_failed", { error: String(error) })),
-    );
+    deps.log("secrets.retired_copy_clicked", { user: userId });
+    if (channel && message)
+      deps.waitUntil(
+        settle(
+          deps,
+          channel,
+          message,
+          "Nothing was copied. A secret now goes to GitHub when it is saved, since kiln can't read a saved one back: ask me to ask for it again with its GitHub targets, and one save fills both.",
+        ),
+      );
     return new Response(null, { status: 200 });
   }
 

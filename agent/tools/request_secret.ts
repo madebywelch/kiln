@@ -1,17 +1,23 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 import { resolveJobId, viewJob } from "../../lib/board-jobs.ts";
+import { agentGitHubToken } from "../../lib/config.ts";
 import { configuredProjects } from "../../lib/deployment.ts";
+import { copyIssue, describeCopy, type GitHubCopy, githubName } from "../../lib/github-secrets.ts";
 import { expiryIssue } from "../../lib/secret-labels.ts";
 import { GROUP_MEANING, SECRET_GROUPS, secretNameIssue } from "../../lib/secrets.ts";
 import { team } from "../lib/board.ts";
 import { requestBlocks } from "../lib/secret-prompt.ts";
 import { slackApi, slackHere } from "../lib/slack.ts";
 
+/** GitHub targets one save fills: Slack's limit on the button's value (MAX_BUTTON_VALUE) may stop it sooner. */
+const MAX_GITHUB_TARGETS = 5;
+
 export default defineDynamic(() => {
   const projects = configuredProjects();
   if (!projects) return null;
   const repoKeys = Object.keys(projects) as [string, ...string[]];
+  const githubRepos = (key: string) => projects[key]?.repos.map((repo) => repo.github) ?? [];
 
   return defineTool({
     description: [
@@ -24,8 +30,17 @@ export default defineDynamic(() => {
       "names start PROD_READ_ (PROD_READ_DATABASE_URL), production-write names PROD_WRITE_. No other environment",
       "words: not STAGING_DATABASE_URL or DATABASE_URL_PROD. Only the person who made a credential knows how far it",
       "reaches: when it isn't clear, ask them which group before asking for it.",
-      "Use it when a job is paused for a secret (pass its job, and saving the last one it needs resumes it), or when",
-      "someone wants one set. Then say what it's for and stop; the thread hears when it's saved.",
+      "Use it when a job is paused for a secret (pass its job, and saving the last one it needs starts it again on a",
+      "new machine that has it), or when someone wants one set. Then say what it's for and stop; the thread hears",
+      "when it's saved.",
+      "For a secret GitHub Actions needs too, such as a key a deploy workflow reads, pass github: the same save seals",
+      "it into each target, and saving it again later updates them. That save is the only moment a copy can be made:",
+      "a saved secret can't be read back, so to copy one already saved, ask for it again with github. In GitHub it",
+      "takes its name without the group's prefix (PROD_WRITE_FLY_API_TOKEN becomes FLY_API_TOKEN), since the GitHub",
+      "environment says how far it reaches; pass `as` for another name. Production secrets go only into a GitHub",
+      "environment: set it up first with gh in your sandbox, with protection rules (deployment branches, required",
+      "reviewers): gh api -X PUT repos/OWNER/REPO/environments/NAME. Do the rest of GitHub with gh too: workflows,",
+      "listing and deleting GitHub secrets. Never gh secret set: a value would have to pass through you.",
     ].join("\n"),
     inputSchema: z.object({
       repo: z.enum(repoKeys),
@@ -47,12 +62,46 @@ export default defineDynamic(() => {
       job: z
         .string()
         .optional()
-        .describe("The job paused for this secret, e.g. #b799fe5c. Saving the last one it needs resumes it."),
+        .describe(
+          "The job paused for this secret, e.g. #b799fe5c. Saving the last one it needs starts it again.",
+        ),
+      github: z
+        .array(
+          z.object({
+            repo: z
+              .string()
+              .describe("The GitHub repo to copy into, owner/name: one of the project's repos."),
+            environment: z
+              .string()
+              .min(1)
+              .max(255)
+              .optional()
+              .describe(
+                "A GitHub environment, such as production. Without one, repository secrets: staging only.",
+              ),
+            as: z
+              .string()
+              .optional()
+              .describe("Its name in GitHub, when not its name here without the group's prefix."),
+          }),
+        )
+        .max(MAX_GITHUB_TARGETS)
+        .optional()
+        .describe("GitHub Actions secrets the same save also fills, for workflows that need this secret."),
     }),
     label: { start: ({ repo, group, name }) => `Ask for ${name} in ${repo}'s ${group} secrets` },
-    async execute({ repo, group, name, description, expires, job }, ctx) {
+    async execute({ repo, group, name, description, expires, job, github = [] }, ctx) {
       const issue = secretNameIssue(name, group) ?? (expires ? expiryIssue(expires) : null);
       if (issue) throw new Error(issue);
+      const copies: GitHubCopy[] = github.map((target) => ({
+        repo: target.repo,
+        ...(target.environment ? { environment: target.environment } : {}),
+        name: target.as ?? githubName(name, group),
+      }));
+      for (const copy of copies) {
+        const refused = copyIssue({ token: agentGitHubToken(), githubRepos }, { repo, group }, copy);
+        if (refused) throw new Error(refused);
+      }
       const here = slackHere(ctx);
       if (!here) throw new Error("not in Slack: a secret can only be asked for in a Slack conversation");
       const jobId = job ? await resolveJobId(team, job) : undefined;
@@ -78,11 +127,18 @@ export default defineDynamic(() => {
             description,
             ...(expires ? { expires } : {}),
             ...(jobId ? { job: jobId } : {}),
+            ...(copies.length > 0 ? { github: copies } : {}),
           }),
         },
         here.teamId,
       );
-      return { asked: name, repo, group, ...(job ? { resumes: job } : {}) };
+      return {
+        asked: name,
+        repo,
+        group,
+        ...(job ? { restarts: job } : {}),
+        ...(copies.length > 0 ? { alsoCopiesTo: copies.map(describeCopy) } : {}),
+      };
     },
   });
 });

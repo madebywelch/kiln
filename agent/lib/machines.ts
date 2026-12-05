@@ -1,10 +1,9 @@
 /**
- * The agent's handle on boat: launching job machines and writing repo secrets.
- * Reads BOAT_API_KEY, KILN_WORKER_CODE, the WORKER_* settings, and the inference
+ * The agent's handle on ring0: launching job machines and writing repo secrets.
+ * Reads RING0_API_KEY, KILN_WORKER_CODE, the WORKER_* settings, and the inference
  * endpoint (INFERENCE_*) from the Vercel project's environment.
  */
 
-import { Boat } from "../../lib/boat.ts";
 import { BOARD_TOKEN_FIX, keptMachineDays } from "../../lib/config.ts";
 import { readJobRules } from "../../lib/job-rules.ts";
 import type { Asker } from "../../lib/jobs.ts";
@@ -17,6 +16,7 @@ import {
   type TokenNotices,
   workerTokenCheck,
 } from "../../lib/machines.ts";
+import { createRing0Client, type Ring0Client } from "../../lib/ring0.ts";
 import { readSecretLabels } from "../../lib/secret-labels.ts";
 import { team } from "./board.ts";
 import { drive, secretLabelStore, trajectoryUploads } from "./drive.ts";
@@ -24,10 +24,11 @@ import { slackApi } from "./slack.ts";
 
 export const log: Log = (event, fields = {}) => console.info(JSON.stringify({ event, ...fields }));
 
-/** boat, or why it isn't configured. */
-export function boatClient(): Boat | string {
-  const key = process.env.BOAT_API_KEY;
-  return key ? new Boat(key) : "set BOAT_API_KEY on the agent's Vercel project";
+/** ring0, for job machines and repo secrets, or why it isn't configured. */
+export function ring0Client(): Ring0Client | string {
+  const apiKey = process.env.RING0_API_KEY?.trim();
+  if (!apiKey) return "set RING0_API_KEY on the agent's Vercel project";
+  return createRing0Client({ apiKey, apiUrl: process.env.RING0_API_URL });
 }
 
 /** A time Slack shows in each reader's own time zone. */
@@ -81,13 +82,13 @@ export const slackTokenNotices: TokenNotices = {
 };
 
 export function machineDeps(): MachineDeps | string {
-  const boat = boatClient();
-  if (typeof boat === "string") return boat;
+  const ring0 = ring0Client();
+  if (typeof ring0 === "string") return ring0;
   const config = launchConfig(process.env);
   const trajectoryUrl = trajectoryUploads();
   return {
     team,
-    boat,
+    ring0,
     config,
     log,
     notices: slackNotices,

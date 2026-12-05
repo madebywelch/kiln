@@ -16,13 +16,18 @@ export type Harness = (typeof HARNESSES)[number];
 export const endpointHarnesses: readonly Harness[] = ["claude", "pi"];
 
 /**
- * The Pi release Pi jobs run, from PI_PREFIX under the home directory (lib/machines.ts, setupScript): boat's own
- * when its image carries this release, else installed there, which takes half a minute (164 MB with its
- * provider SDKs).
+ * The Pi release Pi jobs run, from PI_PREFIX under the home directory (lib/machines.ts, startScript): the
+ * machine image's own when it carries this release, else installed there (164 MB with its provider SDKs).
  */
 export const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 export const PI_VERSION = "1.7.0";
 export const PI_PREFIX = ".kiln/pi";
+
+/** The Claude Code release Claude jobs run, installed when a job's machine starts (lib/machines.ts, startScript). */
+export const CLAUDE_CODE_VERSION = "2.1.337";
+
+/** The uv release on every job's machine, for the MCP servers a deployment runs from it. */
+export const UV_VERSION = "0.13.13";
 
 /**
  * The union of effort levels the harnesses accept. OpenCode has no `max`; its adapter sends `xhigh` instead
@@ -87,10 +92,10 @@ export type PromptCacheTtl = (typeof PROMPT_CACHE_TTLS)[number];
  */
 export const defaultPromptCacheTtl: PromptCacheTtl = "5m";
 
-/** Jobs that may run at once across every harness, each on its own boat machine. */
+/** Jobs that may run at once across every harness, each on its own ring0 microVM. */
 export const maxRunningJobs = 5;
 
-/** Days a failed job's stopped machine is kept, with its work, for retry_job to continue from. */
+/** Days a failed job's hibernated machine is kept, with its work, for retry_job to continue from. */
 export const keptMachineDays = 3;
 
 /**
@@ -99,7 +104,7 @@ export const keptMachineDays = 3;
  */
 export const sandboxSnapshotDays = 3;
 
-/** boat machine size for jobs. A Next.js dev build of a large app needs more than small's 4 GB. */
+/** ring0 microVM size for jobs: 4 vCPU, 8 GiB. A Next.js dev build of a large app needs more than small's 4 GiB. */
 export const machineType = "default" as const;
 
 /**
@@ -135,6 +140,6 @@ export const BOARD_TOKEN_FIX =
 /**
  * Minutes a worker that asked a question keeps its machine running and its slot, waiting for the answer,
  * before its job pauses with its work kept. An answer in time continues the job at once, in the same
- * session; a later one resumes the stopped machine when a slot is free.
+ * session; a later one wakes the hibernated machine when a slot is free.
  */
 export const answerWaitMinutes = 5;

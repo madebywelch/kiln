@@ -13,7 +13,7 @@ export default defineEval({
     turn.calledTool("machine_log", {
       input: (input: unknown) =>
         String((input as { job?: string }).job).includes("b799fe5c") ||
-        String((input as { job?: string }).job).startsWith("bx_"),
+        String((input as { job?: string }).job).startsWith("sbx-"),
     });
     turn.messageIncludes("WORKER_BOARD_TOKEN");
   },

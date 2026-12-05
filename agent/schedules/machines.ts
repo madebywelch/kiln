@@ -1,6 +1,6 @@
 /**
  * Every minute: a machine for each ready job, up to maxRunningJobs at once; a
- * stopped one for a job whose work is kept; none for jobs that are over. See
+ * hibernated one for a job whose work is kept; none for jobs that are over. See
  * lib/machines.ts.
  */
 
@@ -22,7 +22,7 @@ export default defineSchedule({
           if (
             result.launched.length ||
             result.resumed.length ||
-            result.stopped.length ||
+            result.hibernated.length ||
             result.deleted.length ||
             result.failed.length
           ) {

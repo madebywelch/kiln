@@ -2,7 +2,39 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { maskBytes, maskFiles, secretForms, secretMask } from "../worker/mask.ts";
+import { maskBytes, maskFiles, rememberedNames, secretForms, secretMask } from "../worker/mask.ts";
+
+describe("rememberedNames", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "kiln-names-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("keeps masking a secret an earlier start named after its group no longer holds it", async () => {
+    const path = join(dir, ".kiln", "masked-names.json");
+    expect(rememberedNames(path, ["STRIPE_API_KEY", "DATABASE_URL", "STRIPE_API_KEY"])).toEqual([
+      "DATABASE_URL",
+      "STRIPE_API_KEY",
+    ]);
+    const resumed = rememberedNames(path, ["DATABASE_URL", "LINEAR_API_KEY"]);
+    expect(resumed).toEqual(["DATABASE_URL", "LINEAR_API_KEY", "STRIPE_API_KEY"]);
+    const mask = secretMask({ STRIPE_API_KEY: "sk_live_0123456789abcdef" }, resumed);
+    expect(mask("key is sk_live_0123456789abcdef")).toBe("key is [STRIPE_API_KEY hidden]");
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual(resumed);
+  });
+
+  it("starts from this start's names when the file is missing or isn't a list of names", async () => {
+    const path = join(dir, "masked-names.json");
+    expect(rememberedNames(path, ["A_KEY"])).toEqual(["A_KEY"]);
+    await writeFile(path, "{not json");
+    expect(rememberedNames(path, ["B_KEY"])).toEqual(["B_KEY"]);
+    await writeFile(path, JSON.stringify({ A_KEY: true }));
+    expect(rememberedNames(path, ["C_KEY"])).toEqual(["C_KEY"]);
+  });
+});
 
 describe("secretMask", () => {
   it("hides a value, its encodings, and the password inside a URL", () => {

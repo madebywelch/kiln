@@ -2,8 +2,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readEnvFile } from "../scripts/boat-workers.ts";
 import { githubRepo, workerCodeUrl } from "../scripts/deploy.ts";
+import { loadRing0Key, readEnvFile } from "../scripts/env-file.ts";
 
 describe("readEnvFile", () => {
   it("reads a dotenv file without running it", async () => {
@@ -12,6 +12,10 @@ describe("readEnvFile", () => {
     expect(readEnvFile(join(dir, ".env"))).toEqual({ A: "1", B: "two words", C: "three" });
     expect(readEnvFile(join(dir, "missing"))).toEqual({});
     await rm(dir, { recursive: true });
+  });
+
+  it("takes the ring0 key from the environment before any file, trimmed", () => {
+    expect(loadRing0Key({ RING0_API_KEY: " ring0_from_env \n" })).toBe("ring0_from_env");
   });
 });
 

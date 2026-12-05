@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readEnvFile } from "./boat-workers.ts";
+import { readEnvFile } from "./env-file.ts";
 
 /** Pulls the linked project's development environment, as `vercel env pull` writes it. */
 export function vercelEnvPull(): Record<string, string> {

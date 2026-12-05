@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   agentName,
   everyJobServers,
+  MAX_PROJECT_KEY,
   parseDeployment,
   projectsOf,
   secretsNamedBy,
   serversFor,
   workerServer,
 } from "../lib/deployment.ts";
+import { environmentName, SECRET_GROUPS } from "../lib/secrets.ts";
 import { configSetting } from "../scripts/deploy.ts";
 
 const yaml = `
@@ -57,6 +59,23 @@ describe("kiln.config.yaml", () => {
       /harness/,
     );
     expect(() => configSetting("promptCacheTtl: 2h\n")).toThrow(/promptCacheTtl/);
+  });
+
+  it("refuses a repo or project key too long for its secrets' environments to keep their group", () => {
+    const repo = (key: string) => `repos:\n  ${key}:\n    github: acme/web\n    description: web\n`;
+    const longest = "k".repeat(MAX_PROJECT_KEY);
+    expect(() => configSetting(repo(`${longest}k`))).toThrow(/at most 42 characters/);
+    expect(() => configSetting(`${repo("web")}projects:\n  ${longest}k:\n    repos: [web]\n`)).toThrow(
+      /at most 42 characters/,
+    );
+    expect(() => configSetting(repo(longest))).not.toThrow();
+    expect(() => configSetting(repo("my repo"))).toThrow(
+      /repos\.my repo: repo: letters, digits, \., - and _/,
+    );
+    for (const group of SECRET_GROUPS) expect(environmentName(longest, group).length).toBeLessThanOrEqual(64);
+    expect(new Set(SECRET_GROUPS.map((group) => environmentName(longest, group))).size).toBe(
+      SECRET_GROUPS.length,
+    );
   });
 
   it("takes a prompt cache TTL for Claude jobs, and leaves it to kiln's default when it says none", () => {
@@ -178,7 +197,7 @@ describe("servers every job gets", () => {
     expect(typeof parse({ env: { KEY: "${MCP_REVYL_API_KEY}" }, jobs: { everywhere: true } })).toBe("object");
   });
 
-  it("can be the agent's everywhere connection too, but not a per-project one", () => {
+  it("can be the agent's own connection too, and never a project's", () => {
     const hosted = (agent: unknown) =>
       parseDeployment(
         JSON.stringify({
@@ -193,7 +212,16 @@ describe("servers every job gets", () => {
         }),
       );
     expect(typeof hosted({ everywhere: true })).toBe("object");
-    expect(hosted(true)).toContain("agent: { everywhere: true }, not agent: true");
+    expect(hosted(true)).toContain("the agent's own server is agent: { everywhere: true }");
+  });
+
+  it("are told what is wrong in a server's definition, not only that it is invalid", () => {
+    expect(parse({ command: 5 })).toBe(
+      "KILN_CONFIG is invalid: mcpServers.revyl.command: Invalid input: expected string, received number",
+    );
+    expect(parse({ jobs: { everywhere: true }, nope: 1 })).toBe(
+      'KILN_CONFIG is invalid: mcpServers.revyl: Unrecognized key: "nope"',
+    );
   });
 
   it("reach a job's machine without the setting only kiln reads", () => {
