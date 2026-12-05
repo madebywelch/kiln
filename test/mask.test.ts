@@ -21,8 +21,8 @@ describe("rememberedNames", () => {
     ]);
     const resumed = rememberedNames(path, ["DATABASE_URL", "LINEAR_API_KEY"]);
     expect(resumed).toEqual(["DATABASE_URL", "LINEAR_API_KEY", "STRIPE_API_KEY"]);
-    const mask = secretMask({ STRIPE_API_KEY: "sk_live_0123456789abcdef" }, resumed);
-    expect(mask("key is sk_live_0123456789abcdef")).toBe("key is [STRIPE_API_KEY hidden]");
+    const mask = secretMask({ STRIPE_API_KEY: "a-value-kept-from-the-first-start" }, resumed);
+    expect(mask("key is a-value-kept-from-the-first-start")).toBe("key is [STRIPE_API_KEY hidden]");
     expect(JSON.parse(await readFile(path, "utf8"))).toEqual(resumed);
   });
 
