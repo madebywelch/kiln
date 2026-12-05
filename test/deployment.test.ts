@@ -219,3 +219,13 @@ describe("the agent's name", () => {
     expect(() => configSetting('name: "<script>"\n')).toThrow(/name/);
   });
 });
+
+describe("what pnpm run deploy uploads", () => {
+  it("leaves out everything git ignores: the Vercel CLI reads .vercelignore and never .gitignore", () => {
+    const read = (name: string) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+    expect(read(".vercelignore")).toBe(read(".gitignore"));
+    expect(read(".vercelignore").split("\n")).toEqual(
+      expect.arrayContaining([".env", "kiln.config.yaml", "notes.local.md", "trajectories/"]),
+    );
+  });
+});

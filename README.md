@@ -79,7 +79,7 @@ What you ask for wins over the repo's defaults for that kind of job, which win o
 | Worker credentials | `WORKER_*` on the Vercel project; see [docs/workers.md](docs/workers.md) | `pnpm run deploy` |
 | A repo's secrets | Ask the agent in Slack, naming the group | nothing: the next job with that group gets them |
 
-`pnpm run deploy` deploys the agent and pins the code job machines download to the same commit, so commit and push first. It also checks `kiln.config.yaml` and sends it to the Vercel project as `KILN_CONFIG`; a broken file stops the deploy before anything changes.
+`pnpm run deploy` deploys the agent and pins the code job machines download to the same commit, so commit and push first. It also checks `kiln.config.yaml` and sends it to the Vercel project as `KILN_CONFIG`; a broken file stops the deploy before anything changes. It uploads what a push would: `.vercelignore` is a link to `.gitignore`, so no file git ignores (`.env`, `notes.local.md`) is uploaded.
 
 Third-party skills are vendored unmodified under their own licenses; [skills/vendor.json](skills/vendor.json) records each one's source, hash, and license, and [skills/LICENSES/](skills/LICENSES) holds the texts. A skill for one repo belongs in that repo's `.claude/skills/`.
 
