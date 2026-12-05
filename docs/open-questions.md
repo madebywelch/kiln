@@ -10,6 +10,11 @@ From Nov 24 to Dec 1, 124 Eve sessions a day were created — in one three-hour 
 - **Not yet checked:** the session's workflow run.
 - **Why it still matters:** if each report starts a fresh session, the agent answers it without the thread's earlier context.
 
+## A full ring0 fleet fails a session's first sandbox call
+
+When ring0 has no free node, creating a session's microVM returns `429 resource_exhausted`, and after about 15 seconds of retries the tool call that needed it fails ([field-notes.md](field-notes.md), ring0.run). The agent calls again by itself, at the cost of a failed call and a slower turn: 4 of 150 `bash` calls on the first evening on ring0, one session waiting almost 3 minutes. Every scheduled firing is a new session ([field-notes.md](field-notes.md), eve), so each one that runs a command needs a new microVM and can meet this.
+- **Not decided:** retry longer inside the provider's `start()`, reuse one microVM across a schedule's firings, or move to a tier with reserved capacity.
+
 ## Two turns at once in one thread
 
 A scheduled task's firing and a job's report for the same news ran at the same time in one Slack thread: each read Slack history and the drive, found nothing done, and both posted the same message 19 seconds apart, edited the same files, and made the same schedule. eve runs one turn at a time per session, but a dynamic schedule's firing always starts a new session, even in a thread that has one ([field-notes.md](field-notes.md), eve), and separate sessions run independently. So a firing and anything else in its thread can overlap. `once` keys on `slack_post` stop the duplicate post; duplicate schedules and drive edits are not covered. Serializing them needs eve to deliver a firing into the thread's existing session, or to queue sessions that share an address.
