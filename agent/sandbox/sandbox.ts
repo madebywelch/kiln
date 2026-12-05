@@ -70,7 +70,7 @@ if (!token && process.env.VERCEL) {
 
 const useRing0 = Boolean(process.env.VERCEL?.trim() || process.env.RING0_API_KEY?.trim());
 
-export const environment = useRing0
+const ring0 = useRing0
   ? Ring0Sandbox.environment({
       size: "micro",
       idleTimeoutMs: 60_000,
@@ -79,8 +79,28 @@ export const environment = useRing0
       prepare: preparePackages,
       ...(token ? { env: { GH_TOKEN: GH_TOKEN_PLACEHOLDER }, networkPolicy: githubPolicy(token) } : {}),
     })
-  : DefaultSandbox.environment({
-      prepare: preparePackages,
-    });
+  : undefined;
 
-export default defineSandbox(() => environment.open());
+export const environment =
+  ring0 ??
+  DefaultSandbox.environment({
+    prepare: preparePackages,
+  });
+
+/**
+ * Whether a schedule started the turn that opens the sandbox: a task's firing, a job's report, a
+ * pull request update, a webhook's hand-over. eve sets `schedule` on the session for that turn only,
+ * and its selector's type leaves it out (docs/field-notes.md, eve).
+ */
+export function startedBySchedule(session: object): boolean {
+  return "schedule" in session && session.schedule !== undefined;
+}
+
+/**
+ * Opens the session's sandbox. A scheduled turn's session is never reached again, so nothing would
+ * wake its microVM: it is deleted once idle instead of hibernated (docs/decisions.md, The agent's
+ * sandbox).
+ */
+export default defineSandbox(({ session }) =>
+  ring0 ? ring0.open(startedBySchedule(session) ? { whenIdle: "delete" } : undefined) : environment.open(),
+);

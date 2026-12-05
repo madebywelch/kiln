@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { GH_TOKEN_PLACEHOLDER, githubPolicy } from "../agent/sandbox/sandbox.ts";
+import { GH_TOKEN_PLACEHOLDER, githubPolicy, startedBySchedule } from "../agent/sandbox/sandbox.ts";
+
+describe("which turns open a sandbox that is deleted when idle", () => {
+  const session = { id: "s", auth: { current: null, initiator: null }, turn: { id: "t", sequence: 0 } };
+
+  it("keeps the sandbox of a turn a person started, and of a session eve describes without a schedule", () => {
+    expect(startedBySchedule(session)).toBe(false);
+    expect(startedBySchedule({ ...session, schedule: undefined })).toBe(false);
+  });
+
+  it("marks the sandbox of a turn a schedule started", () => {
+    expect(startedBySchedule({ ...session, schedule: { definition: "tasks", instance: "check-back" } })).toBe(
+      true,
+    );
+  });
+});
 
 describe("the sandbox's GitHub policy", () => {
   it("signs GitHub's API and git hosts at ring0's egress proxy, leaves other egress open, and keeps the token out of the placeholder", () => {

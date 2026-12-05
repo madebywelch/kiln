@@ -53,6 +53,7 @@ interface FakeRing0State {
   }[];
   failNextCreate?: { readonly status: number; readonly error: string; readonly message: string }[];
   failNextGet?: { readonly status: number; readonly error: string; readonly message: string };
+  failNextDelete?: { readonly status: number; readonly error: string; readonly message: string };
   duplicateNameAllowed?: boolean;
   simulate502OnFileErrors?: boolean;
 }
@@ -150,6 +151,11 @@ function createFakeRing0() {
       if (method === "GET" && rest === "" && state.failNextGet) {
         const failure = state.failNextGet;
         state.failNextGet = undefined;
+        return json(failure.status, { error: failure.error, message: failure.message });
+      }
+      if (method === "DELETE" && rest === "" && state.failNextDelete) {
+        const failure = state.failNextDelete;
+        state.failNextDelete = undefined;
         return json(failure.status, { error: failure.error, message: failure.message });
       }
       const sbx = state.sandboxes.get(id);
@@ -616,6 +622,51 @@ describe("Ring0Sandbox provider lifecycle", () => {
     await impl.onSessionEnd(ctx, started.state, { reason: "completed" });
     expect(fake.state.sandboxes.has(started.state.sandboxId as string)).toBe(false);
     await impl.onSessionEnd(ctx, started.state, { reason: "completed" });
+  });
+
+  it("keeps a microVM whose delete on idle failed, and hibernates one recorded before whenIdle existed", async () => {
+    const fake = createFakeRing0();
+    const impl = getImplementation({ apiKey: "ring0_test", fetch: fake.fetch });
+    const artifact = await impl.prepare(prepareCtx());
+
+    const firing = sessionCtx("task-firing-outage");
+    const once = await impl.start(firing, { whenIdle: "delete" }, artifact);
+    fake.state.failNextDelete = { status: 500, error: "internal", message: "boom" };
+    await expect(impl.onSessionIdle?.(firing, once.state, {})).rejects.toBeInstanceOf(Ring0Error);
+    expect(fake.state.sandboxes.get(once.state.sandboxId as string)?.state).toBe("running");
+
+    const thread = sessionCtx("thread-before-when-idle");
+    const started = await impl.start(thread, undefined, artifact);
+    const recordedBefore = {
+      version: 1,
+      sandboxId: started.state.sandboxId as string,
+      sandboxName: started.state.sandboxName as string,
+    };
+    await impl.onSessionIdle?.(thread, recordedBefore, {});
+    expect(fake.state.sandboxes.get(started.state.sandboxId as string)?.state).toBe("hibernated");
+  });
+
+  it("deletes a microVM opened with whenIdle: delete once its session is idle, and starts the session a fresh one after", async () => {
+    const fake = createFakeRing0();
+    const impl = getImplementation({ apiKey: "ring0_test", fetch: fake.fetch });
+    const artifact = await impl.prepare(prepareCtx());
+    const ctx = sessionCtx("task-firing");
+
+    const first = await impl.start(ctx, { whenIdle: "delete" }, artifact);
+    expect(first.state.deleteWhenIdle).toBe(true);
+    expect(fake.state.sandboxes.get(first.state.sandboxId as string)?.state).toBe("running");
+
+    await impl.onSessionIdle?.(ctx, first.state, {});
+    expect(fake.state.sandboxes.has(first.state.sandboxId as string)).toBe(false);
+    await impl.onSessionIdle?.(ctx, first.state, {});
+
+    await expect(impl.resume(ctx, artifact, first.state)).rejects.toBeInstanceOf(SandboxSessionGoneError);
+
+    const second = await impl.start(ctx, undefined, artifact);
+    expect(second.state.sandboxId).not.toBe(first.state.sandboxId);
+    expect(second.state.deleteWhenIdle).toBe(false);
+    await impl.onSessionIdle?.(ctx, second.state, {});
+    expect(fake.state.sandboxes.get(second.state.sandboxId as string)?.state).toBe("hibernated");
   });
 
   it("throws SandboxTemplateNotProvisionedError for missing or orphaned template snapshot and SandboxSessionGoneError on gone session", async () => {

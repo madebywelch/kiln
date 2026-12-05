@@ -2,7 +2,8 @@
  * The agent's ring0.run sandboxes and template snapshots.
  *
  * eve gives every session that uses its sandbox its own microVM (`eve-sbx-ring0-…`), created at the
- * first use, hibernated to $0/sec once idle, and destroyed when the session ends. Template snapshots (`eve-sbx-tpl-ring0-…`) keep their stopped
+ * first use, hibernated to $0/sec once idle (deleted instead when a scheduled turn opened it), and
+ * destroyed when the session ends. Template snapshots (`eve-sbx-tpl-ring0-…`) keep their stopped
  * builder microVM ($0/sec) so ZFS clones succeed on `from_snapshot`. kiln's hourly schedule deletes
  * session sandboxes that are stopped, errored, or hibernated longer than `sandboxSnapshotDays`, and
  * `pnpm sandboxes` reports everything kiln owns on ring0 and prunes stale sessions and older

@@ -7,7 +7,8 @@
  *   ZFS CoW clones via `from_snapshot` succeed.
  * - `start()` idempotently opens or creates one microVM per Eve session from that snapshot.
  * - `resume()` wakes a hibernated microVM, or throws `SandboxSessionGoneError`.
- * - `onSessionIdle()` hibernates the microVM to $0/sec compute while keeping RAM and disk.
+ * - `onSessionIdle()` hibernates the microVM to $0/sec compute while keeping RAM and disk, or
+ *   deletes one opened with `whenIdle: "delete"`.
  * - `onSessionEnd()` destroys the microVM cleanly.
  */
 
@@ -92,6 +93,12 @@ export interface Ring0SandboxOpenOptions {
   readonly size?: Ring0SandboxSize;
   readonly idleHibernateSecs?: number;
   readonly hardTtlSecs?: number;
+  /**
+   * What happens to the microVM once its session is idle: `"hibernate"` (the default) keeps its RAM
+   * and disk for the session's next turn; `"delete"` removes it, for a session nothing will reach
+   * again. A session that does take another turn gets a fresh microVM.
+   */
+  readonly whenIdle?: "hibernate" | "delete";
 }
 
 export interface Ring0SandboxExtensions {
@@ -111,6 +118,8 @@ interface Ring0SessionState {
   readonly version: 1;
   readonly sandboxId: string;
   readonly sandboxName: string;
+  /** Whether the microVM was opened with `whenIdle: "delete"`. */
+  readonly deleteWhenIdle: boolean;
   readonly [key: string]: SandboxJson;
 }
 
@@ -305,7 +314,12 @@ function parseSessionState(value: unknown): Ring0SessionState | null {
   if (!isObjectRecord(value)) return null;
   if (value.version !== 1) return null;
   if (typeof value.sandboxId !== "string" || typeof value.sandboxName !== "string") return null;
-  return { version: 1, sandboxId: value.sandboxId, sandboxName: value.sandboxName };
+  return {
+    version: 1,
+    sandboxId: value.sandboxId,
+    sandboxName: value.sandboxName,
+    deleteWhenIdle: value.deleteWhenIdle === true,
+  };
 }
 
 function isNotFoundError(error: unknown): boolean {
@@ -910,22 +924,25 @@ export const Ring0Sandbox = defineSandboxProvider<
         const artifact = parseArtifact(rawArtifact);
         const client = getClient();
         const sandboxName = ring0SessionName(ctx.session.id, namePrefix);
+        const opened = (sandbox: Ring0SandboxRecord) => ({
+          connection: createRing0Connection(
+            client,
+            sandbox.id,
+            sandboxName,
+            workspaceRoot,
+            commandTimeoutSecs,
+          ),
+          state: {
+            version: 1,
+            sandboxId: sandbox.id,
+            sandboxName,
+            deleteWhenIdle: openOptions?.whenIdle === "delete",
+          } satisfies Ring0SessionState,
+        });
 
         const existing = await findLiveByName(client, sandboxName);
         const firstExisting = existing[0];
-        if (firstExisting) {
-          const awake = await ensureAwake(client, firstExisting);
-          return {
-            connection: createRing0Connection(
-              client,
-              awake.id,
-              sandboxName,
-              workspaceRoot,
-              commandTimeoutSecs,
-            ),
-            state: { version: 1, sandboxId: awake.id, sandboxName },
-          };
-        }
+        if (firstExisting) return opened(await ensureAwake(client, firstExisting));
 
         const mergedEnv: Record<string, string> = {
           HOME: "/root",
@@ -956,19 +973,7 @@ export const Ring0Sandbox = defineSandboxProvider<
           }
           if (isConflictError(error)) {
             const raced = (await findLiveByName(client, sandboxName))[0];
-            if (raced) {
-              const awake = await ensureAwake(client, raced);
-              return {
-                connection: createRing0Connection(
-                  client,
-                  awake.id,
-                  sandboxName,
-                  workspaceRoot,
-                  commandTimeoutSecs,
-                ),
-                state: { version: 1, sandboxId: awake.id, sandboxName },
-              };
-            }
+            if (raced) return opened(await ensureAwake(client, raced));
           }
           throw error;
         }
@@ -977,27 +982,14 @@ export const Ring0Sandbox = defineSandboxProvider<
         const winner = concurrent[0];
         if (winner && winner.id !== created.id) {
           await client.destroySandbox(created.id).catch(() => {});
-          const awake = await ensureAwake(client, winner);
-          return {
-            connection: createRing0Connection(
-              client,
-              awake.id,
-              sandboxName,
-              workspaceRoot,
-              commandTimeoutSecs,
-            ),
-            state: { version: 1, sandboxId: awake.id, sandboxName },
-          };
+          return opened(await ensureAwake(client, winner));
         }
 
         const awake = await ensureAwake(client, created);
         if (!artifact.snapshotId) {
           await ensureWorkspaceRoot(client, awake.id);
         }
-        return {
-          connection: createRing0Connection(client, awake.id, sandboxName, workspaceRoot, commandTimeoutSecs),
-          state: { version: 1, sandboxId: awake.id, sandboxName },
-        };
+        return opened(awake);
       },
 
       async resume(_ctx, _rawArtifact, rawState) {
@@ -1043,6 +1035,16 @@ export const Ring0Sandbox = defineSandboxProvider<
         const client = getClient();
         const state = parseSessionState(rawState);
         const sandboxName = state?.sandboxName ?? ring0SessionName(ctx.session.id, namePrefix);
+
+        if (state?.deleteWhenIdle) {
+          try {
+            await client.destroySandbox(state.sandboxId, signal);
+          } catch (error) {
+            if (!isNotFoundError(error)) throw error;
+          }
+          console.log(JSON.stringify({ event: "sandbox.deleted_when_idle", sandbox: sandboxName }));
+          return;
+        }
 
         let target: Ring0SandboxRecord | undefined;
         if (state) {
