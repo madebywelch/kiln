@@ -17,6 +17,7 @@ repos:
     baseBranch: main                     # optional, default main
     defaults:                            # optional, per kind of job; see lib/config.ts for the global ones
       investigate: { model: haiku, effort: medium }
+    machine: medium                      # optional: small (2 vCPU, 4 GiB, the default) or medium (4 vCPU, 8 GiB)
     mcp: [linear]                        # servers below that this repo's jobs get
 
   app:

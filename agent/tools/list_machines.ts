@@ -8,7 +8,7 @@ import { ring0Client } from "../lib/machines.ts";
 export default defineTool({
   description:
     "List the job machines on ring0.run, kiln's compute: one microVM per job, each with its job, harness, " +
-    "state, and age. For diagnosing jobs that sit ready, never start, or stall. A hibernated machine holds a " +
+    "size, state, and age. For diagnosing jobs that sit ready, never start, or stall. A hibernated machine holds a " +
     "job's kept work; a stopped or error one is over and is deleted within a minute. Read a running one's " +
     "worker log with machine_log: a machine's first two minutes are its setup, and the log says how far it is.",
   inputSchema: z.object({}),

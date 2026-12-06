@@ -5,6 +5,7 @@
  */
 
 import {
+  defaultMachine,
   defaultModels,
   defaultSelection,
   EFFORTS,
@@ -15,6 +16,8 @@ import {
   harnessEfforts,
   type JobKind,
   KINDS,
+  MACHINE_SIZES,
+  type MachineSize,
   type Selection,
 } from "./config.ts";
 import type { RepoConfig } from "./deployment.ts";
@@ -231,6 +234,8 @@ export interface JobSpec extends Selection {
   readonly priority?: boolean | undefined;
   /** The secret group its machine gets. Default: none. */
   readonly secrets?: JobSecrets | undefined;
+  /** The size of its machine, fixed when the job is posted. A job from before sizes gets the default. */
+  readonly machine?: MachineSize | undefined;
   /** A change job that adds to this open pull request, on its branch, instead of opening its own. */
   readonly continues?: PullBranch | undefined;
   /** Open pull requests in the project's other repos from the same branch, which the job adds to as well. */
@@ -360,6 +365,7 @@ interface JobMeta {
   readonly model?: string;
   readonly origin?: SlackOrigin;
   readonly secrets?: JobSecrets;
+  readonly machine?: MachineSize;
   readonly continues?: PullBranch;
   readonly alsoContinues?: readonly SiblingPull[];
   readonly work?: string;
@@ -473,6 +479,7 @@ export function encodeJob(spec: JobSpec): EncodedJob {
     ...(spec.model !== undefined ? { model: spec.model } : {}),
     ...(spec.origin ? { origin: spec.origin } : {}),
     ...(spec.secrets && spec.secrets !== "none" ? { secrets: spec.secrets } : {}),
+    ...(spec.machine ? { machine: spec.machine } : {}),
     ...(spec.continues ? { continues: spec.continues } : {}),
     ...(spec.continues && spec.alsoContinues?.length ? { alsoContinues: spec.alsoContinues } : {}),
     ...(spec.work ? { work: spec.work } : {}),
@@ -575,6 +582,8 @@ export function decodeJob(root: {
   const brief = heading ? withoutMeta.slice(heading[0].length) : withoutMeta;
   const rawKind = labels.kind ?? (typeof meta?.kind === "string" ? meta.kind : undefined);
   const rawSecrets = labels[SECRETS_LABEL] ?? (typeof meta?.secrets === "string" ? meta.secrets : undefined);
+  const machine =
+    meta?.machine === undefined ? undefined : oneOf("machine", String(meta.machine), MACHINE_SIZES);
 
   return {
     repo,
@@ -584,6 +593,7 @@ export function decodeJob(root: {
     kind: oneOf("kind", rawKind, KINDS),
     ...runs,
     secrets: rawSecrets === undefined ? "none" : oneOf(SECRETS_LABEL, rawSecrets, JOB_SECRETS),
+    ...(machine ? { machine } : {}),
     ...(continues ? { continues } : {}),
     ...(alsoContinues.length ? { alsoContinues } : {}),
     ...(stackedOn ? { stackedOn } : {}),
@@ -615,6 +625,24 @@ export function decodeStackedOn(value: string): PullBranch {
     head: match[3] as string,
     branch: match[4] as string,
   };
+}
+
+/**
+ * What a failed job's reason starts with when its machine's kernel killed processes for want of memory during
+ * the run (worker/job.ts). The job's report tells the agent what that takes (reportMessage).
+ */
+export const OUT_OF_MEMORY = "its machine ran out of memory";
+
+/**
+ * The size of a job's machine: what was asked for, then the repo's or project's own (`machine` in
+ * kiln.config.yaml), then the global default.
+ */
+export function resolveMachine(
+  repoKey: string,
+  requested: MachineSize | undefined,
+  registry: Readonly<Record<string, Pick<RepoConfig, "machine">>>,
+): MachineSize {
+  return requested ?? registry[repoKey]?.machine ?? defaultMachine;
 }
 
 /** `claude opus/high`, or `opencode default/xhigh` when the CLI picks the model. */

@@ -11,6 +11,7 @@ const update = reportMessage(
     repo: "web",
     kind: "change",
     runsOn: "claude opus/high",
+    machine: "small",
     heldBy: null,
     result: "Draft PR: https://github.com/acme/web/pull/42",
     reason: null,

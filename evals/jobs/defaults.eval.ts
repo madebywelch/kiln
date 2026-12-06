@@ -20,6 +20,7 @@ export default defineEval({
           job.harness === undefined &&
           job.model === undefined &&
           job.effort === undefined &&
+          job.machine === undefined &&
           /snow/i.test(job.brief ?? "")
         );
       },

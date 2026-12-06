@@ -30,6 +30,7 @@ import {
   type JobSpec,
   KEPT_UNTIL_LABEL,
   MAX_JOB_LABELS,
+  OUT_OF_MEMORY,
   REPORT_LABEL,
   REPORT_PENDING,
   RESUME_LABEL,
@@ -89,9 +90,11 @@ describe("posting and reading jobs", () => {
       title: spec.title,
       repo: spec.repo,
       runsOn: "claude opus/high",
+      machine: "small",
       origin: spec.origin,
       needs: [],
     });
+    expect(await postJob(team, { ...spec, machine: "medium" })).toMatchObject({ machine: "medium" });
     const { message } = await team.thread(job.id, { limit: 1 });
     expect(message.labels).toEqual({ "board.task": "ready", kiln: "job", repo: "web" });
     expect(decodeJob(message)).toMatchObject({ harness: "claude", model: "opus", effort: "high" });
@@ -414,6 +417,7 @@ describe("reportMessage", () => {
     repo: "r",
     kind: "change",
     runsOn: "claude opus/high",
+    machine: "small" as const,
     heldBy: null,
     result: null,
     reason: null,
@@ -447,6 +451,24 @@ describe("reportMessage", () => {
     const message = reportMessage({ ...job, secretsNeeded: ["LINEAR_API_KEY"] }, "");
     expect(message).toContain("It runs with no secrets, so saving one can't resume it");
     expect(message).toContain("start it again with that group");
+  });
+
+  it("tells the agent a job that ran out of memory needs a new job on a bigger machine, not a retry", () => {
+    const failed = { ...job, state: "failed", question: null };
+    const reason = `${OUT_OF_MEMORY} (2 processes killed): claude exited 137`;
+    const message = reportMessage({ ...failed, reason }, "");
+    expect(message).toContain(`Reason: ${reason}`);
+    expect(message).toContain("Its machine was small (2 vCPU, 4 GiB)");
+    expect(message).toContain("retry_job would run out of memory again");
+    expect(message).toContain("start_job with machine medium");
+    const largest = reportMessage({ ...failed, reason, machine: "medium" }, "");
+    expect(largest).toContain("Its machine was medium (4 vCPU, 8 GiB), the largest kiln launches");
+    expect(largest).not.toContain("start_job");
+    for (const other of [
+      reportMessage({ ...failed, reason: "claude exited 3" }, ""),
+      reportMessage({ ...job, state: "completed", question: null, reason }, ""),
+    ])
+      expect(other).not.toContain("Its machine was");
   });
 
   it("clips a long report", () => {

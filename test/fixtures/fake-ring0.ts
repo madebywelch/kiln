@@ -48,6 +48,8 @@ export class FakeRing0 {
   readonly lost = new Set<string>();
   /** Machines whose saved memory is gone: a wake boots them from disk, counted from generation 1 again. */
   readonly bootsFromDisk = new Set<string>();
+  /** Machines with no systemd-run: the command that starts the worker exits 127 there. */
+  readonly noSystemd = new Set<string>();
   /** What the next create is refused with, once: ring0's status and error code. */
   refuseCreate: { status: number; error: string } | undefined;
   /** What the next wake is refused with, once. */
@@ -172,7 +174,8 @@ export class FakeRing0 {
             machine.folders.delete(released);
             return out("");
           }
-          if (/^nohup setsid bash \S+start\.sh/.test(cmd)) {
+          if (/; nohup setsid systemd-run --scope \S.* bash \S+start\.sh/.test(cmd)) {
+            if (this.noSystemd.has(machine.id)) return out("", 127);
             machine.starts++;
             return out("");
           }

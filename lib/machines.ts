@@ -18,12 +18,14 @@ import { type Board, BoardError, board, type MessageView } from "@vercel/board";
 import {
   BOARD_TOKEN_FIX,
   CLAUDE_CODE_VERSION,
+  defaultMachine,
   defaultPromptCacheTtl,
   enabledHarnesses,
   endpointHarnesses,
   type Harness,
   keptMachineDays,
-  machineType,
+  MACHINE_SIZES,
+  machineSizes,
   maxRunningJobs,
   PI_PACKAGE,
   PI_PREFIX,
@@ -99,6 +101,8 @@ export interface Machine {
   /** The board ID of the job the machine was launched for. */
   readonly job: string;
   readonly harness: string;
+  /** Its size by kiln's name (`machineSizes`), or ring0's own word for a size kiln doesn't launch. */
+  readonly size: string;
   /** `hibernated` holds kept work and can wake; `stopped` and `error` are over. */
   readonly state: Ring0SandboxState;
   readonly createdAt: string;
@@ -113,7 +117,10 @@ export const machineName = (harness: Harness, jobId: string): string =>
 
 /** The job machine a ring0 microVM is, from its name; undefined for every other microVM on the account. */
 export function machineOf(
-  sandbox: Pick<Ring0SandboxRecord, "id" | "name" | "state" | "created_at" | "generation" | "hard_ttl_secs">,
+  sandbox: Pick<
+    Ring0SandboxRecord,
+    "id" | "name" | "size" | "state" | "created_at" | "generation" | "hard_ttl_secs"
+  >,
 ): Machine | undefined {
   const match = new RegExp(`^${MACHINE_PREFIX}([a-z]+)-(.+)$`).exec(sandbox.name ?? "");
   if (!match?.[1] || !match[2]) return undefined;
@@ -121,6 +128,7 @@ export function machineOf(
     id: sandbox.id,
     harness: match[1],
     job: match[2],
+    size: MACHINE_SIZES.find((size) => machineSizes[size].ring0 === sandbox.size) ?? sandbox.size,
     state: sandbox.state,
     createdAt: sandbox.created_at,
     generation: sandbox.generation,
@@ -439,6 +447,17 @@ export function workerSettings(
   };
 }
 
+/**
+ * Runs the start script in the background, in a systemd scope of its own that goes on when the kernel kills
+ * one of its processes for want of memory (`OOMPolicy=continue`). ring0 runs a machine's commands in its guest
+ * daemon's unit, and systemd's default stops a unit, with every process in it, when one of them is killed that
+ * way: a build that ran out of memory would take the worker and the CLI with it. In the scope the CLI sees
+ * its command killed and the worker reports the run (OUT_OF_MEMORY). A scope, unlike a service, keeps the
+ * environment it was started with, which holds the job's secrets. A machine without systemd-run fails the
+ * start where the agent sees it, rather than in the background where nothing does.
+ */
+export const START_COMMAND = `command -v systemd-run > /dev/null || { echo 'no systemd-run on this machine' >&2; exit 127; }; nohup setsid systemd-run --scope --quiet --collect -p OOMPolicy=continue bash ${MACHINE_HOME}/${START_SCRIPT_PATH} > /dev/null 2>&1 < /dev/null &`;
+
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 /**
@@ -694,9 +713,10 @@ export async function launchMachine(
       fix: "set them on the agent's Vercel project, then pnpm run deploy",
     });
   const { environment } = secrets;
+  const size = spec.machine ?? defaultMachine;
   const created = await ring0.createSandbox({
     name: machineName(spec.harness, job.id),
-    size: machineType,
+    size: machineSizes[size].ring0,
     ...(environment ? { environment } : {}),
     idle_hibernate_secs: 0,
     hard_ttl_secs: machineLifeSeconds(config),
@@ -721,6 +741,7 @@ export async function launchMachine(
     job: job.id,
     machine: machine.id,
     harness: spec.harness,
+    size,
     environment: environment ?? null,
     secrets: Object.keys(secrets.settings.secrets),
     launch: launches + 1,
@@ -960,11 +981,7 @@ async function startWorker(
       content: startScript(config.code, spec.harness),
       mode: 0o700,
     });
-    await runOn(
-      ring0,
-      machine.id,
-      `nohup setsid bash ${MACHINE_HOME}/${START_SCRIPT_PATH} > /dev/null 2>&1 < /dev/null &`,
-    );
+    await runOn(ring0, machine.id, START_COMMAND);
   } catch (error) {
     await ring0.exec(machine.id, { cmd: `rmdir ${marker}`, timeout_secs: 30 }).catch(() => undefined);
     throw error;

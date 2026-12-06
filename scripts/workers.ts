@@ -2,7 +2,7 @@
  * Looks at the job machines on ring0.run. The agent launches and deletes them
  * (lib/machines.ts); these commands only read.
  *
- *   node scripts/workers.ts status       every job machine: its job, harness, state, and age
+ *   node scripts/workers.ts status       every job machine: its job, harness, size, state, and age
  *   node scripts/workers.ts logs <id>    a running machine's worker log, by job ID or machine ID
  *
  * Reads RING0_API_KEY from the environment, .env.local, or .env.
@@ -17,7 +17,7 @@ async function status(ring0: Ring0Client): Promise<void> {
   if (machines.length === 0) process.stdout.write("no job machines: nothing is running\n");
   for (const m of machines) {
     process.stdout.write(
-      `${m.machine}  ${m.harness.padEnd(8)} ${m.state.padEnd(10)} ${String(m.minutes).padStart(4)}m  job ${m.job}\n`,
+      `${m.machine}  ${m.harness.padEnd(8)} ${m.size.padEnd(7)} ${m.state.padEnd(10)} ${String(m.minutes).padStart(4)}m  job ${m.job}\n`,
     );
   }
 }

@@ -104,8 +104,31 @@ export const keptMachineDays = 3;
  */
 export const sandboxSnapshotDays = 3;
 
-/** ring0 microVM size for jobs: 4 vCPU, 8 GiB. A Next.js dev build of a large app needs more than small's 4 GiB. */
-export const machineType = "default" as const;
+/**
+ * The sizes a job's machine comes in, by kiln's own names, and the ring0 microVM size behind each. kiln names
+ * them because ring0 calls its 4 vCPU size `default`, which is not what a job gets by default here.
+ */
+export const MACHINE_SIZES = ["small", "medium"] as const;
+export type MachineSize = (typeof MACHINE_SIZES)[number];
+export const machineSizes: Readonly<
+  Record<
+    MachineSize,
+    { readonly ring0: "small" | "default"; readonly vcpus: number; readonly memoryGiB: number }
+  >
+> = {
+  small: { ring0: "small", vcpus: 2, memoryGiB: 4 },
+  medium: { ring0: "default", vcpus: 4, memoryGiB: 8 },
+};
+
+/**
+ * The size a job's machine gets when neither the request nor the project's defaults name one. A job whose
+ * build or tests need more memory, such as a dev build of a large Next.js app, runs on medium.
+ */
+export const defaultMachine: MachineSize = "small";
+
+/** `small (2 vCPU, 4 GiB)`: a size as tool descriptions and docs name it. */
+export const describeMachine = (size: MachineSize): string =>
+  `${size} (${machineSizes[size].vcpus} vCPU, ${machineSizes[size].memoryGiB} GiB)`;
 
 /**
  * The agent's GitHub token: KILN_GH_TOKEN, or the workers' WORKER_GH_TOKEN when that is unset.

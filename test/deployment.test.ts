@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { defaultMachine } from "../lib/config.ts";
 import {
   agentName,
   everyJobServers,
@@ -10,6 +11,7 @@ import {
   serversFor,
   workerServer,
 } from "../lib/deployment.ts";
+import { resolveMachine } from "../lib/jobs.ts";
 import { environmentName, SECRET_GROUPS } from "../lib/secrets.ts";
 import { configSetting } from "../scripts/deploy.ts";
 
@@ -167,7 +169,29 @@ describe("projects", () => {
     const clash = `${repos}  c:\n    github: acme/c\n    description: c\nprojects:\n${project("c", "a, b")}`;
     expect(() => configSetting(clash)).toThrow(/also a repo outside this project/);
     const memberMcp = `repos:\n  a:\n    github: acme/a\n    description: a\n    mcp: [linear]\n  b:\n    github: acme/b\n    description: b\nprojects:\n${project("p", "a, b")}mcpServers:\n  linear:\n    url: x\n`;
-    expect(() => configSetting(memberMcp)).toThrow(/set its defaults and mcp on the project/);
+    expect(() => configSetting(memberMcp)).toThrow(/set its defaults, machine, and mcp on the project/);
+    const memberMachine = `repos:\n  a:\n    github: acme/a\n    description: a\n    machine: medium\n  b:\n    github: acme/b\n    description: b\nprojects:\n${project("p", "a, b")}`;
+    expect(() => configSetting(memberMachine)).toThrow(/set its defaults, machine, and mcp on the project/);
+  });
+
+  it("carry a repo's or project's machine size to its jobs, and refuse a size kiln doesn't launch", () => {
+    const repos =
+      "repos:\n  a:\n    github: acme/a\n    description: a\n  b:\n    github: acme/b\n    description: b\n  solo:\n    github: acme/solo\n    description: solo\n    machine: medium\n  plain:\n    github: acme/plain\n    description: plain\n";
+    const config = parseDeployment(
+      configSetting(`${repos}projects:\n  p:\n    description: p\n    repos: [a, b]\n    machine: medium\n`),
+    );
+    if (typeof config === "string") throw new Error(config);
+    const projects = projectsOf(config);
+    expect(projects.p?.machine).toBe("medium");
+    expect(projects.solo?.machine).toBe("medium");
+    expect(projects.plain?.machine).toBeUndefined();
+    expect(resolveMachine("p", undefined, projects)).toBe("medium");
+    expect(resolveMachine("p", "small", projects)).toBe("small");
+    expect(resolveMachine("plain", undefined, projects)).toBe(defaultMachine);
+    expect(resolveMachine("plain", "medium", projects)).toBe("medium");
+    expect(() => configSetting(repos.replace("machine: medium", "machine: default"))).toThrow(
+      /repos.solo.machine/,
+    );
   });
 });
 

@@ -53,7 +53,7 @@ export interface TrajectorySummary {
   readonly job: string;
   readonly ref: string;
   readonly title: string;
-  /** The job's board labels merged with static spec metadata (repo, kind, runs, secrets, work). No credentials. */
+  /** The job's board labels merged with static spec metadata (repo, kind, runs, secrets, machine, work). No credentials. */
   readonly labels: Readonly<Record<string, string>>;
   readonly outcome: string;
   readonly reason?: string;
@@ -61,4 +61,6 @@ export interface TrajectorySummary {
   readonly endedAt: string;
   /** How long the coding CLI itself ran, in milliseconds. */
   readonly harnessMs: number;
+  /** Processes the machine's kernel killed during the run because memory ran out. Absent on older runs. */
+  readonly oomKills?: number;
 }

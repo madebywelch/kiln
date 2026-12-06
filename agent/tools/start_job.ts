@@ -3,12 +3,15 @@ import { z } from "zod";
 import { postJob, resolveJobId } from "../../lib/board-jobs.ts";
 import {
   agentGitHubToken,
+  defaultMachine,
   defaultModels,
   defaultSelection,
+  describeMachine,
   EFFORTS,
   enabledHarnesses,
   type Harness,
   harnessEfforts,
+  MACHINE_SIZES,
 } from "../../lib/config.ts";
 import { configuredProjects } from "../../lib/deployment.ts";
 import { drivePath } from "../../lib/drive.ts";
@@ -23,6 +26,7 @@ import {
   MAX_JOB_FILES,
   MAX_JOB_NEEDS,
   MAX_TITLE_CHARS,
+  resolveMachine,
   resolveSelection,
 } from "../../lib/jobs.ts";
 import { JOB_SECRETS } from "../../lib/secrets.ts";
@@ -51,7 +55,8 @@ export default defineDynamic(() => {
           `${kind}: ${describeSelection({ ...defaultSelection[kind as keyof typeof defaultSelection], ...d })}`,
       )
       .join(", ");
-    return `- ${key}: ${repo.description}${together}${own ? ` (defaults: ${own})` : ""}`;
+    const machine = repo.machine ? ` (machine: ${repo.machine})` : "";
+    return `- ${key}: ${repo.description}${together}${own ? ` (defaults: ${own})` : ""}${machine}`;
   });
   const HARNESS_LINES: Readonly<Record<Harness, string>> = {
     claude: "claude (Claude Code: opus, sonnet, haiku)",
@@ -82,6 +87,7 @@ export default defineDynamic(() => {
       "",
       `Unless the user names them: change jobs run on ${describeSelection(defaultSelection.change)} (the implementer), investigate jobs on ${describeSelection(defaultSelection.investigate)} (the researcher, fast).`,
       'Pass harness, model, or effort only when the user asked for them ("opus at max effort", "sonnet, low effort").',
+      `Each job gets its own machine: ${describeMachine(defaultMachine)} unless its repo or project above names another.`,
     ].join("\n"),
     inputSchema: z.object({
       repo: z.enum(repoKeys),
@@ -103,6 +109,15 @@ export default defineDynamic(() => {
         .optional()
         .describe("The harness CLI's model name or alias, e.g. opus, sonnet, gpt-6.2-sol."),
       effort: z.enum(EFFORTS).optional(),
+      machine: z
+        .enum(MACHINE_SIZES)
+        .optional()
+        .describe(
+          `The size of the job's machine: ${MACHINE_SIZES.map(describeMachine).join(" or ")}. Leave it out unless ` +
+            "the person names a size or asks for more or less memory or CPU, or an earlier job on this work failed " +
+            "saying its machine ran out of memory. A job keeps the machine it starts on: to give its work a bigger " +
+            "one, start a new job.",
+        ),
       files: z
         .array(z.string())
         .max(MAX_JOB_FILES)
@@ -242,6 +257,7 @@ export default defineDynamic(() => {
           origin: thread ? { ...thread, ...(asker ? { asker } : {}) } : undefined,
           priority: input.priority,
           secrets: input.secrets,
+          machine: resolveMachine(input.repo, input.machine, repos),
           ...(continues ? { continues, alsoContinues } : {}),
           ...(stackedOn ? { stackedOn } : {}),
           ...(workId ? { work: workId } : {}),
@@ -255,6 +271,7 @@ export default defineDynamic(() => {
         job: `#${job.ref}`,
         state: job.state,
         runsOn: job.runsOn,
+        machine: job.machine,
         secrets: job.secrets,
         reportsTo: reportsTo(job.origin, here),
         ...(job.needs.length ? { dependsOn: job.needs.map((ref) => `#${ref}`) } : {}),

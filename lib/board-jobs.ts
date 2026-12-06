@@ -4,7 +4,13 @@
  */
 
 import { type Board, BoardError, type MessageView } from "@vercel/board";
-import { answerWaitMinutes } from "./config.ts";
+import {
+  answerWaitMinutes,
+  defaultMachine,
+  describeMachine,
+  MACHINE_SIZES,
+  type MachineSize,
+} from "./config.ts";
 import type { JobFile } from "./job-files.ts";
 import {
   artifactPath,
@@ -21,6 +27,7 @@ import {
   KEPT_UNTIL_LABEL,
   MAX_JOB_NEEDS,
   NEEDS_SECRETS_LABEL,
+  OUT_OF_MEMORY,
   PRIORITY_HIGH,
   PRIORITY_LABEL,
   REPORT_INLINE_CHARS,
@@ -47,6 +54,8 @@ export interface JobView {
   readonly repo: string;
   readonly kind: string;
   readonly runsOn: string;
+  /** The size of its machine (lib/config.ts, machineSizes). */
+  readonly machine: MachineSize;
   readonly heldBy: string | null;
   readonly result: string | null;
   readonly reason: string | null;
@@ -84,6 +93,7 @@ export function viewJob(root: MessageView): JobView {
     repo: spec.repo,
     kind: spec.kind,
     runsOn: describeSelection(spec),
+    machine: spec.machine ?? defaultMachine,
     heldBy: task?.claim?.actor ?? null,
     result: task?.result ?? null,
     reason: task?.reason ?? null,
@@ -476,6 +486,14 @@ export function reportMessage(job: JobView, lastReport: string, files: readonly 
   } else {
     if (job.result) lines.push(`Result: ${job.result}`);
     if (job.reason) lines.push(`Reason: ${job.reason}`);
+    if (job.state === "failed" && job.reason?.startsWith(OUT_OF_MEMORY)) {
+      const bigger = MACHINE_SIZES[MACHINE_SIZES.indexOf(job.machine) + 1];
+      lines.push(
+        bigger
+          ? `Its machine was ${describeMachine(job.machine)}, and a job keeps the machine it starts on: retry_job would run out of memory again. More memory takes a new job: start_job with machine ${bigger}, on its pull request if it opened one.`
+          : `Its machine was ${describeMachine(job.machine)}, the largest kiln launches: the work has to use less memory, such as fewer builds or test workers at once.`,
+      );
+    }
     lines.push(
       "Tell this thread what came of it in a sentence or two, with the pull request link if there is one.",
     );

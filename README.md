@@ -69,9 +69,9 @@ What you ask for wins over the repo's defaults for that kind of job, which win o
 | To change | Edit | Then |
 |---|---|---|
 | The agent's name | `name` in `kiln.config.yaml` (default `eve`), its Slack app, and the first line of its `AGENTS.md` | `pnpm run deploy`, then update `AGENTS.md`; the drive keeps its files |
-| Repos, projects, their default models, and their MCP servers; Claude jobs' prompt cache TTL (`promptCacheTtl`, default `5m`) | `kiln.config.yaml`, gitignored; copy [kiln.config.example.yaml](kiln.config.example.yaml) | `pnpm run deploy` |
+| Repos, projects, their default models, machine size (`machine`), and their MCP servers; Claude jobs' prompt cache TTL (`promptCacheTtl`, default `5m`) | `kiln.config.yaml`, gitignored; copy [kiln.config.example.yaml](kiln.config.example.yaml) | `pnpm run deploy` |
 | Global default models | `defaultSelection` in [lib/config.ts](lib/config.ts) | `pnpm run deploy` |
-| How many jobs run at once, across every harness, and machine size | `maxRunningJobs` and `machineType` in [lib/config.ts](lib/config.ts) | `pnpm run deploy` |
+| How many jobs run at once, across every harness, and the size of a job's machine when nothing names one | `maxRunningJobs` and `defaultMachine` in [lib/config.ts](lib/config.ts) | `pnpm run deploy` |
 | The agent's identity, rules, and what it knows about people | `AGENTS.md` in its drive (Blob, `kiln/drive/`); the starter for a new drive is [lib/agents-starter.ts](lib/agents-starter.ts) | nothing: read fresh every turn |
 | The agent's skills | [agent/skills/](agent/skills) | `pnpm run deploy` |
 | The workers' house rules | [worker/instructions.md](worker/instructions.md) | `pnpm run deploy` |
@@ -109,7 +109,7 @@ Third-party skills are vendored unmodified under their own licenses; [skills/ven
 ## Operate it
 
 ```sh
-pnpm workers:status              # every job machine: harness, state, age, job
+pnpm workers:status              # every job machine: harness, size, state, age, job
 pnpm workers:logs <job id>       # a running job machine's worker log, by job or machine ID
 pnpm trajectories --days 7 --repo <key>   # download job trajectories (the CLIs' sessions) into trajectories/
 pnpm sandboxes                   # the agent's ring0.run sandboxes and templates; prune deletes stale ones

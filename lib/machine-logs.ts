@@ -21,6 +21,8 @@ export interface MachineView {
   /** The board ID of the job the machine was launched for. */
   readonly job: string;
   readonly harness: string;
+  /** small or medium (lib/config.ts, machineSizes). */
+  readonly size: string;
   /** ring0's state: `hibernated` holds a job's kept work, its memory and disk saved. */
   readonly state: string;
   /** Minutes since the machine was created. */
@@ -32,6 +34,7 @@ export function viewMachine(machine: Machine, now: number): MachineView {
     machine: machine.id,
     job: machine.job,
     harness: machine.harness,
+    size: machine.size,
     state: machine.state,
     minutes: Math.round((now - Date.parse(machine.createdAt)) / 60_000),
   };

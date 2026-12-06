@@ -18,6 +18,7 @@ import {
   type JobSpec,
   jobRef,
   MAX_JOB_LABELS,
+  OUT_OF_MEMORY,
   REPORT_LABEL,
   RESUME_LABEL,
   RESUMED_AT_LABEL,
@@ -50,6 +51,7 @@ import {
   KEEP_AFTER_MS,
   type OpenPullRequest,
   type Outcome,
+  oomKills,
   type PullRequestState,
   type RegistryEntry,
   resumePrompt,
@@ -142,6 +144,8 @@ interface RunOptions {
   home?: string;
   trajectoryUrl?: string;
   putTrajectory?: (url: string, body: Uint8Array) => Promise<void>;
+  /** The machine's count of processes killed for memory, each time the worker reads it. */
+  oomKills?: () => Promise<number | undefined>;
   /** Runs before each command the worker runs, as when someone pushes while the job works. */
   beforeExec?: (command: string, args: readonly string[]) => void;
   promptCacheTtl?: "5m" | "1h";
@@ -217,6 +221,7 @@ async function work(
     ...(options.home ? { home: options.home } : {}),
     ...(options.trajectoryUrl ? { trajectoryUrl: options.trajectoryUrl } : {}),
     ...(options.putTrajectory ? { putTrajectory: options.putTrajectory } : {}),
+    ...(options.oomKills ? { oomKills: options.oomKills } : {}),
     ...(options.promptCacheTtl ? { promptCacheTtl: options.promptCacheTtl } : {}),
     ...(options.steerPollMs ? { steerPollMs: options.steerPollMs } : {}),
   });
@@ -266,6 +271,56 @@ describe("failure paths", () => {
     expect(view.state).toBe("failed");
     expect(view.reason).toBe("claude exited 3");
     expect(log.at(-1)?.text).toContain("boom: rate limited");
+  });
+
+  it("says a failed job's machine ran out of memory when its kernel killed processes during the run", async () => {
+    const job = await postJob(team, spec);
+    const counts = [3, 5];
+    const events: { event: string; fields: Record<string, unknown> }[] = [];
+    const { outcome } = await work({ mode: "fail", events, oomKills: async () => counts.shift() });
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      reason: `${OUT_OF_MEMORY} (2 processes killed): claude exited 3`,
+    });
+    expect((await readJob(team, job.id)).job.reason).toBe(
+      `${OUT_OF_MEMORY} (2 processes killed): claude exited 3`,
+    );
+    expect(events).toContainEqual({
+      event: "job.out_of_memory",
+      fields: { task: job.id, killed: 2, outcome: "failed" },
+    });
+  });
+
+  it("leaves a failed job's reason alone when nothing was killed for memory, or the machine doesn't say", async () => {
+    await postJob(team, spec);
+    const events: { event: string; fields: Record<string, unknown> }[] = [];
+    const steady = await work({ mode: "fail", events, oomKills: async () => 4 });
+    expect(steady.outcome).toMatchObject({ kind: "failed", reason: "claude exited 3" });
+    await postJob(team, spec);
+    const silent = await work({ mode: "fail", events, oomKills: async () => undefined });
+    expect(silent.outcome).toMatchObject({ kind: "failed", reason: "claude exited 3" });
+    expect(events.filter(({ event }) => event === "job.out_of_memory")).toEqual([]);
+  });
+
+  it("logs a kill for memory on a job that still finished, and reports the job as it ended", async () => {
+    await postJob(team, { ...spec, kind: "investigate" });
+    const counts = [0, 1];
+    const events: { event: string; fields: Record<string, unknown> }[] = [];
+    const { outcome } = await work({ mode: "nothing", events, oomKills: async () => counts.shift() });
+    expect(outcome.kind).toBe("completed");
+    expect(events).toContainEqual({
+      event: "job.out_of_memory",
+      fields: { task: expect.any(String), killed: 1, outcome: "completed" },
+    });
+  });
+
+  it("reads the kernel's count of kills for memory, and nothing where there is no count", async () => {
+    const vmstat = join(root, "vmstat");
+    await writeFile(vmstat, "nr_free_pages 1024\noom_kill 7\noom_kill_other 99\n");
+    expect(await oomKills(vmstat)).toBe(7);
+    await writeFile(vmstat, "nr_free_pages 1024\n");
+    expect(await oomKills(vmstat)).toBeUndefined();
+    expect(await oomKills(join(root, "no-such-file"))).toBeUndefined();
   });
 
   it("fails a job whose harness reports an error", async () => {
@@ -1227,7 +1282,7 @@ describe("trajectories", () => {
   const DB_URL = "postgres://reader:s3cret-Passw0rd@db.internal:5432/app";
 
   it("uploads each run's masked sessions, output, and summary before the job settles", async () => {
-    const job = await postJob(team, { ...spec, kind: "investigate" });
+    const job = await postJob(team, { ...spec, kind: "investigate", machine: "medium" });
     const home = join(root, "home");
     const sessions = join(home, ".claude", "projects", "-work");
     await mkdir(sessions, { recursive: true });
@@ -1260,7 +1315,8 @@ describe("trajectories", () => {
       ref: jobRef(job.id),
       title: spec.title,
       outcome: "completed",
-      labels: { repo: spec.repo, kind: "investigate" },
+      labels: { repo: spec.repo, kind: "investigate", machine: "medium" },
+      oomKills: 0,
     });
     expect(Date.parse(summary.endedAt)).toBeGreaterThanOrEqual(Date.parse(summary.startedAt));
     expect(await readFile(join(unpacked, ".claude", "projects", "-work", "s.jsonl"), "utf8")).toBe(

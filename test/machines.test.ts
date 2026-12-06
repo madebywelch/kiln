@@ -46,6 +46,7 @@ import {
   machineName,
   machineOf,
   reconcileMachines,
+  START_COMMAND,
   START_MARKER,
   STARTUP_GRACE_MS,
   serversWithSecrets,
@@ -407,6 +408,7 @@ describe("machine names", () => {
     expect(machineName("pi", "msg_1-a")).toBe("kiln-job-pi-msg_1-a");
     const sandbox = {
       id: "sbx-9",
+      size: "default" as const,
       state: "running" as const,
       created_at: "2026-01-01T00:00:00Z",
       generation: 3,
@@ -416,6 +418,7 @@ describe("machine names", () => {
       id: "sbx-9",
       harness: "pi",
       job: "msg_1-a",
+      size: "medium",
       state: "running",
       createdAt: "2026-01-01T00:00:00Z",
       generation: 3,
@@ -431,6 +434,20 @@ describe("machine names", () => {
       "x-kiln-job-pi-1",
     ])
       expect(machineOf({ ...sandbox, ...(name === undefined ? {} : { name }) })).toBeUndefined();
+  });
+
+  it("give a machine's size kiln's name, and ring0's own for a size kiln doesn't launch", () => {
+    const sandbox = {
+      id: "sbx-9",
+      name: "kiln-job-pi-msg_1-a",
+      state: "running" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      generation: 1,
+      hard_ttl_secs: 3600,
+    };
+    expect(machineOf({ ...sandbox, size: "small" })?.size).toBe("small");
+    expect(machineOf({ ...sandbox, size: "default" })?.size).toBe("medium");
+    expect(machineOf({ ...sandbox, size: "xlarge" })?.size).toBe("xlarge");
   });
 });
 
@@ -652,6 +669,29 @@ describe("launchMachine", () => {
     expect(fake.machines).toHaveLength(0);
   });
 
+  it("refuses to launch a job whose machine size it doesn't know, rather than pick one for it", async () => {
+    const job = await postJob(team, { ...spec, machine: "medium" });
+    const root = await message(job.id);
+    const huge = { ...root, text: root.text.replace('"machine":"medium"', '"machine":"huge"') };
+    expect(huge.text).not.toBe(root.text);
+    await expect(launchMachine(deps, huge)).rejects.toThrow(/machine=huge is not one of small, medium/);
+    expect(fake.machines).toHaveLength(0);
+  });
+
+  it("launches a job on the size it was posted with, and one posted before sizes on the default", async () => {
+    const medium = await postJob(team, { ...spec, machine: "medium" });
+    await launchMachine(deps, medium.message);
+    const small = await postJob(team, { ...spec, machine: "small" });
+    await launchMachine(deps, small.message);
+    const unsized = await postJob(team, spec);
+    expect(unsized.message.text).not.toContain('"machine"');
+    await launchMachine(deps, unsized.message);
+    expect(fake.machines.map(({ size }) => size)).toEqual(["default", "small", "small"]);
+    expect(
+      events.filter(({ event }) => event === "machines.launched").map(({ fields }) => fields?.size),
+    ).toEqual(["medium", "small", "small"]);
+  });
+
   it("gives up saying no error was logged when the last machine said nothing", async () => {
     const job = await postJob(team, spec);
     await team.label(job.id, { set: { [FAILED_STARTS_LABEL]: String(MAX_FAILED_STARTS) } });
@@ -689,7 +729,7 @@ describe("launchMachine", () => {
     const [launched] = fake.machines;
     expect(launched).toMatchObject({
       name: `kiln-job-claude-${job.id}`,
-      size: "default",
+      size: "small",
       environment: undefined,
       idle_hibernate_secs: 0,
       hard_ttl_secs: STARTUP_GRACE_MS / 1000 + (180 + 30) * 60,
@@ -721,8 +761,9 @@ describe("launchMachine", () => {
     });
     expect(settings?.UNRELATED).toBeUndefined();
     expect(launched?.files[1]?.content).toBe(startScript(everyHarness.code, "claude"));
-    expect(launched?.commands.at(-1)).toBe(
-      `nohup setsid bash ${MACHINE_HOME}/.kiln/start.sh > /dev/null 2>&1 < /dev/null &`,
+    expect(launched?.commands.at(-1)).toBe(START_COMMAND);
+    expect(START_COMMAND).toContain(
+      `nohup setsid systemd-run --scope --quiet --collect -p OOMPolicy=continue bash ${MACHINE_HOME}/.kiln/start.sh > /dev/null 2>&1 < /dev/null &`,
     );
     expect(launched?.commands.some((command) => command.includes("ghp_push"))).toBe(false);
     expect((await message(job.id)).labels).toMatchObject({ [LAUNCHES_LABEL]: "1" });
@@ -900,6 +941,27 @@ describe("starting a machine's worker", () => {
     expect(machine.starts).toBe(1);
     expect(events.map((e) => e.event)).toContain("machines.worker_started");
     expect((await message(job.id)).labels[LAUNCHES_LABEL]).toBe("1");
+  });
+
+  it("counts no worker started on a machine that can't put it in a scope of its own, and tries again", async () => {
+    const job = await postJob(team, spec);
+    await launchMachine(deps, job.message);
+    const machine = fake.machine("sbx-1");
+    machine.folders.clear();
+    machine.starts = 0;
+    events.length = 0;
+    fake.noSystemd.add("sbx-1");
+
+    await reconcileMachines(deps);
+    expect(machine.starts).toBe(0);
+    expect(machine.folders.size).toBe(0);
+    expect(events.map((e) => e.event)).not.toContain("machines.worker_started");
+    expect(JSON.stringify(events)).toContain("exited 127");
+
+    fake.noSystemd.delete("sbx-1");
+    await reconcileMachines(deps);
+    expect(machine.starts).toBe(1);
+    expect(events.map((e) => e.event)).toContain("machines.worker_started");
   });
 
   it("happens once, however many reconciles find its job still unclaimed", async () => {

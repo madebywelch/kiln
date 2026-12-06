@@ -217,6 +217,24 @@ describe("inferHarness", () => {
 });
 
 describe("encodeJob and decodeJob", () => {
+  it("refuses a job whose machine size kiln doesn't launch", () => {
+    const encoded = encodeJob({ ...spec, machine: "medium" });
+    const huge = { ...encoded, text: encoded.text.replace('"machine":"medium"', '"machine":"huge"') };
+    expect(() => decodeJob(huge)).toThrow(/machine=huge is not one of small, medium/);
+    const number = { ...encoded, text: encoded.text.replace('"machine":"medium"', '"machine":8') };
+    expect(() => decodeJob(number)).toThrow(/machine=8 is not one of small, medium/);
+  });
+
+  it("keeps a job's machine size in its metadata, and none for a job posted without one", () => {
+    const encoded = encodeJob({ ...spec, machine: "medium" });
+    expect(encoded.labels).toEqual({ kiln: "job", repo: "web" });
+    expect(decodeJob(encoded).machine).toBe("medium");
+    expect(decodeJob(encodeJob({ ...spec, machine: "small" })).machine).toBe("small");
+    const unsized = encodeJob(spec);
+    expect(unsized.text).not.toContain("machine");
+    expect(decodeJob(unsized)).not.toHaveProperty("machine");
+  });
+
   it("round-trips a job with static metadata in the root text rather than labels", () => {
     const encoded = encodeJob({ ...spec, work: "msg_a1b2c3d4-0000-4000-8000-000000000000_1" });
     expect(encoded.labels).toEqual({ kiln: "job", repo: "web" });

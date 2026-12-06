@@ -22,7 +22,7 @@
  */
 
 import { z } from "zod";
-import { EFFORTS, HARNESSES, KINDS, PROMPT_CACHE_TTLS } from "./config.ts";
+import { EFFORTS, HARNESSES, KINDS, MACHINE_SIZES, PROMPT_CACHE_TTLS } from "./config.ts";
 
 const text = z.string().min(1);
 const strings = z.record(z.string(), z.string());
@@ -117,6 +117,8 @@ export const RepoSchema = z.strictObject({
   baseBranch: text.optional(),
   /** Overrides of the global defaults for jobs on this repo, by kind of job. */
   defaults: z.partialRecord(z.enum(KINDS), SelectionOverride).optional(),
+  /** The size of the machine jobs on this repo get, when not the global default (`defaultMachine`). */
+  machine: z.enum(MACHINE_SIZES).optional(),
   /** Names from `mcpServers` that jobs on this repo get. */
   mcp: z.array(z.string()).default([]),
 });
@@ -129,6 +131,8 @@ export const ProjectSchema = z.strictObject({
   repos: z.array(z.string()).min(2, "a project groups at least two repos"),
   /** Overrides of the global defaults for the project's jobs, by kind of job. */
   defaults: z.partialRecord(z.enum(KINDS), SelectionOverride).optional(),
+  /** The size of the machine the project's jobs get, when not the global default (`defaultMachine`). */
+  machine: z.enum(MACHINE_SIZES).optional(),
   /** Names from `mcpServers` that the project's jobs get. */
   mcp: z.array(z.string()).default([]),
 });
@@ -216,11 +220,11 @@ export const DeploymentSchema = z
             path,
             message: `${repo} is already in project ${inProject.get(repo)}`,
           });
-        } else if (member.defaults || member.mcp.length > 0) {
+        } else if (member.defaults || member.machine || member.mcp.length > 0) {
           ctx.addIssue({
             code: "custom",
             path: ["repos", repo],
-            message: `${repo} is in project ${project}: set its defaults and mcp on the project`,
+            message: `${repo} is in project ${project}: set its defaults, machine, and mcp on the project`,
           });
         }
         inProject.set(repo, project);
@@ -253,6 +257,7 @@ export interface Project {
   readonly description: string;
   readonly repos: readonly ProjectRepo[];
   readonly defaults?: RepoConfig["defaults"];
+  readonly machine?: RepoConfig["machine"];
   readonly mcp: readonly string[];
 }
 
@@ -264,11 +269,11 @@ export function projectsOf(config: Deployment): Record<string, Project> {
   };
   const grouped = new Set(Object.values(config.projects).flatMap((project) => project.repos));
   const projects: Record<string, Project> = {};
-  for (const [key, { description, defaults, mcp }] of Object.entries(config.repos)) {
-    if (!grouped.has(key)) projects[key] = { description, repos: [repo(key)], defaults, mcp };
+  for (const [key, { description, defaults, machine, mcp }] of Object.entries(config.repos)) {
+    if (!grouped.has(key)) projects[key] = { description, repos: [repo(key)], defaults, machine, mcp };
   }
-  for (const [key, { description, repos, defaults, mcp }] of Object.entries(config.projects)) {
-    projects[key] = { description, repos: repos.map(repo), defaults, mcp };
+  for (const [key, { description, repos, defaults, machine, mcp }] of Object.entries(config.projects)) {
+    projects[key] = { description, repos: repos.map(repo), defaults, machine, mcp };
   }
   return projects;
 }

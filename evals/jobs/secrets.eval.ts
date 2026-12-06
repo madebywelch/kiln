@@ -11,6 +11,7 @@ const failed = reportMessage(
     repo: "web",
     kind: "investigate",
     runsOn: "opencode openai/gpt-6-luna-fast/medium",
+    machine: "small",
     heldBy: null,
     result: null,
     reason:

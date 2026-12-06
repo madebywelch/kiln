@@ -6,13 +6,23 @@ import type { ToolStub } from "eve/evals";
  * Every tool that leaves the process is stubbed here; keep it that way.
  */
 
-/** `runsOn` is what the pool reports back; give it the selection the eval expects the agent to ask for. */
-export const stubsFor = (runsOn: string): ToolStub[] => [
+/**
+ * `runsOn` and `machine` are what the pool reports back; give them the selection and machine size the eval
+ * expects the agent to ask for.
+ */
+export const stubsFor = (runsOn: string, machine = "small"): ToolStub[] => [
   {
     id: "start-job",
     tool: "start_job",
     outcome: {
-      response: { job: "#b799fe5c", state: "ready", runsOn, secrets: "none", reportsTo: "this thread" },
+      response: {
+        job: "#b799fe5c",
+        state: "ready",
+        runsOn,
+        machine,
+        secrets: "none",
+        reportsTo: "this thread",
+      },
     },
   },
   { id: "list-jobs", tool: "list_jobs", outcome: { response: { jobs: [] } } },
@@ -206,6 +216,7 @@ export type JobInput = {
   harness?: string;
   model?: string;
   effort?: string;
+  machine?: string;
   files?: string[];
   pull_request?: number;
   stack_on?: number;

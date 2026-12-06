@@ -46,13 +46,21 @@ describe("machineViews", () => {
     machine("sbx-2", {
       state: "hibernated",
       name: "kiln-job-pi-msg_b",
+      size: "small",
       created_at: "2026-11-28T10:10:00.000Z",
     });
     machine("sbx-1");
     const now = Date.parse("2026-11-28T10:30:00.000Z");
     expect(await machineViews(ring0, now)).toEqual([
-      { machine: "sbx-1", job: "msg_sbx-1", harness: "claude", state: "running", minutes: 30 },
-      { machine: "sbx-2", job: "msg_b", harness: "pi", state: "hibernated", minutes: 20 },
+      {
+        machine: "sbx-1",
+        job: "msg_sbx-1",
+        harness: "claude",
+        size: "medium",
+        state: "running",
+        minutes: 30,
+      },
+      { machine: "sbx-2", job: "msg_b", harness: "pi", size: "small", state: "hibernated", minutes: 20 },
     ]);
   });
 
@@ -80,6 +88,7 @@ describe("machineViews", () => {
             id: "sbx-9",
             job: "msg_9",
             harness: "claude",
+            size: "small",
             state,
             createdAt: "2026-11-28T10:00:00.000Z",
             generation: 1,
@@ -87,7 +96,7 @@ describe("machineViews", () => {
           },
           Date.parse("2026-11-28T10:00:00.000Z"),
         ),
-      ).toEqual({ machine: "sbx-9", job: "msg_9", harness: "claude", state, minutes: 0 });
+      ).toEqual({ machine: "sbx-9", job: "msg_9", harness: "claude", size: "small", state, minutes: 0 });
   });
 });
 

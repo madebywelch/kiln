@@ -33,6 +33,7 @@ import {
   MAX_JOB_FILES,
   NEEDS_SECRET_KIND,
   NEEDS_SECRETS_LABEL,
+  OUT_OF_MEMORY,
   REPORT_INLINE_CHARS,
   REPORT_LABEL,
   REPORT_PENDING,
@@ -161,6 +162,18 @@ export interface JobDeps {
   readonly promptCacheTtl?: PromptCacheTtl;
   /** How often the worker looks for steers while the CLI runs. Default: STEER_POLL_MS. */
   readonly steerPollMs?: number;
+  /** The machine's count of processes its kernel killed for want of memory. Default: oomKills. */
+  readonly oomKills?: () => Promise<number | undefined>;
+}
+
+/**
+ * How many processes this machine's kernel has killed because memory ran out, since it booted. Undefined
+ * where the kernel doesn't say.
+ */
+export async function oomKills(path = "/proc/vmstat"): Promise<number | undefined> {
+  const text = await readFile(path, "utf8").catch(() => "");
+  const count = /^oom_kill (\d+)$/m.exec(text)?.[1];
+  return count === undefined ? undefined : Number(count);
 }
 
 /** Credentials only the worker holds: its push token, its board login, and its trajectory upload URL. */
@@ -370,6 +383,8 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
 
   const progress: Progress = { cloned: false, continued: false, harnessRan: false, harnessMs: 0 };
   const startedAt = new Date().toISOString();
+  const readKills = deps.oomKills ?? oomKills;
+  const killsBefore = await readKills();
   let outcome: Outcome;
   try {
     outcome = await execute(deps, jobDir, logFile, progress);
@@ -381,6 +396,15 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
       const report = error instanceof JobFailure ? error.report : await logTail(logFile);
       outcome = { kind: "failed", reason: message, report };
     }
+  }
+  const killed = Math.max(0, ((await readKills()) ?? 0) - (killsBefore ?? 0));
+  if (killed > 0) {
+    log("job.out_of_memory", { task: id, killed, outcome: outcome.kind });
+    if (outcome.kind === "failed")
+      outcome = {
+        ...outcome,
+        reason: `${OUT_OF_MEMORY} (${killed} ${killed === 1 ? "process" : "processes"} killed): ${outcome.reason}`,
+      };
   }
 
   await maskFiles(deps.mask ?? noMask, [dirname(logFile)], "the CLI's output");
@@ -402,6 +426,7 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
       startedAt,
       endedAt: new Date().toISOString(),
       harnessMs: progress.harnessMs,
+      oomKills: killed,
     },
     ...(deps.putTrajectory ? { put: deps.putTrajectory } : {}),
     log,
@@ -433,6 +458,7 @@ function trajectoryLabels(task: MessageView): Record<string, string> {
     labels.kind = spec.kind;
     labels[RUNS_LABEL] = [spec.harness, spec.effort, ...(spec.model ? [spec.model] : [])].join("/");
     if (spec.secrets) labels.secrets = spec.secrets;
+    if (spec.machine) labels.machine = spec.machine;
     if (spec.work) labels.work = spec.work;
   } catch {}
   return labels;
