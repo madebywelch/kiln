@@ -101,19 +101,39 @@ export const environment =
   });
 
 /**
- * Whether a schedule started the turn that opens the sandbox: a task's firing, a job's report, a
- * pull request update, a webhook's hand-over. eve sets `schedule` on the session for that turn only,
- * and its selector's type leaves it out (docs/field-notes.md, eve).
+ * Schedules that always deliver into an interactive Slack thread (a job's origin thread), where
+ * people follow up and open preview links. A sandbox opened during one of their turns hibernates
+ * like any other thread sandbox instead of being deleted 60 seconds after the turn ends.
  */
-export function startedBySchedule(session: object): boolean {
-  return "schedule" in session && session.schedule !== undefined;
+const THREAD_SCHEDULES = new Set(["job-reports", "pull-requests"]);
+
+/**
+ * Whether a sandbox opened during this turn should be deleted once idle rather than hibernated.
+ *
+ * eve sets `schedule` on the session for a scheduled turn only, and its selector's type leaves it
+ * out (docs/field-notes.md, eve). Standalone scheduled sessions nothing will reach again (`tasks`
+ * firings, or unthreaded webhook hand-overs starting a fresh session) delete on idle. Turns started
+ * by a person, turns continuing an existing session (`turn.sequence > 0`, such as a thread-bound
+ * webhook), and `job-reports` / `pull-requests` turns into a job's interactive thread hibernate so
+ * they wake on the next reply or preview HTTP request.
+ */
+export function deletesWhenIdle(session: object): boolean {
+  if (!("schedule" in session) || session.schedule === undefined) return false;
+  const schedule = session.schedule as { readonly definition?: unknown } | null;
+  const definition = typeof schedule?.definition === "string" ? schedule.definition : undefined;
+  if (definition && THREAD_SCHEDULES.has(definition)) return false;
+  if (definition !== "tasks" && "turn" in session) {
+    const turn = session.turn as { readonly sequence?: unknown } | null;
+    if (typeof turn?.sequence === "number" && turn.sequence > 0) return false;
+  }
+  return true;
 }
 
 /**
- * Opens the session's sandbox. A scheduled turn's session is never reached again, so nothing would
- * wake its microVM: it is deleted once idle instead of hibernated (docs/decisions.md, The agent's
+ * Opens the session's sandbox. Standalone scheduled turns whose session nothing will reach again
+ * delete their microVM once idle instead of hibernating it (docs/decisions.md, The agent's
  * sandbox).
  */
 export default defineSandbox(({ session }) =>
-  ring0 ? ring0.open(startedBySchedule(session) ? { whenIdle: "delete" } : undefined) : environment.open(),
+  ring0 ? ring0.open(deletesWhenIdle(session) ? { whenIdle: "delete" } : undefined) : environment.open(),
 );

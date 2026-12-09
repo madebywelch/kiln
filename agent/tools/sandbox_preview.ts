@@ -6,7 +6,9 @@ import type { Ring0SandboxExtensions } from "../../lib/ring0-sandbox.ts";
 const MAX_TTL_HOURS = 24;
 const DEFAULT_TTL_HOURS = 24;
 
-type PreviewCapableSandbox = Pick<Ring0SandboxExtensions, "createPreviewUrl">;
+type PreviewCapableSandbox = Pick<Ring0SandboxExtensions, "createPreviewUrl"> & {
+  readonly deleteWhenIdle?: boolean;
+};
 
 function hasPreviewUrl(sandbox: unknown): sandbox is PreviewCapableSandbox {
   return (
@@ -22,10 +24,10 @@ export default defineTool({
     "Mint a signed HTTPS preview URL (https://<sandbox>-<port>.on.ring0.run/?_token=...) for a web server " +
     "running inside your ring0.run sandbox. Bind the server to 0.0.0.0:<port> (not 127.0.0.1) and detach it " +
     "with stdio closed (for example: nohup ... >/tmp/server.log 2>&1 </dev/null &) so bash returns and the " +
-    "server stays running across hibernation. Interactive thread sandboxes hibernate free ($0/sec) and wake " +
-    `automatically on HTTP for up to ${sandboxSnapshotDays} days idle; scheduled-turn sandboxes are deleted 60 ` +
-    "seconds after the turn ends. Each token is scoped to that sandbox and port and expires after at most 24 " +
-    "hours (mint a new one anytime).",
+    "server stays running across hibernation. Interactive thread sandboxes (including job and pull request " +
+    `updates in a thread) hibernate free ($0/sec) and wake automatically on HTTP for up to ${sandboxSnapshotDays} ` +
+    "days idle; standalone scheduled-task sandboxes are deleted 60 seconds after the turn ends. Each token is " +
+    "scoped to that sandbox and port and expires after at most 24 hours (mint a new one anytime).",
   inputSchema: z.object({
     port: z
       .number()
@@ -61,17 +63,17 @@ export default defineTool({
       ...(path !== undefined ? { path } : {}),
       ttlSecs,
     });
-    const scheduled = ctx.session.schedule !== undefined;
+    const ephemeral = sandbox.deleteWhenIdle === true;
     return {
       sandbox: preview.sandboxId,
       port: preview.port,
       url: preview.url,
       expiresAt: preview.expiresAt,
-      wakesOnHttp: !scheduled,
-      ...(scheduled
+      wakesOnHttp: !ephemeral,
+      ...(ephemeral
         ? {
             warning:
-              "This turn was started by a schedule, so its sandbox is deleted 60 seconds after the turn ends.",
+              "This sandbox was opened for a standalone scheduled turn, so it is deleted 60 seconds after the turn ends.",
           }
         : {}),
     };

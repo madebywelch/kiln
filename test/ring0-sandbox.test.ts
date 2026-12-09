@@ -843,6 +843,10 @@ describe("Ring0Sandbox provider lifecycle", () => {
     const started = await impl.start(sessionCtx("preview-thread"), undefined, { snapshotId: null });
     const extensions = started.connection.extensions;
     if (!extensions) throw new Error("expected ring0 extensions");
+    expect(extensions.deleteWhenIdle).toBe(false);
+
+    const resumed = await impl.resume(sessionCtx("preview-thread"), { snapshotId: null }, started.state);
+    expect(resumed.extensions?.deleteWhenIdle).toBe(false);
 
     const fromExt = await extensions.createPreviewUrl(8080, { path: "/app?mode=1", ttlSecs: 3600 });
     expect(fromExt).toEqual({
@@ -869,13 +873,39 @@ describe("Ring0Sandbox provider lifecycle", () => {
       wakesOnHttp: true,
     });
 
+    const jobReportInThread = await runPreview(
+      { port: 3000, ttl_hours: 2 },
+      { schedule: { definition: "job-reports" } },
+      extensions,
+    );
+    expect(jobReportInThread).toEqual({
+      sandbox: started.state.sandboxId,
+      port: 3000,
+      url: `https://${started.state.sandboxId}-3000.on.ring0.run/?_token=r0g1.${started.state.sandboxId}.3000.7200`,
+      expiresAt: new Date(1_800_007_200 * 1000).toISOString(),
+      wakesOnHttp: true,
+    });
+
+    const ephemeralStarted = await impl.start(
+      sessionCtx("preview-ephemeral"),
+      { whenIdle: "delete" },
+      { snapshotId: null },
+    );
+    expect(ephemeralStarted.connection.extensions?.deleteWhenIdle).toBe(true);
+    const ephemeralResumed = await impl.resume(
+      sessionCtx("preview-ephemeral"),
+      { snapshotId: null },
+      ephemeralStarted.state,
+    );
+    expect(ephemeralResumed.extensions?.deleteWhenIdle).toBe(true);
+
     const scheduled = await runPreview(
       { port: 3000, ttl_hours: 2 },
       { schedule: { definition: "tasks" } },
-      extensions,
+      ephemeralStarted.connection.extensions,
     );
     expect(scheduled).toMatchObject({
-      sandbox: started.state.sandboxId,
+      sandbox: ephemeralStarted.state.sandboxId,
       port: 3000,
       wakesOnHttp: false,
       warning: expect.stringContaining("deleted 60 seconds"),

@@ -138,6 +138,8 @@ export interface Ring0PreviewUrlResult {
 export interface Ring0SandboxExtensions {
   readonly sandboxId: string;
   readonly name: string;
+  /** Whether this microVM is deleted once its session goes idle instead of hibernating. */
+  readonly deleteWhenIdle: boolean;
   readonly previewUrl: (port: number, subpath?: string) => string;
   readonly createPreviewUrl: (
     port: number,
@@ -640,6 +642,7 @@ function createRing0Connection(
   sandboxName: string,
   workspaceRoot: string,
   commandTimeoutSecs: number,
+  deleteWhenIdle = false,
 ): SandboxConnection<Ring0SandboxExtensions> {
   const encoder = new TextEncoder();
 
@@ -712,6 +715,7 @@ function createRing0Connection(
     extensions: {
       sandboxId,
       name: sandboxName,
+      deleteWhenIdle,
       previewUrl: (port, subpath) => client.previewUrl(sandboxId, port, subpath),
       createPreviewUrl: async (port, opts) => {
         const minted = await client.createPreviewToken(sandboxId, { port, ttl_secs: opts?.ttlSecs });
@@ -1144,6 +1148,7 @@ export const Ring0Sandbox = defineSandboxProvider<
         const artifact = parseArtifact(rawArtifact);
         const client = getClient();
         const sandboxName = ring0SessionName(ctx.session.id, namePrefix);
+        const deleteWhenIdle = openOptions?.whenIdle === "delete";
         const opened = (sandbox: Ring0SandboxRecord) => ({
           connection: createRing0Connection(
             client,
@@ -1151,12 +1156,13 @@ export const Ring0Sandbox = defineSandboxProvider<
             sandboxName,
             workspaceRoot,
             commandTimeoutSecs,
+            deleteWhenIdle,
           ),
           state: {
             version: 1,
             sandboxId: sandbox.id,
             sandboxName,
-            deleteWhenIdle: openOptions?.whenIdle === "delete",
+            deleteWhenIdle,
           } satisfies Ring0SessionState,
         });
 
@@ -1257,6 +1263,7 @@ export const Ring0Sandbox = defineSandboxProvider<
           state.sandboxName,
           workspaceRoot,
           commandTimeoutSecs,
+          state.deleteWhenIdle,
         );
       },
 

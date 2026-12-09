@@ -1,18 +1,48 @@
 import { describe, expect, it } from "vitest";
-import { GH_TOKEN_PLACEHOLDER, githubPolicy, startedBySchedule } from "../agent/sandbox/sandbox.ts";
+import { deletesWhenIdle, GH_TOKEN_PLACEHOLDER, githubPolicy } from "../agent/sandbox/sandbox.ts";
 
 describe("which turns open a sandbox that is deleted when idle", () => {
   const session = { id: "s", auth: { current: null, initiator: null }, turn: { id: "t", sequence: 0 } };
 
   it("keeps the sandbox of a turn a person started, and of a session eve describes without a schedule", () => {
-    expect(startedBySchedule(session)).toBe(false);
-    expect(startedBySchedule({ ...session, schedule: undefined })).toBe(false);
+    expect(deletesWhenIdle(session)).toBe(false);
+    expect(deletesWhenIdle({ ...session, schedule: undefined })).toBe(false);
   });
 
-  it("marks the sandbox of a turn a schedule started", () => {
-    expect(startedBySchedule({ ...session, schedule: { definition: "tasks", instance: "check-back" } })).toBe(
+  it("keeps the sandbox of job-reports and pull-requests deliveries into an interactive thread", () => {
+    expect(deletesWhenIdle({ ...session, schedule: { definition: "job-reports" } })).toBe(false);
+    expect(
+      deletesWhenIdle({
+        ...session,
+        turn: { id: "t2", sequence: 1 },
+        schedule: { definition: "job-reports" },
+      }),
+    ).toBe(false);
+    expect(deletesWhenIdle({ ...session, schedule: { definition: "pull-requests" } })).toBe(false);
+  });
+
+  it("keeps the sandbox when a webhook continues an existing interactive thread, and deletes a fresh unthreaded one", () => {
+    expect(
+      deletesWhenIdle({
+        ...session,
+        turn: { id: "t2", sequence: 2 },
+        schedule: { definition: "hooks" },
+      }),
+    ).toBe(false);
+    expect(deletesWhenIdle({ ...session, schedule: { definition: "hooks" } })).toBe(true);
+  });
+
+  it("deletes the sandbox of a standalone scheduled task firing", () => {
+    expect(deletesWhenIdle({ ...session, schedule: { definition: "tasks", instance: "check-back" } })).toBe(
       true,
     );
+    expect(
+      deletesWhenIdle({
+        ...session,
+        turn: { id: "t2", sequence: 1 },
+        schedule: { definition: "tasks", instance: "check-back" },
+      }),
+    ).toBe(true);
   });
 });
 
