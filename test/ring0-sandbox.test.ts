@@ -6,11 +6,13 @@ import type {
 } from "eve/sandbox/provider";
 import { SandboxSessionGoneError, SandboxTemplateNotProvisionedError } from "eve/sandbox/provider";
 import { describe, expect, it } from "vitest";
+import sandboxPreview from "../agent/tools/sandbox_preview.ts";
 import {
   createRing0Client,
   Ring0Error,
   type Ring0SandboxRecord,
   type Ring0SnapshotRecord,
+  withPreviewPath,
 } from "../lib/ring0.ts";
 import {
   DIRECT_WRITE_LIMIT_BYTES,
@@ -265,6 +267,19 @@ function createFakeRing0() {
         ].join("");
         return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
       }
+      if (method === "POST" && rest === "preview-token") {
+        const port = Number(body?.port);
+        const requestedTtl = body?.ttl_secs !== undefined ? Number(body.ttl_secs) : 3600;
+        const clampedTtl = Math.min(86_400, Math.max(1, requestedTtl));
+        const expiresAt = 1_800_000_000 + clampedTtl;
+        const token = `r0g1.${id}.${port}.${clampedTtl}`;
+        return json(200, {
+          port,
+          token,
+          expires_at_unix: expiresAt,
+          url: `https://${id}-${port}.on.ring0.run/?_token=${token}`,
+        });
+      }
       if (method === "POST" && rest === "commands") {
         const cmd = String(body?.cmd ?? "");
         const stdin = typeof body?.stdin === "string" ? body.stdin : undefined;
@@ -435,6 +450,28 @@ describe("createRing0Client", () => {
     });
     expect(client.previewUrl("sbx-1", 3000, "health")).toBe("https://on.ring0.run/s/sbx-1/3000/health");
     expect(() => client.previewUrl("sbx-1", 0)).toThrow(/invalid port/);
+  });
+
+  it("mints signed preview tokens, validates port/ttl, and applies relative subpaths safely", async () => {
+    const fake = createFakeRing0();
+    const client = createRing0Client({ apiKey: "ring0_test", fetch: fake.fetch, retryAttempts: 1 });
+    const sbx = await client.createSandbox({ name: "preview-sbx", size: "micro" });
+    const minted = await client.createPreviewToken(sbx.id, { port: 3000, ttl_secs: 7200 });
+    expect(minted).toEqual({
+      port: 3000,
+      token: `r0g1.${sbx.id}.3000.7200`,
+      expires_at_unix: 1_800_007_200,
+      url: `https://${sbx.id}-3000.on.ring0.run/?_token=r0g1.${sbx.id}.3000.7200`,
+    });
+    expect(() => client.createPreviewToken(sbx.id, { port: 70000 })).toThrow(/invalid port/);
+    expect(() => client.createPreviewToken(sbx.id, { port: 3000, ttl_secs: 0 })).toThrow(/invalid ttl_secs/);
+
+    expect(withPreviewPath(minted.url)).toBe(minted.url);
+    expect(withPreviewPath(minted.url, "/")).toBe(minted.url);
+    expect(withPreviewPath(minted.url, "dashboard?tab=2")).toBe(
+      `https://${sbx.id}-3000.on.ring0.run/dashboard?tab=2&_token=r0g1.${sbx.id}.3000.7200`,
+    );
+    expect(() => withPreviewPath(minted.url, "//evil.example/steal")).toThrow(/must be relative/);
   });
 });
 
@@ -718,5 +755,54 @@ describe("Ring0Sandbox provider lifecycle", () => {
 
     const resolved = await impl.start(ctx, undefined, { snapshotId: null });
     expect(resolved.state.sandboxId).toBe(first.id);
+  });
+
+  it("mints signed preview URLs through the sandbox connection extension and sandbox_preview tool", async () => {
+    const fake = createFakeRing0();
+    const impl = getImplementation({ apiKey: "ring0_test", fetch: fake.fetch });
+    const started = await impl.start(sessionCtx("preview-thread"), undefined, { snapshotId: null });
+    const extensions = started.connection.extensions;
+    if (!extensions) throw new Error("expected ring0 extensions");
+
+    const fromExt = await extensions.createPreviewUrl(8080, { path: "/app?mode=1", ttlSecs: 3600 });
+    expect(fromExt).toEqual({
+      sandboxId: started.state.sandboxId,
+      port: 8080,
+      url: `https://${started.state.sandboxId}-8080.on.ring0.run/app?mode=1&_token=r0g1.${started.state.sandboxId}.8080.3600`,
+      expiresAt: new Date(1_800_003_600 * 1000).toISOString(),
+    });
+
+    const runPreview = (input: unknown, session: Record<string, unknown>, sandbox: unknown) =>
+      Promise.resolve(
+        (sandboxPreview as unknown as { execute: (arg: unknown, ctx: unknown) => unknown }).execute(input, {
+          session,
+          getSandbox: async () => sandbox,
+        }),
+      );
+
+    const interactive = await runPreview({ port: 3000, path: "/hello" }, {}, extensions);
+    expect(interactive).toEqual({
+      sandbox: started.state.sandboxId,
+      port: 3000,
+      url: `https://${started.state.sandboxId}-3000.on.ring0.run/hello?_token=r0g1.${started.state.sandboxId}.3000.86400`,
+      expiresAt: new Date(1_800_086_400 * 1000).toISOString(),
+      wakesOnHttp: true,
+    });
+
+    const scheduled = await runPreview(
+      { port: 3000, ttl_hours: 2 },
+      { schedule: { definition: "tasks" } },
+      extensions,
+    );
+    expect(scheduled).toMatchObject({
+      sandbox: started.state.sandboxId,
+      port: 3000,
+      wakesOnHttp: false,
+      warning: expect.stringContaining("deleted 60 seconds"),
+    });
+
+    await expect(runPreview({ port: 3000 }, {}, { run: async () => ({ exitCode: 0 }) })).rejects.toThrow(
+      /require a ring0\.run sandbox/,
+    );
   });
 });

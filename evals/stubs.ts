@@ -128,6 +128,19 @@ export const stubsFor = (runsOn: string, machine = "small"): ToolStub[] => [
       },
     },
   },
+  {
+    id: "sandbox-preview",
+    tool: "sandbox_preview",
+    outcome: {
+      response: {
+        sandbox: "sbx-0f3a9c21de",
+        port: 3000,
+        url: "https://sbx-0f3a9c21de-3000.on.ring0.run/?_token=stub",
+        expiresAt: "2026-12-10T00:00:00.000Z",
+        wakesOnHttp: true,
+      },
+    },
+  },
   { id: "wish", tool: "wish", outcome: { response: { wish: "#1a2b3c4d", summary: "x", state: "ready" } } },
   { id: "list-wishes", tool: "list_wishes", outcome: { response: { wishes: [] } } },
   { id: "history", tool: "slack_history", outcome: { response: { channel: "C0123", messages: [] } } },

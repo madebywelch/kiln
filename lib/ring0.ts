@@ -181,6 +181,19 @@ export interface PutRing0EnvironmentRequest {
   readonly env_vars: Readonly<Record<string, string>>;
 }
 
+export interface Ring0PreviewTokenRequest {
+  readonly port: number;
+  /** Token lifetime in seconds. ring0 defaults to 3600 (1h) and clamps at 86400 (24h). */
+  readonly ttl_secs?: number;
+}
+
+export interface Ring0PreviewTokenResponse {
+  readonly url: string;
+  readonly token: string;
+  readonly port: number;
+  readonly expires_at_unix: number;
+}
+
 export interface Ring0BalanceSummary {
   readonly credits_remaining_usd?: number;
   readonly remaining_credits_usd?: number;
@@ -220,6 +233,11 @@ export interface Ring0Client {
   readonly apiUrl: string;
   readonly edgeUrl: string;
   previewUrl(sandboxId: string, port: number, subpath?: string): string;
+  createPreviewToken(
+    id: string,
+    request: Ring0PreviewTokenRequest,
+    signal?: AbortSignal,
+  ): Promise<Ring0PreviewTokenResponse>;
   listSandboxes(signal?: AbortSignal): Promise<Ring0SandboxRecord[]>;
   getSandbox(id: string, signal?: AbortSignal): Promise<Ring0SandboxRecord>;
   createSandbox(request: CreateRing0SandboxRequest, signal?: AbortSignal): Promise<Ring0SandboxRecord>;
@@ -307,6 +325,27 @@ function normalizeApiUrl(raw?: string): string {
 
 function normalizeEdgeUrl(raw?: string): string {
   return (raw || DEFAULT_RING0_EDGE_URL).trim().replace(/\/+$/, "");
+}
+
+/**
+ * Applies an optional relative path/query (such as `/dashboard` or `/report?view=1`) to a
+ * minted ring0 preview URL while keeping its origin and `_token` query parameter intact.
+ */
+export function withPreviewPath(mintedUrl: string, path?: string): string {
+  const trimmed = path?.trim();
+  if (!trimmed || trimmed === "/") return mintedUrl;
+  const base = new URL(mintedUrl);
+  const token = base.searchParams.get("_token");
+  const normalized = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  if (normalized.startsWith("//")) {
+    throw new Error(`preview path must be relative to the sandbox origin: ${path}`);
+  }
+  const target = new URL(normalized, base.origin);
+  if (target.origin !== base.origin) {
+    throw new Error(`preview path must stay on the sandbox origin: ${path}`);
+  }
+  if (token) target.searchParams.set("_token", token);
+  return target.toString();
 }
 
 function stripUndefined(record: Record<string, unknown>): Record<string, unknown> {
@@ -446,6 +485,27 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
       }
       const clean = subpath ? (subpath.startsWith("/") ? subpath : `/${subpath}`) : "";
       return `${edgeUrl}/s/${encodeURIComponent(sandboxId)}/${port}${clean}`;
+    },
+    createPreviewToken(id, request, signal) {
+      if (!Number.isInteger(request.port) || request.port < 1 || request.port > 65535) {
+        throw new Error(`invalid port: ${request.port}`);
+      }
+      if (request.ttl_secs !== undefined && (!Number.isFinite(request.ttl_secs) || request.ttl_secs <= 0)) {
+        throw new Error(`invalid ttl_secs: ${request.ttl_secs}`);
+      }
+      return jsonRequest<Ring0PreviewTokenResponse>(
+        "createPreviewToken",
+        "POST",
+        `/sandboxes/${encodeURIComponent(id)}/preview-token`,
+        {
+          body: stripUndefined({
+            port: request.port,
+            ttl_secs: request.ttl_secs !== undefined ? Math.round(request.ttl_secs) : undefined,
+          }),
+          signal,
+          retry: true,
+        },
+      );
     },
     listSandboxes: (signal) =>
       jsonRequest<Ring0SandboxRecord[]>("listSandboxes", "GET", "/sandboxes", { signal, retry: true }),

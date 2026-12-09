@@ -31,6 +31,7 @@ import {
   type Ring0NetworkPolicy,
   type Ring0SandboxRecord,
   type Ring0SandboxSize,
+  withPreviewPath,
 } from "./ring0.ts";
 
 /** Name prefix for Eve session sandboxes on ring0. */
@@ -101,10 +102,21 @@ export interface Ring0SandboxOpenOptions {
   readonly whenIdle?: "hibernate" | "delete";
 }
 
+export interface Ring0PreviewUrlResult {
+  readonly sandboxId: string;
+  readonly url: string;
+  readonly port: number;
+  readonly expiresAt: string;
+}
+
 export interface Ring0SandboxExtensions {
   readonly sandboxId: string;
   readonly name: string;
   readonly previewUrl: (port: number, subpath?: string) => string;
+  readonly createPreviewUrl: (
+    port: number,
+    opts?: { readonly path?: string; readonly ttlSecs?: number },
+  ) => Promise<Ring0PreviewUrlResult>;
   readonly setNetworkPolicy: (policy: Ring0PolicyInput) => Promise<void>;
   readonly hibernate: () => Promise<void>;
 }
@@ -582,6 +594,15 @@ function createRing0Connection(
       sandboxId,
       name: sandboxName,
       previewUrl: (port, subpath) => client.previewUrl(sandboxId, port, subpath),
+      createPreviewUrl: async (port, opts) => {
+        const minted = await client.createPreviewToken(sandboxId, { port, ttl_secs: opts?.ttlSecs });
+        return {
+          sandboxId,
+          url: withPreviewPath(minted.url, opts?.path),
+          port: minted.port,
+          expiresAt: new Date(minted.expires_at_unix * 1000).toISOString(),
+        };
+      },
       setNetworkPolicy: async (policy) => {
         const translated = translateEveNetworkPolicy(policy);
         if (!translated) throw new Error("networkPolicy is required");

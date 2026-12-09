@@ -143,7 +143,7 @@ The agent keeps Slack canvases: documents that open as tabs at the top of a chan
 
 ## Files
 
-Files attached to a message reach the agent; a mention without files also gets files posted in the thread since its last mention. They land in the agent's sandbox under `/workspace/.eve/attachments`, so it can read, convert, or analyze them; the sandbox has ImageMagick, zip and unzip, `file`, Python 3, and jq (`agent/sandbox/sandbox.ts`). The sandbox doesn't last, so the agent saves files worth keeping to its drive.
+Files attached to a message reach the agent; a mention without files also gets files posted in the thread since its last mention. They land in the agent's sandbox under `/workspace/.eve/attachments`, so it can read, convert, or analyze them; the sandbox has ImageMagick, zip and unzip, `file`, Python 3, and jq (`agent/sandbox/sandbox.ts`). The agent can also expose a web server running inside its ring0.run sandbox (`0.0.0.0:<port>`) with `sandbox_preview`, which mints a signed `https://<sandbox>-<port>.on.ring0.run/?_token=...` preview URL (valid up to 24 hours; automatically wakes a hibernated interactive thread sandbox on HTTP). The sandbox doesn't last, so the agent saves files worth keeping to its drive.
 
 To put a file in a repo, the agent passes it to `start_job` (`files`). It travels as an attachment on the job's Board task, and the worker downloads it into `.kiln/inputs/` before the CLI starts; the brief says where it goes. Files a job returns are saved in the agent's drive under `jobs/<ref>/`, not posted; the agent shares one (`drive_share`, to this thread by default or to a target `channel_id`/`thread_ts`) when someone needs to see it. Up to 10 files, 25 MB each, either way.
 
