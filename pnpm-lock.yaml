@@ -180,17 +180,17 @@ importers:
         specifier: 2.9.0
         version: 2.9.0
       '@vercel/board':
-        specifier: 0.57.1
-        version: 0.57.1(@vercel/blob@2.9.0)(@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))))
+        specifier: 0.71.0
+        version: 0.71.0(@vercel/blob@2.9.0)(@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.10.0(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))))
       '@vercel/connect':
         specifier: ^2.9.6
-        version: 2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)))
+        version: 2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.10.0(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)))
       ai:
         specifier: ^7.0.179
         version: 7.0.179(zod@4.6.7)
       eve:
-        specifier: 1.6.1
-        version: 1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))
+        specifier: 1.10.0
+        version: 1.10.0(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))
       libsodium-wrappers:
         specifier: 0.7.15
         version: 0.7.15
@@ -1378,8 +1378,8 @@ packages:
     resolution: {integrity: sha512-o+1CMRlT8/RvGo1aGkFv40F7v3MLdSOaVaIccepBXWrXgonKId3hHKSKGQ+iBDPoSe03crmHfhpHtTs0CCXiig==}
     engines: {node: '>=20.0.0'}
 
-  '@vercel/board@0.57.1':
-    resolution: {integrity: sha512-sdEl463QLIYIVoMbXGqB80f0GNh1wOkfOLV5bjFfm90XEvaBg84uYT4+Dkjcj3sdhZ1r4hdwdG4ExGunr4k2vg==}
+  '@vercel/board@0.71.0':
+    resolution: {integrity: sha512-xsZfEkbBU2Fw1QR/fRVhxecT9vh8B31Gxmy86kysnovHAfpgoA7IakOsWETSqo7xVFfic8Cq0UMf57yoQsjjSw==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -1886,8 +1886,8 @@ packages:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
     engines: {node: '>= 0.6'}
 
-  eve@1.6.1:
-    resolution: {integrity: sha512-vKpAP7mvS9KgOPB5wBAD2qBHgPJCPaWjiGi5nrBBcXD7/cmO9C8VKd3Z8YYyUcxytAh8pcGRPWZbBt5t3vy3Zg==}
+  eve@1.10.0:
+    resolution: {integrity: sha512-mZOGtBosqpCcxeg2X8v18LHHcYqT0n3Ri1TKqWLZDvHHx4JdV25HQvMW2Ie7P5ANLW3V15o4Lz3HXuvnQbKzGw==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -3611,14 +3611,14 @@ snapshots:
       throttleit: 2.1.0
       undici: 6.29.1
 
-  '@vercel/board@0.57.1(@vercel/blob@2.9.0)(@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))))':
+  '@vercel/board@0.71.0(@vercel/blob@2.9.0)(@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.10.0(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))))':
     dependencies:
       '@vercel/oidc': 3.8.10
       jose: 6.2.18
       zod: 4.6.7
     optionalDependencies:
       '@vercel/blob': 2.9.0
-      '@vercel/connect': 2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)))
+      '@vercel/connect': 2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.10.0(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)))
 
   '@vercel/build-utils@15.6.0':
     dependencies:
@@ -3713,13 +3713,13 @@ snapshots:
       - utf-8-validate
     optional: true
 
-  '@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)))':
+  '@vercel/connect@2.9.6(ai@7.0.179(zod@4.6.7))(eve@1.10.0(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)))':
     dependencies:
       '@vercel/oidc': 5.0.0
       '@vercel/oidc-verify': 0.1.0
     optionalDependencies:
       ai: 7.0.179(zod@4.6.7)
-      eve: 1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))
+      eve: 1.10.0(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1))
 
   '@vercel/container@28.0.0(@vercel/build-utils@15.6.0)':
     dependencies:
@@ -4342,7 +4342,7 @@ snapshots:
   etag@1.8.1:
     optional: true
 
-  eve@1.6.1(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)):
+  eve@1.10.0(ai@7.0.179(zod@4.6.7))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.27.0)(tsx@4.21.0)(yaml@2.9.1)):
     dependencies:
       ai: 7.0.179(zod@4.6.7)
       nitro: 3.0.261103-rc
