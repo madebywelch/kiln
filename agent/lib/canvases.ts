@@ -3,8 +3,8 @@
  * agent can act on.
  */
 
-import { canvasId } from "../../lib/canvas.ts";
-import { SlackApiError, slackApi } from "./slack.ts";
+import { canvasId, canvasMarkdown } from "../../lib/canvas.ts";
+import { downloadSlackFile, SlackApiError, slackApi } from "./slack.ts";
 
 /** The most Markdown Slack takes in one canvas write. */
 export const MAX_CANVAS_MARKDOWN = 1_000_000;
@@ -19,6 +19,35 @@ export function canvasIdOf(ref: string): string {
   const id = canvasId(ref);
   if (!id) throw new Error(`"${ref}" is not a canvas: pass its ID, such as F0123ABCD, or a link to it`);
   return id;
+}
+
+/** Downloads a canvas and returns its metadata and Markdown content. */
+export async function readCanvas(
+  id: string,
+  teamId?: string,
+): Promise<{ readonly title: string; readonly link?: string; readonly markdown: string }> {
+  let file: {
+    title?: unknown;
+    name?: unknown;
+    permalink?: unknown;
+    url_private_download?: unknown;
+    url_private?: unknown;
+  };
+  try {
+    file = ((await slackApi("files.info", { file: id }, teamId)).file ?? {}) as typeof file;
+  } catch (error) {
+    throw canvasError(error);
+  }
+  const url = [file.url_private_download, file.url_private].find((u) => typeof u === "string") as
+    | string
+    | undefined;
+  if (!url) throw new Error("Slack gave no way to download this canvas");
+  const markdown = canvasMarkdown(await (await downloadSlackFile(url, teamId)).text());
+  return {
+    title: String(file.title ?? file.name ?? ""),
+    ...(typeof file.permalink === "string" ? { link: file.permalink } : {}),
+    markdown,
+  };
 }
 
 /** A canvas's link, from its file; undefined when Slack won't say. */

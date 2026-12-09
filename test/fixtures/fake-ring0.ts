@@ -30,6 +30,8 @@ export interface FakeMachine {
   log?: string;
   /** The command a failed start script left in its setup-failed file. */
   setupFailed?: string;
+  /** Whether the worker claimed its job on this machine and then exited without settling. */
+  workerDied?: boolean;
   /** Times its start script was launched. */
   starts: number;
   wakes: number;
@@ -165,6 +167,7 @@ export class FakeRing0 {
           const marker = /elif mkdir (\S+started-\S+)/.exec(cmd)?.[1];
           if (marker) {
             if (machine.setupFailed) return out(`failed: ${machine.setupFailed}`);
+            if (machine.workerDied) return out("died\n");
             const fresh = !machine.folders.has(marker);
             machine.folders.add(marker);
             return out(fresh ? "start\n" : "started\n");

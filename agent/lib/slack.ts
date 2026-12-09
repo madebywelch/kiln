@@ -209,6 +209,27 @@ export const SLACK_CHANNEL_ID = /^[CGD][A-Z0-9]{2,}$/;
 export const SLACK_THREAD_TS = /^\d+\.\d+$/;
 
 /**
+ * Resolves where a Slack tool posts: the named channel (or this conversation's), and the named thread
+ * (or this thread when staying in this channel; pass "" for a top-level message). Validates explicit IDs.
+ */
+export function slackTarget(
+  want: { readonly channel_id?: string | undefined; readonly thread_ts?: string | undefined },
+  here: SlackHere | undefined,
+): { readonly channel: string; readonly thread: string | undefined } {
+  const channel = want.channel_id?.trim() || here?.channelId;
+  if (!channel) throw new Error("no channel: this session is not in Slack, so pass channel_id");
+  if (want.channel_id !== undefined && !SLACK_CHANNEL_ID.test(channel))
+    throw new Error(`channel_id ${channel} is not a Slack channel ID, such as C0123ABCD`);
+  if (want.thread_ts !== undefined) {
+    const trimmed = want.thread_ts.trim();
+    if (trimmed && !SLACK_THREAD_TS.test(trimmed))
+      throw new Error(`thread_ts ${trimmed} is not a Slack message timestamp, such as 1795393911.357859`);
+    return { channel, thread: trimmed || undefined };
+  }
+  return { channel, thread: channel === here?.channelId ? here?.threadTs : undefined };
+}
+
+/**
  * The thread a job reports to. By default the one this turn is in, if any. A named thread is used as
  * is (in the named channel, or this one). A channel named without a thread gets a short opener, posted
  * now, whose thread then holds every update of the job: eve would otherwise start a new thread per update.

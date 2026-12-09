@@ -1027,6 +1027,102 @@ describe("project jobs", () => {
       "Draft PR: https://github.com/acme/web/pull/7",
     );
   });
+
+  it("skips an untouched sibling repo when continuing a project PR, even if its remote branch was deleted", async () => {
+    const PR_BRANCH = "octo/new-pictures";
+    const cloud = await secondRemote();
+    const heads: Record<string, string> = {};
+    for (const [key, url] of [
+      ["web", remote],
+      ["cloud", cloud],
+    ] as const) {
+      const seed = join(root, `${key}-pr-seed-del`);
+      git(["clone", "--quiet", url, seed]);
+      git(["switch", "--quiet", "-c", PR_BRANCH], seed);
+      await writeFile(join(seed, `${key}-earlier.md`), "earlier\n");
+      git(["add", "-A"], seed);
+      git(["commit", "--quiet", "-m", "Earlier work"], seed);
+      git(["push", "--quiet", "origin", PR_BRANCH], seed);
+      heads[key] = git(["rev-parse", "HEAD"], seed);
+    }
+    await postJob(team, {
+      ...shopSpec,
+      continues: { repo: "web", number: 12, branch: PR_BRANCH, head: heads.web ?? "" },
+      alsoContinues: [{ repo: "cloud", number: 35, head: heads.cloud ?? "" }],
+    });
+    const { outcome } = await work({
+      mode: "project-one",
+      registry: project,
+      cloneUrl: (github) => (github === "acme/cloud" ? cloud : remote),
+      beforeExec: (command, args) => {
+        if (command === "git" && args[0] === "push") {
+          try {
+            git(["--git-dir", cloud, "branch", "-D", PR_BRANCH]);
+          } catch {}
+        }
+      },
+    });
+    expect(outcome).toMatchObject({ kind: "completed" });
+    expect(pullRequests.map((pr) => pr.github)).toEqual(["acme/web"]);
+  });
+
+  it("starts sibling repos from their base branch when continueSiblings is false", async () => {
+    const PR_BRANCH = "octo/only-web";
+    const cloud = await secondRemote();
+    const heads: Record<string, string> = {};
+    for (const [key, url] of [
+      ["web", remote],
+      ["cloud", cloud],
+    ] as const) {
+      const seed = join(root, `${key}-pr-seed-only`);
+      git(["clone", "--quiet", url, seed]);
+      git(["switch", "--quiet", "-c", PR_BRANCH], seed);
+      await writeFile(join(seed, `${key}-earlier.md`), "earlier\n");
+      git(["add", "-A"], seed);
+      git(["commit", "--quiet", "-m", "Earlier work"], seed);
+      git(["push", "--quiet", "origin", PR_BRANCH], seed);
+      heads[key] = git(["rev-parse", "HEAD"], seed);
+    }
+    await postJob(team, {
+      ...shopSpec,
+      continues: { repo: "web", number: 12, branch: PR_BRANCH, head: heads.web ?? "" },
+      continueSiblings: false,
+    });
+    const { outcome, record } = await work({
+      mode: "project-one",
+      registry: project,
+      cloneUrl: (github) => (github === "acme/cloud" ? cloud : remote),
+    });
+    expect(outcome).toMatchObject({ kind: "completed" });
+    expect(record.stdin).not.toContain("acme/cloud: octo/only-web");
+    expect(pullRequests.map((pr) => pr.github)).toEqual(["acme/web"]);
+  });
+
+  it("collects .kiln/artifacts and .kiln/pr.md written inside a project repo subfolder", async () => {
+    const cloud = await secondRemote();
+    const job = await postJob(team, shopSpec);
+    const { outcome } = await work({
+      mode: "project-repo-kiln",
+      registry: project,
+      cloneUrl: (github) => (github === "acme/cloud" ? cloud : remote),
+    });
+    expect(outcome).toMatchObject({ kind: "completed" });
+    expect(pullRequests).toHaveLength(1);
+    expect(pullRequests[0]?.body).toBe("Repo-local PR description for web.");
+    const report = (await team.thread(job.id, { limit: 10 })).replies.at(-1);
+    expect(report?.attachments.map((attachment) => attachment.name)).toEqual(["demo.png"]);
+  });
+
+  it("excludes .revyl/device-sessions.* from auto-commit while keeping other .revyl files", async () => {
+    await postJob(team, spec);
+    const { outcome } = await work({ mode: "revyl-sessions" });
+    expect(outcome).toMatchObject({ kind: "completed" });
+    const files = git(["--git-dir", remote, "ls-tree", "-r", "--name-only", BRANCH]).split("\n");
+    expect(files).toContain("theme.css");
+    expect(files).toContain(".revyl/config.yaml");
+    expect(files).not.toContain(".revyl/device-sessions.json");
+    expect(files).not.toContain(".revyl/device-sessions.lock");
+  });
 });
 
 describe("pull request descriptions", () => {

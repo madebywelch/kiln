@@ -75,7 +75,59 @@ export const ALSO_CONTINUES_LABEL = "also-continues";
  * one merges or closes, or by the worker when that one merged before the job's own pull request opened.
  */
 export const STACKED_ON_LABEL = "stacked-on";
+/** Value of PRIORITY_LABEL for jobs started with `priority: true` (FIFO behind explicit `prioritize_job` bumps). */
 export const PRIORITY_HIGH = "high";
+/** Prefix of PRIORITY_LABEL for jobs explicitly moved to the front with `prioritize_job` (newest bump first). */
+export const PRIORITY_TOP_PREFIX = "top:";
+
+/** Encodes a `prioritize_job` bump so the most recently bumped job takes the very head of the queue. */
+export function encodePriorityTop(now: number = Date.now()): string {
+  return `${PRIORITY_TOP_PREFIX}${new Date(now).toISOString()}`;
+}
+
+/** Whether a job carries any priority (started with `priority: true` or bumped with `prioritize_job`). */
+export function hasPriority(labels: Readonly<Record<string, string>>): boolean {
+  const value = labels[PRIORITY_LABEL];
+  return value === PRIORITY_HIGH || Boolean(value?.startsWith(PRIORITY_TOP_PREFIX));
+}
+
+/** When a job was explicitly bumped with `prioritize_job`, or undefined if not bumped. */
+export function prioritizedAtOf(labels: Readonly<Record<string, string>>): string | undefined {
+  const value = labels[PRIORITY_LABEL];
+  return value?.startsWith(PRIORITY_TOP_PREFIX)
+    ? value.slice(PRIORITY_TOP_PREFIX.length) || undefined
+    : undefined;
+}
+
+/**
+ * Comparator for queued `ready` jobs, shared by the launcher and queue inspection tools:
+ * 1. Jobs continuing kept work (`hasKept`), oldest first.
+ * 2. Jobs bumped with `prioritize_job` (`top:<iso>`), most recently bumped first.
+ * 3. Jobs started with `priority: true` (`high`), oldest first.
+ * 4. Ordinary queued jobs, oldest first.
+ */
+export function compareQueuedJobs(
+  a: { readonly createdAt: string; readonly labels: Readonly<Record<string, string>> },
+  b: { readonly createdAt: string; readonly labels: Readonly<Record<string, string>> },
+  hasKept: (job: {
+    readonly createdAt: string;
+    readonly labels: Readonly<Record<string, string>>;
+  }) => boolean = (job) => job.labels[RESUME_LABEL] !== undefined,
+): number {
+  const keptDiff = Number(hasKept(b)) - Number(hasKept(a));
+  if (keptDiff !== 0) return keptDiff;
+  const aTop = prioritizedAtOf(a.labels);
+  const bTop = prioritizedAtOf(b.labels);
+  if (aTop !== undefined || bTop !== undefined) {
+    if (aTop === undefined) return 1;
+    if (bTop === undefined) return -1;
+    const bumpDiff = bTop.localeCompare(aTop);
+    if (bumpDiff !== 0) return bumpDiff;
+  }
+  const highDiff = Number(hasPriority(b.labels)) - Number(hasPriority(a.labels));
+  if (highDiff !== 0) return highDiff;
+  return a.createdAt.localeCompare(b.createdAt);
+}
 /** Which of its project's secret groups a job's machine gets; absent means none. */
 export const SECRETS_LABEL = "secrets";
 /** A job blocked with this kind waits for the inference endpoint, not for a person. */
@@ -240,6 +292,11 @@ export interface JobSpec extends Selection {
   readonly continues?: PullBranch | undefined;
   /** Open pull requests in the project's other repos from the same branch, which the job adds to as well. */
   readonly alsoContinues?: readonly SiblingPull[] | undefined;
+  /**
+   * When false on a continuing project job, sibling repos start from their base branch rather than checking
+   * out the same branch name from GitHub. Defaults to true.
+   */
+  readonly continueSiblings?: boolean | undefined;
   /** A change job whose branch starts from this open pull request's, and whose own pull request targets it. */
   readonly stackedOn?: PullBranch | undefined;
   /** The Board ID of the durable work item (lib/work.ts) this job advances, when part of one. */
@@ -368,6 +425,7 @@ interface JobMeta {
   readonly machine?: MachineSize;
   readonly continues?: PullBranch;
   readonly alsoContinues?: readonly SiblingPull[];
+  readonly continueSiblings?: boolean;
   readonly work?: string;
 }
 
@@ -412,16 +470,17 @@ function validSiblings(value: unknown): SiblingPull[] {
   return value.map((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item))
       throw new JobError("job metadata alsoContinues is malformed");
-    const { repo, number } = item as Partial<SiblingPull>;
+    const { repo, number, head } = item as Partial<SiblingPull>;
     if (
       typeof repo !== "string" ||
       !repo ||
       typeof number !== "number" ||
       !Number.isInteger(number) ||
-      number <= 0
+      number <= 0 ||
+      (head !== undefined && (typeof head !== "string" || !/^[0-9a-f]{7,40}$/.test(head)))
     )
       throw new JobError("job metadata alsoContinues is malformed");
-    return { repo, number };
+    return { repo, number, ...(head ? { head } : {}) };
   });
 }
 
@@ -482,6 +541,7 @@ export function encodeJob(spec: JobSpec): EncodedJob {
     ...(spec.machine ? { machine: spec.machine } : {}),
     ...(spec.continues ? { continues: spec.continues } : {}),
     ...(spec.continues && spec.alsoContinues?.length ? { alsoContinues: spec.alsoContinues } : {}),
+    ...(spec.continues && spec.continueSiblings === false ? { continueSiblings: false } : {}),
     ...(spec.work ? { work: spec.work } : {}),
   };
   const text = `## ${title}\n\n${brief}\n\n\`\`\`kiln-job\n${JSON.stringify(meta)}\n\`\`\``;
@@ -576,6 +636,7 @@ export function decodeJob(root: {
     alsoContinues = validSiblings(meta.alsoContinues);
   }
 
+  const continueSiblings = meta?.continueSiblings === false ? false : undefined;
   const stackedOn = labels[STACKED_ON_LABEL] ? decodeStackedOn(labels[STACKED_ON_LABEL]) : undefined;
   const work = typeof meta?.work === "string" && meta.work ? meta.work : undefined;
 
@@ -596,6 +657,7 @@ export function decodeJob(root: {
     ...(machine ? { machine } : {}),
     ...(continues ? { continues } : {}),
     ...(alsoContinues.length ? { alsoContinues } : {}),
+    ...(continueSiblings === false ? { continueSiblings } : {}),
     ...(stackedOn ? { stackedOn } : {}),
     ...(work ? { work } : {}),
   };

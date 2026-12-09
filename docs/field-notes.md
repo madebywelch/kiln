@@ -99,7 +99,7 @@ From Slack's docs and others' published tests, not yet checked against kiln's wo
 
 - No API method returns a canvas's content. `files.info` on a canvas ID gives `url_private_download`, and a `GET` of it with the bot token returns the canvas as HTML (Slack files canvases as `quip`, `application/vnd.slack-docs`). `canvases.sections.lookup` returns only section IDs.
 - `canvases.create` with `channel_id` adds the canvas as a tab in that channel; if the tab can't be added, the canvas is still made and the answer carries the warning `failed_adding_canvas_to_tab`. Free workspaces must pass `channel_id`, and get one canvas tab per channel (`free_team_canvas_tab_already_exists`).
-- `canvases.edit` takes one change per call; a section is one block (a heading, a paragraph, a list), so replacing a heading's section replaces the heading alone. A refused change says why in `detail` (`canvas_editing_failed`).
+- `canvases.edit` takes one change per call; a section is one heading, paragraph, or individual list item (not a whole list), so replacing a heading's section replaces the heading alone. A refused change says why in `detail` (`canvas_editing_failed`).
 
 Checked in kiln's workspace (2026-12-02):
 

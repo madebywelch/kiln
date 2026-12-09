@@ -38,9 +38,9 @@ export function environmentName(repoKey: string, group: SecretGroup): string {
 }
 
 /**
- * Names a repo secret may not take: the worker's own settings, which a secret must not shadow, and the
- * variables that change how programs run. Names starting RING0_ are the machine's own, and names starting
- * MCP_ are the every-job servers' secrets, which the worker keeps from the coding CLI.
+ * Names a repo secret may not take: the worker's own settings, ring0's own runtime variables, and the
+ * variables that change how programs run. Names starting MCP_ are the every-job servers' secrets, which
+ * the worker keeps from the coding CLI.
  */
 const RESERVED = new Set([
   "AI_GATEWAY_API_KEY",
@@ -62,6 +62,13 @@ const RESERVED = new Set([
   "LOGNAME",
   "NODE_OPTIONS",
   "PATH",
+  "RING0_API_KEY",
+  "RING0_API_URL",
+  "RING0_EDGE_URL",
+  "RING0_ENV",
+  "RING0_NODE_ID",
+  "RING0_REGION",
+  "RING0_SANDBOX_ID",
   "SHELL",
   "USER",
   "VERCEL_ORG_ID",
@@ -69,7 +76,7 @@ const RESERVED = new Set([
   "WORK_DIR",
   "WORKER_HARNESS",
 ]);
-const RESERVED_PREFIXES = ["KILN_", "GIT_", "RING0_", "MCP_"];
+const RESERVED_PREFIXES = ["KILN_", "GIT_", "MCP_"];
 
 /**
  * Each group's name prefix. A production secret's name says so, so the repo's own code, which reads

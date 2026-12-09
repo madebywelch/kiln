@@ -29,11 +29,11 @@ import {
   resolveMachine,
   resolveSelection,
 } from "../../lib/jobs.ts";
-import { JOB_SECRETS } from "../../lib/secrets.ts";
+import { JOB_SECRETS, secretNames } from "../../lib/secrets.ts";
 import { readWork, recordWorkJobStarted, resolveWorkId, WorkError } from "../../lib/work.ts";
 import { team } from "../lib/board.ts";
 import { drive } from "../lib/drive.ts";
-import { launchNow } from "../lib/machines.ts";
+import { launchNow, ring0Client } from "../lib/machines.ts";
 import { reportsTo, reportThread, slackHere } from "../lib/slack.ts";
 
 /**
@@ -186,6 +186,13 @@ export default defineDynamic(() => {
           "For a project: which of its repos (by key) the pull request (pull_request or stack_on) is on. Not " +
             "needed for a single repo.",
         ),
+      continue_siblings: z
+        .boolean()
+        .optional()
+        .describe(
+          "For a project with pull_request: also check out sibling repos that share the branch name. Default " +
+            "true; pass false to continue only pull_request_repo and start the other repos from their base branch.",
+        ),
       depends_on: z
         .array(z.string())
         .max(MAX_JOB_NEEDS)
@@ -206,6 +213,17 @@ export default defineDynamic(() => {
     label: { start: ({ repo, title }) => `Start job on ${repo}: ${title}` },
     async execute(input, ctx) {
       const selection = resolveSelection(input.repo, input.kind, input, repos);
+      if (input.secrets !== "none") {
+        const ring0 = ring0Client();
+        if (typeof ring0 !== "string") {
+          const names = await secretNames(ring0, input.repo, input.secrets);
+          if (names.length === 0) {
+            throw new Error(
+              `${input.repo}'s ${input.secrets} secret group has no secrets saved in ring0; save what the job needs with request_secret first (list_secrets shows what is set), or start with secrets: "none"`,
+            );
+          }
+        }
+      }
       if (input.pull_request && input.stack_on)
         throw new PullRequestError(
           "pass pull_request to add to a pull request, or stack_on to start from one, not both",
@@ -220,9 +238,10 @@ export default defineDynamic(() => {
             )
           : undefined;
       const continues = await pull(input.pull_request, "continue");
-      const alsoContinues = continues
-        ? await siblingPulls(agentGitHubToken(process.env), repos[input.repo]?.repos ?? [], continues)
-        : [];
+      const alsoContinues =
+        continues && input.continue_siblings !== false
+          ? await siblingPulls(agentGitHubToken(process.env), repos[input.repo]?.repos ?? [], continues)
+          : [];
       const stackedOn = await pull(input.stack_on, "stack");
       const needs: string[] = [];
       for (const dep of input.depends_on ?? []) needs.push(await resolveJobId(team, dep));
@@ -258,7 +277,13 @@ export default defineDynamic(() => {
           priority: input.priority,
           secrets: input.secrets,
           machine: resolveMachine(input.repo, input.machine, repos),
-          ...(continues ? { continues, alsoContinues } : {}),
+          ...(continues
+            ? {
+                continues,
+                alsoContinues,
+                ...(input.continue_siblings === false ? { continueSiblings: false } : {}),
+              }
+            : {}),
           ...(stackedOn ? { stackedOn } : {}),
           ...(workId ? { work: workId } : {}),
         },

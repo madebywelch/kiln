@@ -48,6 +48,7 @@ import { JOB_RULES_SETTING } from "./job-rules.ts";
 import {
   ANSWER_WAIT_LABEL,
   type Asker,
+  compareQueuedJobs,
   decodeJob,
   FAILED_STARTS_LABEL,
   INFERENCE_KIND,
@@ -56,8 +57,6 @@ import {
   jobRef,
   KEPT_UNTIL_LABEL,
   NOTICE_LABEL,
-  PRIORITY_HIGH,
-  PRIORITY_LABEL,
   REPORT_LABEL,
   REPORT_PENDING,
   RESUME_LABEL,
@@ -207,6 +206,8 @@ export const WORKER_LOG_PATH = ".kiln/worker.log";
 const START_SCRIPT_PATH = ".kiln/start.sh";
 /** Left by a start script that failed: the command that failed. */
 const SETUP_FAILED_PATH = ".kiln/setup-failed";
+/** Written by the worker after claiming its job, holding its PID; removed when it finishes normally. */
+export const CLAIMED_PID_PATH = ".kiln/claimed-pid";
 /**
  * Where a start of a machine is marked as taken, then ring0's generation. In memory, which hibernation keeps
  * and a boot from disk empties: a machine that boots again starts its worker, whatever ring0 counts it as.
@@ -483,7 +484,7 @@ export function startScript(code: string, harness: Harness): string {
     `exec >> ${home}/${WORKER_LOG_PATH} 2>&1`,
     `trap 'echo "$BASH_COMMAND" > ${home}/${SETUP_FAILED_PATH}' ERR`,
     'if [ "$(id -u)" = 0 ]; then',
-    `rm -f ${home}/${SETUP_FAILED_PATH}`,
+    `rm -f ${home}/${SETUP_FAILED_PATH} ${home}/${CLAIMED_PID_PATH}`,
     "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1",
     `id -u ${user} > /dev/null 2>&1 || { useradd --no-create-home --home-dir ${home} --shell /bin/bash ${user} && cp -a /etc/skel/. ${home}/ && chown -R ${user}:${user} ${home}; }`,
     `echo '${user} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/kiln && chmod 440 /etc/sudoers.d/kiln`,
@@ -691,11 +692,16 @@ export async function launchMachine(
       : `${spec.repo} is no longer a repo or project in kiln.config.yaml`) ??
     harnessIssue(spec.harness, config) ??
     (failedStarts.count >= MAX_FAILED_STARTS
-      ? `its worker machine failed to start ${failedStarts.count} times${
-          failedStarts.error
-            ? `; the last one said: ${failedStarts.error}`
-            : ", and the last one logged no error"
-        }`
+      ? failedStarts.error?.startsWith("worker stopped mid-run")
+        ? `its worker stopped mid-run ${failedStarts.count} times; the last one said: ${failedStarts.error.replace(
+            /^worker stopped mid-run:\s*/,
+            "",
+          )}`
+        : `its worker machine failed to start ${failedStarts.count} times${
+            failedStarts.error
+              ? `; the last one said: ${failedStarts.error}`
+              : ", and the last one logged no error"
+          }`
       : null);
   if (reason) {
     await failJob(team, job.id, reason);
@@ -705,6 +711,12 @@ export async function launchMachine(
   const rules = await jobRulesSetting(deps, spec.repo);
   const launches = Number(job.labels[LAUNCHES_LABEL] ?? 0);
   const secrets = await jobSecrets(deps, spec);
+  if (spec.secrets && spec.secrets !== "none" && Object.keys(secrets.settings.secrets).length === 0) {
+    const empty = `${spec.repo}'s ${spec.secrets} secret group has no secrets saved in ring0; save what it needs with request_secret and retry_job, or start a new job with secrets: none`;
+    await failJob(team, job.id, empty);
+    log("machines.job_failed", { job: job.id, reason: empty });
+    return { failed: empty };
+  }
   for (const [server, unset] of Object.entries(unsetEveryJobSecrets(config)))
     log("machines.server_left_out", {
       job: job.id,
@@ -845,13 +857,53 @@ export function startError(log: string): string | undefined {
   return undefined;
 }
 
-/** What a running machine's worker last said went wrong. Undefined when it said nothing or can't be asked. */
-async function workerError(ring0: MachineApi, machine: Machine): Promise<string | undefined> {
+/**
+ * Non-JSON lines printed after the last structured worker JSON event (such as "Session terminated, killing
+ * shell... ...killed."), ignoring setup output from before the worker started.
+ */
+export function rawDeathTail(log: string): string | undefined {
+  const lines = log.split("\n");
+  let lastJson = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = (lines[i] ?? "").trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as { event?: unknown };
+      if (typeof parsed.event === "string") lastJson = i;
+    } catch {}
+  }
+  if (lastJson === -1) return undefined;
+  const trailing = lines
+    .slice(lastJson + 1)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return trailing.length > 0 ? trailing.slice(-3).join(" | ") : undefined;
+}
+
+/** Whether the worker log shows a job claim on this machine. */
+export function logShowsClaim(log: string): boolean {
+  for (const line of log.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as { event?: unknown };
+      if (parsed.event === "job.claimed") return true;
+    } catch {}
+  }
+  return false;
+}
+
+const DEATH_TAIL_CHARS = 3_500;
+
+/** Reads the last 50 lines of a running machine's worker log, or undefined if unreadable. */
+async function readWorkerTail(ring0: MachineApi, machine: Machine): Promise<string | undefined> {
   if (machine.state !== "running") return undefined;
-  return runOn(ring0, machine.id, `tail -n 50 ${MACHINE_HOME}/${WORKER_LOG_PATH} 2> /dev/null || true`).then(
-    startError,
-    () => undefined,
-  );
+  const raw = await runOn(
+    ring0,
+    machine.id,
+    `tail -n 50 ${MACHINE_HOME}/${WORKER_LOG_PATH} 2> /dev/null || true`,
+  ).catch(() => undefined);
+  return raw?.trim() ? raw.trim() : undefined;
 }
 
 /** A failed start's error, one line and short enough for a label. */
@@ -935,16 +987,16 @@ function disposition(
   return { act: "start" };
 }
 
-/** What starting a machine's worker came to: started now, started before, or its start script failed. */
-type Started = "started" | "running" | { readonly failed: string };
+/** What starting a machine's worker came to: started now, running, setup failed, or claimed worker died. */
+type Started = "started" | "running" | "died" | { readonly failed: string };
 
 /**
  * Starts the worker on a running machine, once per start of the machine: its launch, and each wake, which
  * ring0 counts as the machine's generation. A folder made on the machine (START_MARKER), named for the
  * generation, marks the start as taken, so two launches at once, two passes waking one machine, or a launch
  * and the next reconcile, start one worker. The settings go in a file, never in the command. Reports a start
- * script that already failed instead of starting another. A start that fails here gives its marker back, so
- * the next reconcile tries again.
+ * script that already failed, or a worker that claimed the job and then exited without settling, instead of
+ * waiting out STARTUP_GRACE_MS. A start that fails here gives its marker back, so the next reconcile tries again.
  */
 async function startWorker(
   deps: MachineDeps,
@@ -956,12 +1008,14 @@ async function startWorker(
   const { ring0 } = deps;
   const marker = `${START_MARKER}${machine.generation}`;
   const failed = `${MACHINE_HOME}/${SETUP_FAILED_PATH}`;
+  const claimedPid = `${MACHINE_HOME}/${CLAIMED_PID_PATH}`;
   const claimed = await runOn(
     ring0,
     machine.id,
-    `mkdir -p ${MACHINE_HOME}/.kiln && if [ -s ${failed} ]; then printf 'failed: ' && head -c 300 ${failed}; elif mkdir ${marker} 2> /dev/null; then echo start; else echo started; fi`,
+    `mkdir -p ${MACHINE_HOME}/.kiln && if [ -s ${failed} ]; then printf 'failed: ' && head -c 300 ${failed}; elif [ -s ${claimedPid} ] && ! kill -0 "$(cat ${claimedPid})" 2> /dev/null; then echo died; elif mkdir ${marker} 2> /dev/null; then echo start; else echo started; fi`,
   );
   if (claimed.startsWith("failed: ")) return { failed: claimed.slice("failed: ".length).trim() };
+  if (claimed === "died") return "died";
   if (claimed !== "start") return "running";
   try {
     const spec = decodeJob(job);
@@ -1245,9 +1299,13 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
         await team.label(jobId, { set: { [KEPT_UNTIL_LABEL]: until } });
       }
       let said: string | undefined;
+      let workerDied = false;
       if (action.act === "start" && job && typeof config !== "string") {
         const started = await startWorker(deps, config, machine, job);
-        if (typeof started === "object") {
+        if (started === "died") {
+          workerDied = true;
+          action = { act: "delete", why: "its worker stopped mid-run", failedStart: true };
+        } else if (typeof started === "object") {
           said = `setup failed: ${started.failed}`;
           action = { act: "delete", why: said, failedStart: true };
         }
@@ -1262,7 +1320,25 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
         result.hibernated.push({ machine: machine.id, job: jobId, why: action.why });
         kept.set(jobId, { ...machine, state: "hibernated" });
       } else {
-        if (action.failedStart && job) said ??= await workerError(ring0, machine);
+        if (action.failedStart && job && !said) {
+          const tail = await readWorkerTail(ring0, machine);
+          const diedMidRun = workerDied || Boolean(tail && logShowsClaim(tail));
+          const parsed = tail ? (startError(tail) ?? rawDeathTail(tail)) : undefined;
+          if (diedMidRun) {
+            said = parsed ? `worker stopped mid-run: ${parsed}` : "worker stopped mid-run (no error logged)";
+            if (tail) {
+              const snippet = tail.length > DEATH_TAIL_CHARS ? tail.slice(-DEATH_TAIL_CHARS) : tail;
+              await team
+                .reply(
+                  jobId,
+                  `**Worker stopped mid-run** on ${machine.id} before settling.\n\n\`\`\`\n${snippet}\n\`\`\``,
+                )
+                .catch(() => {});
+            }
+          } else {
+            said = parsed;
+          }
+        }
         await deleteMachine(ring0, machine.id);
         result.deleted.push({ machine: machine.id, job: jobId, why: action.why });
         if (job && job.labels[RESUME_LABEL] !== undefined) {
@@ -1290,15 +1366,9 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
   }
 
   const covered = new Set(live.map((machine) => machine.job));
-  const urgent = (job: MessageView) => Number(job.labels[PRIORITY_LABEL] === PRIORITY_HIGH);
   const ready = [...jobs.values()]
     .filter((job) => job.task?.state === "ready" && !covered.has(job.id))
-    .sort(
-      (a, b) =>
-        Number(kept.has(b.id)) - Number(kept.has(a.id)) ||
-        urgent(b) - urgent(a) ||
-        a.createdAt.localeCompare(b.createdAt),
-    );
+    .sort((a, b) => compareQueuedJobs(a, b, (job) => kept.has((job as MessageView).id)));
   let capacityRefused = false;
   for (const job of ready) {
     const spec = decodeJob(job);

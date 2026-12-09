@@ -6,10 +6,10 @@
  * keeping, and wakes it, starting a worker again, when the job is ready.
  */
 
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Board, BoardError, board, type ClaimedTask } from "@vercel/board";
 import { z } from "zod";
@@ -23,7 +23,7 @@ import {
 } from "../lib/config.ts";
 import { McpServerSchema, secretsNamedBy } from "../lib/deployment.ts";
 import { ANSWER_WAIT_LABEL } from "../lib/jobs.ts";
-import { WORKER_SETTINGS_PATH } from "../lib/machines.ts";
+import { CLAIMED_PID_PATH, WORKER_SETTINGS_PATH } from "../lib/machines.ts";
 import { JOB_SECRETS } from "../lib/secrets.ts";
 import { type Exec, exec, run } from "./exec.ts";
 import { PI_DIR } from "./harness.ts";
@@ -267,14 +267,23 @@ async function work(config: Config, team: Board, shutdown: AbortSignal, guidance
    * before the coding CLI runs.
    */
   rmSync(join(homedir(), WORKER_SETTINGS_PATH), { force: true });
+  const pidPath = join(homedir(), CLAIMED_PID_PATH);
+  try {
+    mkdirSync(dirname(pidPath), { recursive: true });
+    writeFileSync(pidPath, `${process.pid}\n`);
+  } catch {}
   log("job.claimed", { task: claim.task.id });
   const owner = await tokenOwner();
-  for (;;) {
-    const outcome = await runClaimed(config, team, claim, shutdown, guidance, owner);
-    if (outcome.kind !== "blocked" || shutdown.aborted) return;
-    const answered = await awaitAnswer(team, claim.task.id, shutdown);
-    if (!answered) return;
-    claim = answered;
+  try {
+    for (;;) {
+      const outcome = await runClaimed(config, team, claim, shutdown, guidance, owner);
+      if (outcome.kind !== "blocked" || shutdown.aborted) return;
+      const answered = await awaitAnswer(team, claim.task.id, shutdown);
+      if (!answered) return;
+      claim = answered;
+    }
+  } finally {
+    rmSync(pidPath, { force: true });
   }
 }
 

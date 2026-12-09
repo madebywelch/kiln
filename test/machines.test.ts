@@ -30,6 +30,7 @@ import {
   WAIT_UNTIL_LABEL,
 } from "../lib/jobs.ts";
 import {
+  CLAIMED_PID_PATH,
   discardKeptMachine,
   failedStartsOf,
   harnessIssue,
@@ -39,12 +40,14 @@ import {
   type LaunchConfig,
   launchConfig,
   launchMachine,
+  logShowsClaim,
   MACHINE_HOME,
   MAX_FAILED_STARTS,
   MAX_INFERENCE_WAIT_MS,
   type MachineDeps,
   machineName,
   machineOf,
+  rawDeathTail,
   reconcileMachines,
   START_COMMAND,
   START_MARKER,
@@ -470,7 +473,7 @@ describe("startScript", () => {
   it("sets the machine up as root, locks down the settings file, and hands over to the user", () => {
     const lines = startScript(code, "claude").split("\n");
     const root = lines.slice(lines.indexOf('if [ "$(id -u)" = 0 ]; then') + 1, lines.indexOf("fi"));
-    expect(root[0]).toBe(`rm -f ${MACHINE_HOME}/.kiln/setup-failed`);
+    expect(root[0]).toBe(`rm -f ${MACHINE_HOME}/.kiln/setup-failed ${MACHINE_HOME}/${CLAIMED_PID_PATH}`);
     expect(root.some((line) => line.includes("useradd") && line.includes(`--home-dir ${MACHINE_HOME}`))).toBe(
       true,
     );
@@ -792,16 +795,20 @@ describe("launchMachine", () => {
     expect(toMachines).not.toContain("never-this-one");
   });
 
-  it("launches a job whose group holds nothing yet in no environment, and writes none", async () => {
+  it("fails fast without creating an environment or machine when a requested secret group is empty", async () => {
     const job = await postJob(team, { ...spec, secrets: "staging" });
-    await launchMachine(deps, job.message);
+    const outcome = await launchMachine(deps, job.message);
+    expect(outcome.failed).toMatch(/staging secret group has no secrets saved in ring0/);
     expect(fake.environments.size).toBe(0);
     expect(fake.requests.filter((r) => r.method === "PUT" && r.path.startsWith("/environments"))).toEqual([]);
-    expect(fake.machines[0]?.environment).toBeUndefined();
-    expect(settingsOn(fake.machines[0])[0]).not.toHaveProperty("KILN_SECRETS");
-    expect(events.find((e) => e.event === "machines.launched")?.fields).toMatchObject({
-      environment: null,
-      secrets: [],
+    expect(fake.machines).toHaveLength(0);
+    const updated = (await team.thread(job.id, { limit: 1 })).message;
+    expect(updated.task?.state).toBe("failed");
+    expect(updated.task?.reason).toMatch(/staging secret group has no secrets saved in ring0/);
+    expect(updated.labels.report).toBe("pending");
+    expect(events.find((e) => e.event === "machines.job_failed")?.fields).toMatchObject({
+      job: job.id,
+      reason: expect.stringMatching(/staging secret group has no secrets/),
     });
   });
 
@@ -1077,6 +1084,30 @@ describe("reconcileMachines", () => {
     expect(second.launched).toEqual([moved?.id]);
   });
 
+  it("puts a prioritizeJob bump ahead of older priority: true jobs and earlier bumps", async () => {
+    const limit = maxRunningJobs;
+    const running = [];
+    for (let i = 0; i < limit; i++) running.push(await postJob(team, { ...spec, title: `Running ${i}` }));
+    await reconcileMachines(deps);
+
+    const olderPriority = await postJob(team, { ...spec, title: "Older priority", priority: true });
+    const earlierBump = await postJob(team, { ...spec, title: "Earlier bump", priority: true });
+    const latestBump = await postJob(team, { ...spec, title: "Urgent lookup", priority: true });
+
+    await prioritizeJob(team, earlierBump.id, now + 1_000);
+    await prioritizeJob(team, latestBump.id, now + 2_000);
+
+    const firstDone = running[0];
+    const doneMachine = machineFor(firstDone?.id ?? "");
+    if (doneMachine) fake.machines.splice(fake.machines.indexOf(doneMachine), 1);
+    const claim = await team.tasks.claim(firstDone?.id ?? "", { lease: 60 });
+    await claim.complete("done");
+
+    const next = await reconcileMachines(deps);
+    expect(next.launched).toEqual([latestBump.id]);
+    expect(next.waiting).toEqual([earlierBump.id, olderPriority.id]);
+  });
+
   it("moves up only a queued job", async () => {
     const job = await postJob(team, spec);
     const claim = await team.tasks.claim(job.id, { lease: 60 });
@@ -1260,6 +1291,38 @@ describe("reconcileMachines", () => {
     const label = (await message(job.id)).labels[FAILED_STARTS_LABEL] ?? "";
     expect(label).toMatch(/^1: setup failed: apt-get install x+…$/);
     expect(Buffer.byteLength(label)).toBeLessThanOrEqual(256);
+  });
+
+  it("replaces a machine whose worker died mid-run at once, preserves its log tail on the job thread, and reports mid-run death instead of failed start", async () => {
+    const job = await postJob(team, spec);
+    await reconcileMachines(deps);
+    let result: Awaited<ReturnType<typeof reconcileMachines>> | undefined;
+    for (let attempt = 1; attempt <= MAX_FAILED_STARTS; attempt++) {
+      const [machine] = fake.machines;
+      if (machine) {
+        machine.workerDied = true;
+        machine.log = [
+          JSON.stringify({ at: "t", event: "worker.ready", task: job.id }),
+          JSON.stringify({ at: "t", event: "job.claimed", task: job.id }),
+          JSON.stringify({ at: "t", event: "job.harness", harness: "pi" }),
+          `Session terminated, killing shell... ...killed. (attempt ${attempt})`,
+        ].join("\n");
+      }
+      result = await reconcileMachines(deps);
+    }
+    expect(result?.failed).toEqual([job.id]);
+    expect(fake.machines).toHaveLength(0);
+    const thread = await team.thread(job.id, { limit: 20 });
+    expect(thread.message.task?.state).toBe("failed");
+    expect(thread.message.task?.reason).toBe(
+      "its worker stopped mid-run 3 times; the last one said: Session terminated, killing shell... ...killed. (attempt 3)",
+    );
+    expect(thread.replies.filter((reply) => reply.text.includes("**Worker stopped mid-run**"))).toHaveLength(
+      3,
+    );
+    expect(thread.replies.at(-1)?.text).toContain(
+      "Session terminated, killing shell... ...killed. (attempt 3)",
+    );
   });
 
   it("leaves a running job's machine alone", async () => {
@@ -2162,6 +2225,18 @@ describe("startError", () => {
       "job.claim_refused: do this",
     );
     expect(startError("npm warn\n{}\n")).toBeUndefined();
+    expect(
+      rawDeathTail(
+        [
+          "npm warn setup",
+          JSON.stringify({ event: "job.claimed" }),
+          "Session terminated, killing shell... ...killed.",
+        ].join("\n"),
+      ),
+    ).toBe("Session terminated, killing shell... ...killed.");
+    expect(rawDeathTail("npm warn only\n")).toBeUndefined();
+    expect(logShowsClaim(`${JSON.stringify({ event: "job.claimed" })}\n`)).toBe(true);
+    expect(logShowsClaim(`${JSON.stringify({ event: "worker.ready" })}\n`)).toBe(false);
   });
 });
 

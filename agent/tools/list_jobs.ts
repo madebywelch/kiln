@@ -1,11 +1,12 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { listJobs } from "../../lib/board-jobs.ts";
+import { listJobs, readyQueuePositions } from "../../lib/board-jobs.ts";
 import { team } from "../lib/board.ts";
 
 export default defineTool({
   description:
-    "List jobs in the worker pool, most recently active last: what is waiting, queued, running, blocked, or done.",
+    "List jobs in the worker pool, most recently active last: what is waiting, queued (with queuePosition: 1 is " +
+    "next in line), running, blocked, or done.",
   inputSchema: z.object({
     state: z
       .enum(["open", "all", "waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled"])
@@ -16,13 +17,18 @@ export default defineTool({
   label: { start: () => "List jobs" },
   async execute({ state, limit }) {
     const jobs = await listJobs(team, { state, limit });
+    const positions = jobs.some((job) => job.state === "ready") ? await readyQueuePositions(team) : undefined;
     return {
-      jobs: jobs.map(({ origin: _origin, id: _id, ref, needs, work, ...job }) => ({
-        job: `#${ref}`,
-        ...job,
-        ...(needs.length ? { dependsOn: needs.map((dep) => `#${dep}`) } : {}),
-        ...(work ? { work: `#${work}` } : {}),
-      })),
+      jobs: jobs.map(({ origin: _origin, id, ref, needs, work, ...job }) => {
+        const position = job.state === "ready" ? positions?.get(id) : undefined;
+        return {
+          job: `#${ref}`,
+          ...job,
+          ...(position !== undefined ? { queuePosition: position } : {}),
+          ...(needs.length ? { dependsOn: needs.map((dep) => `#${dep}`) } : {}),
+          ...(work ? { work: `#${work}` } : {}),
+        };
+      }),
     };
   },
 });

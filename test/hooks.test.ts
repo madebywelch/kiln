@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { secretLabelStore } from "../agent/lib/drive.ts";
 import { hookUrl } from "../agent/lib/hook-url.ts";
+import setHook from "../agent/tools/set_hook.ts";
 import { type DriveStore, memoryDrive } from "../lib/drive.ts";
 import {
   acceptDelivery,
@@ -8,12 +10,15 @@ import {
   type FlushDeps,
   flushHooks,
   type Hook,
+  hashToken,
   hookMessage,
   listHooks,
   saveHook,
   tokenFrom,
 } from "../lib/hooks.ts";
-import type { Asker } from "../lib/jobs.ts";
+import { type Asker, askerAuth } from "../lib/jobs.ts";
+import { readSecretLabels } from "../lib/secret-labels.ts";
+import { FakeRing0 } from "./fixtures/fake-ring0.ts";
 
 const runsAs: Asker = {
   authenticator: "slack-webhook",
@@ -284,5 +289,147 @@ describe("hookUrl", () => {
       "https://agent.example.com/eve/v1/webhooks/hk_0123456789ab",
     );
     expect(hookUrl("hk_0123456789ab", undefined)).toBe("/eve/v1/webhooks/hk_0123456789ab");
+  });
+});
+
+describe("set_hook save_secret", () => {
+  const savedEnv = {
+    SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN,
+    KILN_CONFIG: process.env.KILN_CONFIG,
+    RING0_API_KEY: process.env.RING0_API_KEY,
+    KILN_SECRET_ADMINS: process.env.KILN_SECRET_ADMINS,
+    EVE_MEMORY_BLOB_STORE_ID: process.env.EVE_MEMORY_BLOB_STORE_ID,
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it("saves a newly generated webhook token directly into a repo secret group without revealing it to the model", async () => {
+    delete process.env.EVE_MEMORY_BLOB_STORE_ID;
+    delete process.env.KILN_SECRET_ADMINS;
+    process.env.SLACK_BOT_TOKEN = "xoxb-test";
+    process.env.RING0_API_KEY = "ring0_test";
+    process.env.KILN_CONFIG = JSON.stringify({
+      repos: { web: { github: "acme/web", description: "the website" } },
+    });
+    const fakeRing0 = new FakeRing0();
+    const slackPosts: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.hostname === "api.ring0.run") return fakeRing0.fetch(input, init);
+      if (url.hostname === "slack.com") {
+        const body = typeof init?.body === "string" ? init.body : "";
+        slackPosts.push(body);
+        return Response.json({ ok: true });
+      }
+      throw new Error(`unexpected fetch to ${url.href}`);
+    });
+    const ctx = {
+      channel: {
+        kind: "slack",
+        metadata: { channelId: "C0123", threadTs: "1700000000.000100", teamId: "T1" },
+      },
+      session: { auth: { current: askerAuth(runsAs), initiator: askerAuth(runsAs) } },
+    } as never;
+    const tool = setHook as unknown as {
+      execute: (input: unknown, ctx: never) => Promise<Record<string, unknown>>;
+    };
+
+    const out = await tool.execute(
+      {
+        name: "direct-secret-hook",
+        instructions: "Investigate alerts.",
+        post: "thread",
+        save_secret: {
+          repo: "web",
+          group: "production-write",
+          name: "PROD_WRITE_GRAFANA_HOOK_TOKEN",
+          description: "Bearer token for the grafana webhook",
+        },
+      },
+      ctx,
+    );
+
+    const storedToken =
+      fakeRing0.environments.get("kiln-web-production-write")?.PROD_WRITE_GRAFANA_HOOK_TOKEN;
+    expect(storedToken).toBeDefined();
+    expect(storedToken?.length).toBeGreaterThan(30);
+    expect(JSON.stringify(out)).not.toContain(storedToken ?? "missing");
+    expect(out).toMatchObject({
+      hook: "direct-secret-hook",
+      savedSecret: {
+        repo: "web",
+        group: "production-write",
+        name: "PROD_WRITE_GRAFANA_HOOK_TOKEN",
+      },
+    });
+    expect(slackPosts[0]).toContain("PROD_WRITE_GRAFANA_HOOK_TOKEN");
+    expect(slackPosts[0]).toContain(storedToken ?? "missing");
+    const labels = await readSecretLabels(secretLabelStore());
+    expect(labels["kiln-web-production-write"]?.PROD_WRITE_GRAFANA_HOOK_TOKEN).toMatchObject({
+      description: "Bearer token for the grafana webhook",
+      savedBy: "U1",
+    });
+
+    await expect(
+      tool.execute(
+        {
+          name: "direct-secret-hook",
+          instructions: "Updated instructions.",
+          post: "thread",
+          save_secret: {
+            repo: "web",
+            group: "production-write",
+            name: "PROD_WRITE_GRAFANA_HOOK_TOKEN",
+            description: "Bearer token for the grafana webhook",
+          },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/newToken: true/);
+
+    await tool.execute(
+      {
+        name: "direct-secret-hook",
+        instructions: "Updated instructions.",
+        post: "thread",
+        newToken: true,
+        save_secret: {
+          repo: "web",
+          group: "production-write",
+          name: "PROD_WRITE_GRAFANA_HOOK_TOKEN",
+          description: "Rotated webhook token",
+        },
+      },
+      ctx,
+    );
+    const rotatedToken =
+      fakeRing0.environments.get("kiln-web-production-write")?.PROD_WRITE_GRAFANA_HOOK_TOKEN;
+    expect(rotatedToken).toBeDefined();
+    expect(rotatedToken).not.toBe(storedToken);
+    expect(hashToken(rotatedToken ?? "")).not.toBe(hashToken(storedToken ?? ""));
+
+    process.env.KILN_SECRET_ADMINS = "U_ADMIN_ONLY";
+    await expect(
+      tool.execute(
+        {
+          name: "admin-blocked-hook",
+          instructions: "Check.",
+          post: "thread",
+          save_secret: {
+            repo: "web",
+            group: "staging",
+            name: "HOOK_TOKEN",
+            description: "Blocked",
+          },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/KILN_SECRET_ADMINS/);
   });
 });

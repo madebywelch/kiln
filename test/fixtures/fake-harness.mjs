@@ -94,6 +94,26 @@ switch (mode) {
     writeFileSync(join(cwd, "theme.css"), "body { background: snow; }\n");
     finish("Added snow to the landing page.\n\nVerified with the unit tests.");
     break;
+  case "revyl-sessions":
+    writeFileSync(join(cwd, "theme.css"), "body { background: snow; }\n");
+    mkdirSync(join(cwd, ".revyl"), { recursive: true });
+    writeFileSync(join(cwd, ".revyl", "device-sessions.json"), '{"active":[]}\n');
+    writeFileSync(join(cwd, ".revyl", "device-sessions.lock"), "1234\n");
+    writeFileSync(join(cwd, ".revyl", "config.yaml"), "app: web\n");
+    finish("Added snow and Revyl config.");
+    break;
+  case "project-repo-kiln": {
+    const repos = readdirSync(cwd)
+      .filter((name) => existsSync(join(cwd, name, ".git")))
+      .sort();
+    const target = repos.at(-1);
+    writeFileSync(join(cwd, target, "theme.css"), "body { background: snow; }\n");
+    mkdirSync(join(cwd, target, ".kiln", "artifacts"), { recursive: true });
+    writeFileSync(join(cwd, target, ".kiln", "pr.md"), `Repo-local PR description for ${target}.\n`);
+    writeFileSync(join(cwd, target, ".kiln", "artifacts", "demo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    finish("Changed web and wrote .kiln/artifacts/demo.png.");
+    break;
+  }
   case "pr-file":
     writeFileSync(join(cwd, "theme.css"), "body { background: snow; }\n");
     mkdirSync(join(cwd, ".kiln"), { recursive: true });

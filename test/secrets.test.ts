@@ -40,10 +40,12 @@ describe("secretNameIssue", () => {
       "KILN_JOB_ID",
       "GIT_DIR",
       "RING0_SANDBOX_ID",
+      "RING0_API_KEY",
       "LOGNAME",
     ]) {
       expect(secretNameIssue(name, "staging"), name).toMatch(/reserved/);
     }
+    expect(secretNameIssue("RING0_RELEASE_DATABASE_URL", "staging")).toBeNull();
     expect(secretNameIssue("MCP_REVYL_API_KEY", "staging")).toMatch(/reserved/);
     expect(secretNameIssue("PROD_READ_MCP_TOKEN", "production-read")).toBeNull();
   });

@@ -218,6 +218,85 @@ describe("canvas_edit", () => {
       /try again/,
     );
   });
+
+  it("picks a duplicate section by 1-based section.index", async () => {
+    replies["canvases.sections.lookup"] = () => ({ ok: true, sections: [{ id: "a" }, { id: "b" }] });
+    await run(canvasEdit, {
+      canvas: "F0CANVAS01",
+      action: "delete",
+      section: { text: "TODO", index: 2 },
+    });
+    expect(callsTo("canvases.edit")[0]?.body).toMatchObject({
+      changes: [{ operation: "delete", section_id: "b" }],
+    });
+    await expect(
+      run(canvasEdit, { canvas: "F0CANVAS01", action: "delete", section: { text: "TODO", index: 3 } }),
+    ).rejects.toThrow(/out of range/);
+  });
+
+  it("guards replace and delete with expected (compare-and-swap)", async () => {
+    replies["files.info"] = () => ({
+      ok: true,
+      file: { title: "Roadmap", url_private_download: "https://files.slack.com/files-pri/T1-F0/canvas" },
+    });
+    files["/files-pri/T1-F0/canvas"] = "<p>Current text</p>";
+    replies["canvases.sections.lookup"] = () => ({ ok: true, sections: [{ id: "s1" }] });
+    await expect(
+      run(canvasEdit, {
+        canvas: "F0CANVAS01",
+        action: "replace",
+        section: { text: "Current" },
+        expected: "Stale text",
+        markdown: "Updated",
+      }),
+    ).rejects.toThrow(/changed since you read it/);
+    expect(callsTo("canvases.edit")).toEqual([]);
+
+    await run(canvasEdit, {
+      canvas: "F0CANVAS01",
+      action: "replace",
+      section: { text: "Current" },
+      expected: "Current text",
+      markdown: "Updated",
+    });
+    expect(callsTo("canvases.edit")).toHaveLength(1);
+  });
+
+  it("edits a single table row against the fresh canvas without clobbering concurrent rows", async () => {
+    replies["files.info"] = () => ({
+      ok: true,
+      file: { title: "Roadmap", url_private_download: "https://files.slack.com/files-pri/T1-F0/table" },
+    });
+    files["/files-pri/T1-F0/table"] =
+      "<table><tr><th>Item</th><th>Status</th></tr><tr><td>Email</td><td>Updated by turn A</td></tr><tr><td>Sandbox</td><td>Pending</td></tr></table>";
+    replies["canvases.sections.lookup"] = () => ({ ok: true, sections: [{ id: "tbl1" }] });
+    const out = await run(canvasEdit, {
+      canvas: "F0CANVAS01",
+      action: "table_row_replace",
+      section: { text: "Sandbox" },
+      expected: "| Sandbox | Pending |",
+      markdown: "| Sandbox | Shipped |",
+    });
+    expect(out).toEqual({ canvas: "F0CANVAS01", done: "table_row_replace", section: "Sandbox" });
+    expect(callsTo("canvases.edit")[0]?.body).toMatchObject({
+      canvas_id: "F0CANVAS01",
+      changes: [
+        {
+          operation: "replace",
+          section_id: "tbl1",
+          document_content: {
+            type: "markdown",
+            markdown: [
+              "| Item | Status |",
+              "| --- | --- |",
+              "| Email | Updated by turn A |",
+              "| Sandbox | Shipped |",
+            ].join("\n"),
+          },
+        },
+      ],
+    });
+  });
 });
 
 describe("canvas_read", () => {

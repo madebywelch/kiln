@@ -8,12 +8,12 @@ import { expiryIssue } from "../../lib/secret-labels.ts";
 import { GROUP_MEANING, SECRET_GROUPS, secretNameIssue } from "../../lib/secrets.ts";
 import { team } from "../lib/board.ts";
 import { requestBlocks } from "../lib/secret-prompt.ts";
-import { slackApi, slackHere } from "../lib/slack.ts";
+import { slackApi, slackHere, slackTarget } from "../lib/slack.ts";
 
 /** GitHub targets one save fills: Slack's limit on the button's value (MAX_BUTTON_VALUE) may stop it sooner. */
 const MAX_GITHUB_TARGETS = 5;
 
-export default defineDynamic(() => {
+export function buildRequestSecret() {
   const projects = configuredProjects();
   if (!projects) return null;
   const repoKeys = Object.keys(projects) as [string, ...string[]];
@@ -22,7 +22,7 @@ export default defineDynamic(() => {
   return defineTool({
     description: [
       "Ask for a secret a repo's or project's jobs need, such as an API key for an MCP server or a database URL.",
-      "Posts a button in this thread; whoever clicks it types the value into a private Slack form that saves it to",
+      "Posts a button in this thread by default (or to channel_id / thread_ts, e.g. from a scheduled turn); whoever clicks it types the value into a private Slack form that saves it to",
       "the group's secrets. You never see the value. Never ask anyone to paste a secret in a message.",
       "Each secret belongs to one group, by how far it reaches, and only jobs started with that group get it:",
       ...SECRET_GROUPS.map((group) => `- ${group}: ${GROUP_MEANING[group]}.`),
@@ -88,9 +88,17 @@ export default defineDynamic(() => {
         .max(MAX_GITHUB_TARGETS)
         .optional()
         .describe("GitHub Actions secrets the same save also fills, for workflows that need this secret."),
+      channel_id: z
+        .string()
+        .optional()
+        .describe("Defaults to the current conversation's channel. Pass to post into another channel."),
+      thread_ts: z
+        .string()
+        .optional()
+        .describe("Defaults to the current thread. Pass another thread's ts, or empty string for top-level."),
     }),
     label: { start: ({ repo, group, name }) => `Ask for ${name} in ${repo}'s ${group} secrets` },
-    async execute({ repo, group, name, description, expires, job, github = [] }, ctx) {
+    async execute({ repo, group, name, description, expires, job, github = [], channel_id, thread_ts }, ctx) {
       const issue = secretNameIssue(name, group) ?? (expires ? expiryIssue(expires) : null);
       if (issue) throw new Error(issue);
       const copies: GitHubCopy[] = github.map((target) => ({
@@ -103,7 +111,7 @@ export default defineDynamic(() => {
         if (refused) throw new Error(refused);
       }
       const here = slackHere(ctx);
-      if (!here) throw new Error("not in Slack: a secret can only be asked for in a Slack conversation");
+      const { channel, thread } = slackTarget({ channel_id, thread_ts }, here);
       const jobId = job ? await resolveJobId(team, job) : undefined;
       if (jobId) {
         const paused = viewJob((await team.thread(jobId, { limit: 1 })).message);
@@ -114,11 +122,11 @@ export default defineDynamic(() => {
               : `#${paused.ref} runs with its ${paused.secrets} secrets; ask for it in that group, or without job`,
           );
       }
-      await slackApi(
+      const posted = await slackApi(
         "chat.postMessage",
         {
-          channel: here.channelId,
-          ...(here.threadTs ? { thread_ts: here.threadTs } : {}),
+          channel,
+          ...(thread ? { thread_ts: thread } : {}),
           text: `${repo} needs ${name}`,
           blocks: requestBlocks({
             repo,
@@ -130,15 +138,20 @@ export default defineDynamic(() => {
             ...(copies.length > 0 ? { github: copies } : {}),
           }),
         },
-        here.teamId,
+        here?.teamId,
       );
       return {
         asked: name,
         repo,
         group,
+        channel,
+        ...(thread ? { thread_ts: thread } : {}),
+        ...(typeof posted.ts === "string" ? { ts: posted.ts } : {}),
         ...(job ? { restarts: job } : {}),
         ...(copies.length > 0 ? { alsoCopiesTo: copies.map(describeCopy) } : {}),
       };
     },
   });
-});
+}
+
+export default defineDynamic(buildRequestSecret);

@@ -30,6 +30,8 @@ export interface SiblingPull {
   /** The repo's key in kiln.config.yaml. */
   readonly repo: string;
   readonly number: number;
+  /** Its head commit when the job was started: commits after it count as this job's work. */
+  readonly head?: string | undefined;
 }
 
 /** What a job does with the pull request: adds to it, or stacks a pull request of its own on it. */
@@ -119,8 +121,11 @@ export async function siblingPulls(
       throw new PullRequestError(
         `GitHub answered ${response.status} looking for ${continued.branch} in ${member.github}`,
       );
-    const [pull] = (await response.json()) as { number?: number }[];
-    if (typeof pull?.number === "number") found.push({ repo: member.key, number: pull.number });
+    const [pull] = (await response.json()) as { number?: number; head?: { sha?: string } }[];
+    if (typeof pull?.number === "number") {
+      const head = typeof pull.head?.sha === "string" && pull.head.sha ? pull.head.sha : undefined;
+      found.push({ repo: member.key, number: pull.number, ...(head ? { head } : {}) });
+    }
   }
   return found;
 }

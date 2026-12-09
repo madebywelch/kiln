@@ -1,8 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { canvasMarkdown } from "../../lib/canvas.ts";
-import { canvasError, canvasIdOf } from "../lib/canvases.ts";
-import { downloadSlackFile, slackApi, slackHere } from "../lib/slack.ts";
+import { canvasIdOf, readCanvas } from "../lib/canvases.ts";
+import { slackHere } from "../lib/slack.ts";
 
 /** How much of a canvas reaches the model. */
 const MAX_CHARS = 60_000;
@@ -18,28 +17,12 @@ export default defineTool({
   async execute({ canvas }, ctx) {
     const here = slackHere(ctx);
     const id = canvasIdOf(canvas);
-    let file: {
-      title?: unknown;
-      name?: unknown;
-      permalink?: unknown;
-      url_private_download?: unknown;
-      url_private?: unknown;
-    };
-    try {
-      file = ((await slackApi("files.info", { file: id }, here?.teamId)).file ?? {}) as typeof file;
-    } catch (error) {
-      throw canvasError(error);
-    }
-    const url = [file.url_private_download, file.url_private].find((u) => typeof u === "string") as
-      | string
-      | undefined;
-    if (!url) throw new Error("Slack gave no way to download this canvas");
-    const markdown = canvasMarkdown(await (await downloadSlackFile(url, here?.teamId)).text());
+    const { title, link, markdown } = await readCanvas(id, here?.teamId);
     const clipped = markdown.length > MAX_CHARS;
     return {
       canvas: id,
-      title: String(file.title ?? file.name ?? ""),
-      ...(typeof file.permalink === "string" ? { link: file.permalink } : {}),
+      title,
+      ...(link ? { link } : {}),
       markdown: clipped
         ? `${markdown.slice(0, MAX_CHARS)}\n[canvas clipped at ${MAX_CHARS} characters]`
         : markdown,

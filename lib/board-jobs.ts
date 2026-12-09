@@ -14,11 +14,14 @@ import {
 import type { JobFile } from "./job-files.ts";
 import {
   artifactPath,
+  compareQueuedJobs,
   decodeJob,
   describeSelection,
   encodeJob,
+  encodePriorityTop,
   FAILED_STARTS_LABEL,
   FULL_REPORT_FILE,
+  hasPriority,
   INFERENCE_KIND,
   JOBS_CHANNEL,
   JobError,
@@ -28,8 +31,8 @@ import {
   MAX_JOB_NEEDS,
   NEEDS_SECRETS_LABEL,
   OUT_OF_MEMORY,
-  PRIORITY_HIGH,
   PRIORITY_LABEL,
+  prioritizedAtOf,
   REPORT_INLINE_CHARS,
   REPORT_LABEL,
   REPORT_PENDING,
@@ -72,6 +75,8 @@ export interface JobView {
   readonly keptUntil: string | null;
   /** Whether it starts before older queued jobs. */
   readonly priority: boolean;
+  /** When `prioritize_job` bumped this job to the front of the queue, if it was bumped. */
+  readonly prioritizedAt?: string | null;
   /** The secret group its machine gets. */
   readonly secrets: JobSecrets;
   /** What the last machine that failed to start its worker said, while it waits for another. */
@@ -104,7 +109,8 @@ export function viewJob(root: MessageView): JobView {
     waitingForInference: task?.state === "blocked" && task.blocked?.kind === INFERENCE_KIND,
     workKept: root.labels[RESUME_LABEL] !== undefined,
     keptUntil: root.labels[KEPT_UNTIL_LABEL] ?? null,
-    priority: root.labels[PRIORITY_LABEL] === PRIORITY_HIGH,
+    priority: hasPriority(root.labels),
+    ...(prioritizedAtOf(root.labels) ? { prioritizedAt: prioritizedAtOf(root.labels) } : {}),
     secrets: spec.secrets ?? "none",
     startError: failedStartsOf(root.labels).error ?? null,
     needs: (task?.needs ?? []).map(jobRef),
@@ -274,15 +280,45 @@ export async function retryJob(
   return viewJob(await team.tasks.reopen(id));
 }
 
-/** Moves a queued or waiting job ahead of older queued jobs: it takes the next free slot of its harness. */
-export async function prioritizeJob(team: Board, id: string): Promise<JobView> {
+/**
+ * Moves a queued or waiting job to the front of the queue ahead of older queued and priority jobs: it takes
+ * the next free slot once ready, after jobs continuing kept work.
+ */
+export async function prioritizeJob(team: Board, id: string, now: number = Date.now()): Promise<JobView> {
   const { message } = await team.thread(id, { limit: 1 });
   const job = viewJob(message);
   if (job.state !== "ready" && job.state !== "waiting") {
     throw new JobError(`only a queued or waiting job can move up; #${job.ref} is ${job.state}`);
   }
-  await team.label(id, { set: { [PRIORITY_LABEL]: PRIORITY_HIGH } });
-  return { ...job, priority: true };
+  const value = encodePriorityTop(now);
+  await team.label(id, { set: { [PRIORITY_LABEL]: value } });
+  return { ...job, priority: true, prioritizedAt: prioritizedAtOf({ [PRIORITY_LABEL]: value }) };
+}
+
+/**
+ * 1-based queue position for each currently `ready` job in launch order (1 = next in line for a free slot).
+ * Matches `reconcileMachines`'s ordering (kept work, then newest `prioritize_job` bump, then `priority: true`,
+ * then oldest first).
+ */
+export async function readyQueuePositions(team: Board): Promise<Map<string, number>> {
+  const { tasks } = await team.tasks.list({
+    channel: JOBS_CHANNEL,
+    state: "ready",
+    label: { kiln: "job" },
+    limit: 100,
+  });
+  const ordered = tasks
+    .map(({ message }) => message)
+    .filter((message) => {
+      try {
+        decodeJob(message);
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .sort((a, b) => compareQueuedJobs(a, b));
+  return new Map(ordered.map((message, index) => [message.id, index + 1]));
 }
 
 /** Passes a person's answer to a blocked job and returns it to the queue. */
@@ -498,9 +534,22 @@ export function reportMessage(job: JobView, lastReport: string, files: readonly 
       "Tell this thread what came of it in a sentence or two, with the pull request link if there is one.",
     );
   }
+  const artifactFiles = files.filter((file) => file !== FULL_REPORT_FILE);
   if (files.length > 0) {
     lines.push(
-      `The worker returned files, saved in your drive under ${jobFilesFolder(job.id)} and not posted: ${files.join(", ")}. Each post notifies people: share one with drive_share only when it shows something they need to see, such as a screenshot of a change. Otherwise mention it or leave it out.`,
+      `The worker returned ${files.length} ${files.length === 1 ? "file" : "files"}, saved in your drive under ${jobFilesFolder(job.id)} and not posted: ${files.join(", ")}. Each post notifies people: share one with drive_share only when it shows something they need to see, such as a screenshot of a change. Otherwise mention it or leave it out.`,
+    );
+  }
+  if (
+    job.state !== "blocked" &&
+    artifactFiles.length === 0 &&
+    /\.kiln\/artifacts\b/i.test(lastReport) &&
+    !lastReport.includes("**Files not attached:**")
+  ) {
+    lines.push(
+      files.length > 0
+        ? "No artifact files were collected from `.kiln/artifacts/` beyond the full report."
+        : `No artifact files were collected from \`.kiln/artifacts/\`, even though the worker's message mentions it (0 files saved under ${jobFilesFolder(job.id)}).`,
     );
   }
   const report = lastReport.trim();

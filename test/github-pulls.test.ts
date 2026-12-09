@@ -129,10 +129,10 @@ describe("siblingPulls", () => {
     const asked: string[] = [];
     const fetchFn = (async (url: string) => {
       asked.push(url);
-      return Response.json(url.includes("acme/api") ? [{ number: 35 }] : []);
+      return Response.json(url.includes("acme/api") ? [{ number: 35, head: { sha: "deadbeef" } }] : []);
     }) as typeof fetch;
     await expect(siblingPulls("tok", members, continued, fetchFn)).resolves.toEqual([
-      { repo: "api", number: 35 },
+      { repo: "api", number: 35, head: "deadbeef" },
     ]);
     expect(asked).toEqual([
       "https://api.github.com/repos/acme/api/pulls?state=open&head=acme%3Aocto%2Ffix-ci&per_page=1",

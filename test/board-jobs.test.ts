@@ -11,6 +11,7 @@ import {
   REPORT_AFTER_LABEL,
   REPORT_RETRY_LABEL,
   readJob,
+  readyQueuePositions,
   reportBackoffMs,
   reportMessage,
   resolveJobId,
@@ -112,6 +113,25 @@ describe("posting and reading jobs", () => {
     await worker.reply(job.id, "cloned, running claude");
     const { log } = await readJob(team, job.id);
     expect(log).toEqual([expect.objectContaining({ by: "claude-1", text: "cloned, running claude" })]);
+  });
+
+  it("reports 1-based queue positions matching launch order (kept work, newest bump, priority, oldest)", async () => {
+    const plain = await postJob(team, { ...spec, title: "Plain" });
+    const prio = await postJob(team, { ...spec, title: "Priority", priority: true });
+    const bumped1 = await postJob(team, { ...spec, title: "Bumped first", priority: true });
+    const bumped2 = await postJob(team, { ...spec, title: "Bumped second", priority: true });
+    const kept = await postJob(team, { ...spec, title: "Kept" });
+    await team.label(kept.id, { set: { resume: "ses-1" } });
+    await prioritizeJob(team, bumped1.id, Date.parse("2026-12-08T10:00:00Z"));
+    const bumpedView = await prioritizeJob(team, bumped2.id, Date.parse("2026-12-08T10:01:00Z"));
+    expect(bumpedView.prioritizedAt).toBe("2026-12-08T10:01:00.000Z");
+
+    const positions = await readyQueuePositions(team);
+    expect(positions.get(kept.id)).toBe(1);
+    expect(positions.get(bumped2.id)).toBe(2);
+    expect(positions.get(bumped1.id)).toBe(3);
+    expect(positions.get(prio.id)).toBe(4);
+    expect(positions.get(plain.id)).toBe(5);
   });
 });
 
@@ -481,9 +501,20 @@ describe("reportMessage", () => {
     const message = reportMessage({ ...job, state: "completed", question: null }, "x".repeat(10_000), [
       FULL_REPORT_FILE,
     ]);
+    expect(message).toContain(`The worker returned 1 file, saved in your drive under jobs/${job.ref}/`);
     expect(message).toContain(
       `[report clipped: the whole report is in your drive at jobs/${job.ref}/full-report.md]`,
     );
+  });
+
+  it("warns when the worker's message mentions .kiln/artifacts but no artifact files arrived", () => {
+    const message = reportMessage(
+      { ...job, state: "completed", question: null },
+      "Saved screenshots in .kiln/artifacts/demo.png.",
+      [],
+    );
+    expect(message).toContain("No artifact files were collected from `.kiln/artifacts/`");
+    expect(message).toContain(`0 files saved under jobs/${job.ref}/`);
   });
 });
 

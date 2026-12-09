@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { drive } from "../agent/lib/drive.ts";
 import {
   conversationContext,
   conversationLabel,
@@ -6,13 +7,17 @@ import {
   normalizeSlackBlocks,
   reportsTo,
   reportThread,
+  slackTarget,
   unescapeSlackNewlines,
 } from "../agent/lib/slack.ts";
+import driveShare from "../agent/tools/drive_share.ts";
+import { buildRequestSecret } from "../agent/tools/request_secret.ts";
 import slackEdit from "../agent/tools/slack_edit.ts";
 import slackHistory from "../agent/tools/slack_history.ts";
 import slackPost from "../agent/tools/slack_post.ts";
 import slackReact from "../agent/tools/slack_react.ts";
 import slackUpload from "../agent/tools/slack_upload.ts";
+import { writeFile } from "../lib/drive.ts";
 
 interface Call {
   method: string;
@@ -471,5 +476,79 @@ describe("conversationContext", () => {
     replies["conversations.info"] = () => ({ ok: true, channel: {} });
     expect(await conversationContext("C_NAMELESS", "T1")).toBeUndefined();
     expect(conversationLabel({ is_mpim: true, name: "mpdm-a--b" })).toBe("a group direct message");
+  });
+});
+
+describe("slackTarget, drive_share, and request_secret destination targeting", () => {
+  it("resolves default and explicit channel/thread targets and rejects malformed IDs", () => {
+    const here = { channelId: "C0123", threadTs: "1700000000.000100", teamId: "T1" };
+    expect(slackTarget({}, here)).toEqual({ channel: "C0123", thread: "1700000000.000100" });
+    expect(slackTarget({ channel_id: "C0999" }, here)).toEqual({ channel: "C0999", thread: undefined });
+    expect(slackTarget({ channel_id: "C0999", thread_ts: "1796184466.387399" }, here)).toEqual({
+      channel: "C0999",
+      thread: "1796184466.387399",
+    });
+    expect(slackTarget({ thread_ts: "" }, here)).toEqual({ channel: "C0123", thread: undefined });
+    expect(() => slackTarget({}, undefined)).toThrow(/channel_id/);
+    expect(() => slackTarget({ channel_id: "#general" }, here)).toThrow(/Slack channel ID/);
+    expect(() => slackTarget({ thread_ts: "not-a-ts" }, here)).toThrow(/timestamp/);
+  });
+
+  it("shares a drive file into another Slack channel and thread", async () => {
+    delete process.env.EVE_MEMORY_BLOB_STORE_ID;
+    await writeFile(await drive(), "jobs/demo/clip.mp4", new Uint8Array([1, 2, 3]));
+    replies["files.getUploadURLExternal"] = () => ({
+      ok: true,
+      upload_url: "https://files.example/up",
+      file_id: "F99",
+    });
+    replies["files.completeUploadExternal"] = () => ({ ok: true });
+    const out = await run(driveShare, {
+      path: "jobs/demo/clip.mp4",
+      channel_id: "C0999",
+      thread_ts: "1796184466.387399",
+    });
+    expect(out).toEqual({
+      shared: "jobs/demo/clip.mp4",
+      bytes: 3,
+      channel: "C0999",
+      thread_ts: "1796184466.387399",
+    });
+    const complete = calls.find((call) => call.method === "files.completeUploadExternal");
+    expect(complete?.body.channel_id).toBe("C0999");
+    expect(complete?.body.thread_ts).toBe("1796184466.387399");
+  });
+
+  it("posts a request_secret form to a target channel/thread and returns its message ts", async () => {
+    const previousConfig = process.env.KILN_CONFIG;
+    process.env.KILN_CONFIG = JSON.stringify({
+      repos: { web: { github: "acme/web", description: "the website" } },
+    });
+    try {
+      const tool = buildRequestSecret();
+      expect(tool).not.toBeNull();
+      replies["chat.postMessage"] = () => ({ ok: true, ts: "1796508877.999999" });
+      const out = await run(tool, {
+        repo: "web",
+        group: "staging",
+        name: "LINEAR_API_KEY",
+        description: "Staging Linear token",
+        channel_id: "C0999",
+        thread_ts: "1796508877.839599",
+      });
+      expect(out).toEqual({
+        asked: "LINEAR_API_KEY",
+        repo: "web",
+        group: "staging",
+        channel: "C0999",
+        thread_ts: "1796508877.839599",
+        ts: "1796508877.999999",
+      });
+      expect(calls[0]?.body.channel).toBe("C0999");
+      expect(calls[0]?.body.thread_ts).toBe("1796508877.839599");
+    } finally {
+      if (previousConfig === undefined) delete process.env.KILN_CONFIG;
+      else process.env.KILN_CONFIG = previousConfig;
+    }
   });
 });

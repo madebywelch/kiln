@@ -219,3 +219,91 @@ export function canvasMarkdown(html: string): string {
     .replace(/(?<!!)\[@([UW][A-Z0-9]{6,})\](?!\()/g, "![](@$1)")
     .trim();
 }
+
+export type TableRowAction = "table_row_replace" | "table_row_insert_after" | "table_row_delete";
+
+const TABLE_LINE = /^\|.*\|$/;
+const TABLE_SEPARATOR = /^\|(?:\s*:?-{3,}:?\s*\|)+$/;
+
+/**
+ * Edits one row of a Markdown table produced by `canvasMarkdown`, returning the updated table's Markdown
+ * and which matching table (0-based among tables containing `match`) it belongs to so `canvases.edit`
+ * replaces that exact table section.
+ */
+export function editMarkdownTable(
+  document: string,
+  options: {
+    readonly action: TableRowAction;
+    readonly match: string;
+    readonly row?: string | undefined;
+    readonly index?: number | undefined;
+    readonly expected?: string | undefined;
+  },
+): { readonly tableMarkdown: string; readonly tableIndex: number } {
+  const lines = document.split("\n");
+  const tables: string[][] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const head = lines[i] ?? "";
+    const sep = lines[i + 1] ?? "";
+    if (!TABLE_LINE.test(head.trim()) || !TABLE_SEPARATOR.test(sep.trim())) continue;
+    const rows = [head.trim(), sep.trim()];
+    i += 2;
+    while (i < lines.length && TABLE_LINE.test((lines[i] ?? "").trim())) {
+      rows.push((lines[i] as string).trim());
+      i++;
+    }
+    i--;
+    tables.push(rows);
+  }
+
+  const tablesContainingMatch: number[] = [];
+  const matches: { tableIdx: number; matchTableOrdinal: number; rowIdx: number }[] = [];
+  for (let tableIdx = 0; tableIdx < tables.length; tableIdx++) {
+    const rows = tables[tableIdx] as string[];
+    const tableMatches: number[] = [];
+    for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+      if (rowIdx === 1) continue;
+      if (options.action !== "table_row_insert_after" && rowIdx === 0) continue;
+      if ((rows[rowIdx] as string).includes(options.match)) tableMatches.push(rowIdx);
+    }
+    const headerOrDataHasMatch = rows.some((line, rowIdx) => rowIdx !== 1 && line.includes(options.match));
+    if (headerOrDataHasMatch) tablesContainingMatch.push(tableIdx);
+    const matchTableOrdinal = tablesContainingMatch.indexOf(tableIdx);
+    for (const rowIdx of tableMatches) matches.push({ tableIdx, matchTableOrdinal, rowIdx });
+  }
+
+  if (matches.length === 0) {
+    throw new Error(`no table row contains "${options.match}": read the canvas with canvas_read`);
+  }
+  if (matches.length > 1 && options.index === undefined) {
+    throw new Error(
+      `${matches.length} table rows contain "${options.match}": give text only one row has, or pass section.index (1 to ${matches.length})`,
+    );
+  }
+  const pick = (options.index ?? 1) - 1;
+  if (pick < 0 || pick >= matches.length) {
+    throw new Error(
+      `only ${matches.length} ${matches.length === 1 ? "table row contains" : "table rows contain"} "${options.match}", so section.index ${options.index} is out of range`,
+    );
+  }
+  const chosen = matches[pick] as (typeof matches)[number];
+  const updated = [...(tables[chosen.tableIdx] as string[])];
+  const currentRow = updated[chosen.rowIdx] as string;
+  if (options.expected !== undefined && !currentRow.includes(options.expected.trim())) {
+    throw new Error(
+      "the table row changed since you read it (expected text was not found); read the canvas again with canvas_read",
+    );
+  }
+
+  if (options.action === "table_row_delete") {
+    updated.splice(chosen.rowIdx, 1);
+  } else {
+    const nextRow = (options.row ?? "").trim();
+    if (!nextRow || nextRow.includes("\n") || !TABLE_LINE.test(nextRow)) {
+      throw new Error("pass one Markdown table row in markdown, such as | Column 1 | Column 2 |");
+    }
+    if (options.action === "table_row_replace") updated[chosen.rowIdx] = nextRow;
+    else updated.splice(chosen.rowIdx + 1, 0, nextRow);
+  }
+  return { tableMarkdown: updated.join("\n"), tableIndex: chosen.matchTableOrdinal };
+}

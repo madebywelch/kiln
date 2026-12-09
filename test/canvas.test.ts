@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { canvasId, canvasIdsIn, canvasMarkdown, canvasMentioned, isCanvasFile } from "../lib/canvas.ts";
+import {
+  canvasId,
+  canvasIdsIn,
+  canvasMarkdown,
+  canvasMentioned,
+  editMarkdownTable,
+  isCanvasFile,
+} from "../lib/canvas.ts";
 
 describe("naming a canvas", () => {
   it("takes an ID or a link to one", () => {
@@ -138,5 +145,88 @@ if (x &lt; 2) go();</code></pre>
     );
     expect(canvasMarkdown("<p>unclosed <b>bold")).toBe("unclosed **bold");
     expect(canvasMarkdown("")).toBe("");
+  });
+});
+
+describe("editing one row of a Markdown table", () => {
+  const doc = [
+    "## Now",
+    "",
+    "| Item | Status |",
+    "| --- | --- |",
+    "| Email | Pending |",
+    "| Sandbox | In progress |",
+    "",
+    "## Later",
+    "",
+    "| Item | Status |",
+    "| --- | --- |",
+    "| Email | Backlog |",
+  ].join("\n");
+
+  it("replaces, inserts after, and deletes a single row without touching others", () => {
+    expect(
+      editMarkdownTable(doc, {
+        action: "table_row_replace",
+        match: "Sandbox",
+        row: "| Sandbox | Shipped |",
+      }),
+    ).toEqual({
+      tableIndex: 0,
+      tableMarkdown: [
+        "| Item | Status |",
+        "| --- | --- |",
+        "| Email | Pending |",
+        "| Sandbox | Shipped |",
+      ].join("\n"),
+    });
+
+    expect(
+      editMarkdownTable(doc, {
+        action: "table_row_insert_after",
+        match: "Sandbox",
+        row: "| Search | Queued |",
+      }).tableMarkdown,
+    ).toContain("| Sandbox | In progress |\n| Search | Queued |");
+
+    expect(
+      editMarkdownTable(doc, {
+        action: "table_row_delete",
+        match: "Sandbox",
+      }).tableMarkdown,
+    ).toBe("| Item | Status |\n| --- | --- |\n| Email | Pending |");
+  });
+
+  it("picks a duplicate row by 1-based index and returns the matching table index", () => {
+    expect(() =>
+      editMarkdownTable(doc, {
+        action: "table_row_replace",
+        match: "Email",
+        row: "| Email | Done |",
+      }),
+    ).toThrow(/2 table rows contain "Email"/);
+
+    expect(
+      editMarkdownTable(doc, {
+        action: "table_row_replace",
+        match: "Email",
+        index: 2,
+        row: "| Email | Done |",
+      }),
+    ).toEqual({
+      tableIndex: 1,
+      tableMarkdown: "| Item | Status |\n| --- | --- |\n| Email | Done |",
+    });
+  });
+
+  it("refuses a stale row when expected no longer matches", () => {
+    expect(() =>
+      editMarkdownTable(doc, {
+        action: "table_row_replace",
+        match: "Sandbox",
+        expected: "| Sandbox | Queued |",
+        row: "| Sandbox | Shipped |",
+      }),
+    ).toThrow(/changed since you read it/);
   });
 });

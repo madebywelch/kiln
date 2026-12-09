@@ -237,10 +237,36 @@ export const PR_FILE = ".kiln/pr.md";
 /** GitHub's limit on a pull request body. */
 const MAX_PR_BODY = 65_000;
 
-/** The PR description the CLI wrote, for one repo of a project or for all: `.kiln/pr-<key>.md`, else `.kiln/pr.md`. */
-export async function pullRequestBody(workspace: string, repoKey: string): Promise<string | undefined> {
-  for (const file of [`.kiln/pr-${repoKey}.md`, PR_FILE]) {
-    const text = await readFile(join(workspace, file), "utf8").then(
+/** Paths the worker and MCP servers create inside a clone that auto-commit must never stage. */
+const WORKER_EXCLUDES = [`${ARTIFACTS_DIR.split("/")[0]}/`, ".revyl/device-sessions.*"];
+
+/** Ensures WORKER_EXCLUDES are present in a clone's local git exclude file. */
+async function ensureExcludes(dir: string): Promise<void> {
+  const path = join(dir, ".git", "info", "exclude");
+  const current = await readFile(path, "utf8").catch(() => "");
+  const lines = new Set(current.split("\n").map((line) => line.trim()));
+  const missing = WORKER_EXCLUDES.filter((entry) => !lines.has(entry));
+  if (missing.length === 0) return;
+  const prefix = current.length === 0 || current.endsWith("\n") ? "" : "\n";
+  await appendFile(path, `${prefix}${missing.join("\n")}\n`);
+}
+
+/**
+ * The PR description the CLI wrote, for one repo of a project or for all: `.kiln/pr-<key>.md` or `.kiln/pr.md`
+ * at the workspace root, falling back to `<repo>/.kiln/pr.md` in a multi-repo project.
+ */
+export async function pullRequestBody(
+  workspace: string,
+  repoKey: string,
+  repoDir?: string,
+): Promise<string | undefined> {
+  const candidates = [
+    join(workspace, `.kiln/pr-${repoKey}.md`),
+    join(workspace, PR_FILE),
+    ...(repoDir && repoDir !== workspace ? [join(repoDir, PR_FILE)] : []),
+  ];
+  for (const file of candidates) {
+    const text = await readFile(file, "utf8").then(
       (body) => body.trim(),
       () => "",
     );
@@ -286,27 +312,35 @@ export interface Collected {
 
 /**
  * The files the CLI left to share, in subfolders too: the first ten by path, none over the size cap.
- * A file in a subfolder travels under its path (artifactName), so it lands at the same path in the drive.
+ * Accepts one folder or several (workspace root first, then repo clones in a multi-repo project), keeping
+ * the first match on duplicate relative paths. A file in a subfolder travels under its path (artifactName),
+ * so it lands at the same path in the drive.
  */
-export async function collectArtifacts(dir: string): Promise<Collected> {
-  let paths: string[];
-  try {
-    const entries = await readdir(dir, { withFileTypes: true, recursive: true });
-    paths = entries
-      .filter((entry) => entry.isFile())
-      .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/"))
-      .sort();
-  } catch {
-    return { artifacts: [], skipped: [] };
+export async function collectArtifacts(dirs: string | readonly string[]): Promise<Collected> {
+  const roots = typeof dirs === "string" ? [dirs] : dirs;
+  const seen = new Map<string, string>();
+  for (const dir of roots) {
+    let paths: string[];
+    try {
+      const entries = await readdir(dir, { withFileTypes: true, recursive: true });
+      paths = entries
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/"))
+        .sort();
+    } catch {
+      continue;
+    }
+    for (const path of paths) if (!seen.has(path)) seen.set(path, join(dir, path));
   }
   const artifacts: Artifact[] = [];
   const skipped: string[] = [];
-  for (const path of paths) {
-    if ((await stat(join(dir, path))).size > MAX_ARTIFACT_MB * 1024 * 1024)
+  for (const path of [...seen.keys()].sort()) {
+    const full = seen.get(path) as string;
+    if ((await stat(full)).size > MAX_ARTIFACT_MB * 1024 * 1024)
       skipped.push(`${path} (over ${MAX_ARTIFACT_MB} MB)`);
     else if (artifacts.length >= MAX_ARTIFACTS)
       skipped.push(`${path} (over the ${MAX_ARTIFACTS}-file limit)`);
-    else artifacts.push({ name: artifactName(path), bytes: new Uint8Array(await readFile(join(dir, path))) });
+    else artifacts.push({ name: artifactName(path), bytes: new Uint8Array(await readFile(full)) });
   }
   return { artifacts, skipped };
 }
@@ -345,6 +379,8 @@ interface Progress {
   harnessMs: number;
   /** The CLI's session, to continue on a later run. */
   session?: string | undefined;
+  /** Folders where the CLI may have written `.kiln/artifacts/` (workspace root first, then repo clones). */
+  artifactDirs: string[];
 }
 
 /**
@@ -381,7 +417,13 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
   const jobDir = join(deps.workDir, "jobs", id);
   await mkdir(dirname(logFile), { recursive: true });
 
-  const progress: Progress = { cloned: false, continued: false, harnessRan: false, harnessMs: 0 };
+  const progress: Progress = {
+    cloned: false,
+    continued: false,
+    harnessRan: false,
+    harnessMs: 0,
+    artifactDirs: [join(jobDir, ARTIFACTS_DIR)],
+  };
   const startedAt = new Date().toISOString();
   const readKills = deps.oomKills ?? oomKills;
   const killsBefore = await readKills();
@@ -435,7 +477,7 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
   const collected =
     outcome.kind === "abandoned" || outcome.kind === "paused"
       ? { artifacts: [], skipped: [] }
-      : await collectArtifacts(join(jobDir, ARTIFACTS_DIR));
+      : await collectArtifacts(progress.artifactDirs);
   log("job.outcome", {
     task: id,
     outcome: outcome.kind,
@@ -445,7 +487,7 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
   });
   await settle(deps, outcome, collected, keep);
   if (keep === undefined) await rm(jobDir, { recursive: true, force: true });
-  else await rm(join(jobDir, ARTIFACTS_DIR), { recursive: true, force: true });
+  else await Promise.all(progress.artifactDirs.map((dir) => rm(dir, { recursive: true, force: true })));
   return outcome;
 }
 
@@ -514,6 +556,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     const git: Git = (args) => run(exec, "git", args, { cwd: dir, signal });
     const base = stacked?.repo === repo.key ? stacked.branch : (repo.baseBranch ?? "main");
     if (progress.continued) {
+      await ensureExcludes(dir);
       branch ??= await git(["branch", "--show-current"]);
       const pushed =
         (await exec("git", ["rev-parse", "--verify", "--quiet", `origin/${branch}`], { cwd: dir })).code ===
@@ -532,7 +575,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     await run(exec, "git", ["clone", "--quiet", "--reference", mirror, url, dir], { signal });
     await git(["config", "user.name", identity.name]);
     await git(["config", "user.email", identity.email]);
-    await appendFile(join(dir, ".git", "info", "exclude"), `\n${ARTIFACTS_DIR.split("/")[0]}/\n`);
+    await ensureExcludes(dir);
     cloned.push({ repo, base, dir, git });
   }
   const onRemote = async (dir: string, name: string) =>
@@ -546,7 +589,8 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   /** The stacked repo's pull request targets the branch the one it stacked on merged into, rather than that one's. */
   let landed: Landed | undefined;
   for (const { repo, base: planned, dir, git } of cloned) {
-    const resumed = await onRemote(dir, branch);
+    const checkRemote = spec.continueSiblings !== false || spec.continues?.repo === repo.key;
+    const resumed = checkRemote ? await onRemote(dir, branch) : false;
     if (!resumed && spec.continues?.repo === repo.key) {
       throw new Error(
         `${branch}, the branch of pull request #${spec.continues.number}, is no longer on GitHub; start a new job instead`,
@@ -562,6 +606,12 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     await git(["switch", "--quiet", "-c", branch, resumed ? `origin/${branch}` : `origin/${base}`]);
     checkouts.push({ ...repo, base, dir, git, resumed, startSha: await git(["rev-parse", "HEAD"]) });
   }
+  progress.artifactDirs = [
+    join(jobDir, ARTIFACTS_DIR),
+    ...checkouts
+      .filter((checkout) => checkout.dir !== jobDir)
+      .map((checkout) => join(checkout.dir, ARTIFACTS_DIR)),
+  ];
   if (landed) await unstack(deps, landed);
   progress.cloned = true;
   const resumed = progress.continued || checkouts.some((checkout) => checkout.resumed);
@@ -596,7 +646,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   const prerequisites = session ? [] : await readPrerequisites(board, claim.task.task?.needs ?? [], deps.log);
   const workContext = session || !spec.work ? undefined : await readWorkContext(board, spec.work, deps.log);
   let prompt = session
-    ? resumePrompt(sinceLastRun(thread.replies))
+    ? resumePrompt(sinceLastRun(thread.replies), !single)
     : buildPrompt(
         spec,
         {
@@ -799,12 +849,22 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         .git(["rev-list", "--count", `${continued.head}..HEAD`])
         .then(Number, () => undefined);
       if (added === undefined ? pushed.includes(checkout) : added > 0) changed.push(checkout);
+    } else if (continued) {
+      const sibling = spec.alsoContinues?.find((candidate) => candidate.repo === checkout.key);
+      if (sibling?.head) {
+        const added = await checkout
+          .git(["rev-list", "--count", `${sibling.head}..HEAD`])
+          .then(Number, () => undefined);
+        if (added === undefined ? pushed.includes(checkout) : added > 0) changed.push(checkout);
+      } else if (pushed.includes(checkout)) {
+        changed.push(checkout);
+      }
     } else if (pushed.includes(checkout) || checkout.resumed) changed.push(checkout);
   }
   if (changed.length === 0) return { kind: "completed", result: "No changes made.", report };
   const urls: string[] = [];
   for (const checkout of changed) {
-    const written = await pullRequestBody(jobDir, checkout.key);
+    const written = await pullRequestBody(jobDir, checkout.key, checkout.dir);
     if (!written) deps.log("job.pr_body_missing", { task: id, repo: checkout.key });
     urls.push(
       await deps.openPullRequest({
@@ -1225,13 +1285,19 @@ export function buildPrompt(
  * What a run resumed on its own machine is told: it was interrupted, what happened since (its own
  * pause and any answer), and to carry on. Its session already holds the job and how to work.
  */
-export function resumePrompt(since: readonly { readonly text: string }[]): string {
+export function resumePrompt(since: readonly { readonly text: string }[], project = false): string {
   const lines = [
     "This job was interrupted and has resumed on the same machine, with your work as you left it.",
     "",
   ];
   const notes = since.slice(-20).map((reply) => clip(reply.text, 2_000));
   if (notes.length > 0) lines.push("# Since you stopped", "", ...notes.map((note) => `- ${note}`), "");
+  if (project) {
+    lines.push(
+      `In this project, \`${ARTIFACTS_DIR}/\` and \`${PR_FILE}\` live at the workspace root, above the repo subfolders.`,
+      "",
+    );
+  }
   lines.push(
     "Continue the job from where you stopped. Everything you were told at the start still applies, including how to finish: your final message is the report, or `QUESTION: ` or `SECRET: ` as before.",
   );
