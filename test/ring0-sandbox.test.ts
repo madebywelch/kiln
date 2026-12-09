@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   SandboxJson,
   SandboxPrepareContext,
@@ -12,6 +15,8 @@ import {
   Ring0Error,
   type Ring0SandboxRecord,
   type Ring0SnapshotRecord,
+  type Ring0TemplateRecord,
+  type Ring0WarmPoolTier,
   withPreviewPath,
 } from "../lib/ring0.ts";
 import {
@@ -40,11 +45,13 @@ interface FakeSandbox extends Ring0SandboxRecord {
   readonly env_vars?: Record<string, string>;
   readonly network_policy?: unknown;
   readonly from_snapshot?: string;
+  readonly template?: string;
 }
 
 interface FakeRing0State {
   readonly sandboxes: Map<string, FakeSandbox>;
   readonly snapshots: Map<string, Ring0SnapshotRecord>;
+  readonly templates: Map<string, Ring0TemplateRecord>;
   readonly requests: RecordedRequest[];
   readonly commands: {
     readonly id: string;
@@ -64,6 +71,7 @@ function createFakeRing0() {
   const state: FakeRing0State = {
     sandboxes: new Map(),
     snapshots: new Map(),
+    templates: new Map(),
     requests: [],
     commands: [],
   };
@@ -82,6 +90,67 @@ function createFakeRing0() {
     const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : undefined;
     state.requests.push({ method, path, query: url.search, body });
 
+    if (method === "GET" && path === "/templates") {
+      return json(200, { templates: [...state.templates.values()], official_templates: [] });
+    }
+    if (method === "POST" && path === "/templates") {
+      const slug = String(body?.slug ?? body?.name ?? `tpl-${seq++}`);
+      const record: Ring0TemplateRecord = {
+        id: `tpl-id-${seq++}`,
+        org_id: "org-test",
+        slug,
+        name: String(body?.name ?? slug),
+        description: body?.description as string | undefined,
+        base_image: String(body?.base_image ?? "ubuntu-24.04"),
+        setup_script: body?.setup_script as string | undefined,
+        env_vars: body?.env_vars as Record<string, string> | undefined,
+        latest_version: body?.build === false ? 0 : 1,
+        build_status: body?.build === false ? "pending" : "ready",
+        warm_pool_size: Number(body?.warm_pool_size ?? 0),
+        warm_pool_tier: (body?.warm_pool_tier as Ring0WarmPoolTier | undefined) ?? "micro",
+        versions: [],
+        created_at: new Date(1_700_000_000_000 + seq * 1000).toISOString(),
+        updated_at: new Date(1_700_000_000_000 + seq * 1000).toISOString(),
+      };
+      state.templates.set(slug, record);
+      return json(201, record);
+    }
+    const tplMatch = /^\/templates\/([^/]+)(?:\/(build))?$/.exec(path);
+    if (tplMatch) {
+      const slug = decodeURIComponent(tplMatch[1] ?? "");
+      const sub = tplMatch[2];
+      const existing = state.templates.get(slug);
+      if (!existing) return json(404, { error: "not_found", message: `template '${slug}' not found` });
+      if (method === "GET" && !sub) return json(200, { template: existing, official: false });
+      if (method === "PATCH" && !sub) {
+        const updated: Ring0TemplateRecord = {
+          ...existing,
+          ...(body?.description !== undefined ? { description: String(body.description) } : {}),
+          ...(body?.setup_script !== undefined ? { setup_script: String(body.setup_script) } : {}),
+          ...(body?.env_vars !== undefined ? { env_vars: body.env_vars as Record<string, string> } : {}),
+          ...(body?.warm_pool_size !== undefined ? { warm_pool_size: Number(body.warm_pool_size) } : {}),
+          ...(body?.warm_pool_tier !== undefined
+            ? { warm_pool_tier: body.warm_pool_tier as Ring0WarmPoolTier }
+            : {}),
+        };
+        state.templates.set(slug, updated);
+        return json(200, updated);
+      }
+      if (method === "POST" && sub === "build") {
+        const built: Ring0TemplateRecord = {
+          ...existing,
+          latest_version: existing.latest_version + 1,
+          build_status: "ready",
+        };
+        state.templates.set(slug, built);
+        return json(200, built);
+      }
+      if (method === "DELETE" && !sub) {
+        state.templates.delete(slug);
+        return json(200, { deleted: true });
+      }
+    }
+
     if (method === "GET" && path === "/sandboxes") {
       return json(200, [...state.sandboxes.values()]);
     }
@@ -91,6 +160,13 @@ function createFakeRing0() {
       if (failure) return json(failure.status, { error: failure.error, message: failure.message });
 
       const fromSnap = body?.from_snapshot as string | undefined;
+      const tplRef = body?.template as string | undefined;
+      if (tplRef) {
+        const slug = tplRef.split("@")[0] ?? tplRef;
+        if (!state.templates.has(slug)) {
+          return json(404, { error: "not_found", message: `template '${tplRef}' not found` });
+        }
+      }
       if (fromSnap) {
         const snap = state.snapshots.get(fromSnap);
         if (!snap) {
@@ -128,6 +204,7 @@ function createFakeRing0() {
         env_vars: body?.env_vars as Record<string, string> | undefined,
         network_policy: body?.network_policy,
         from_snapshot: fromSnap,
+        template: tplRef,
       };
       state.sandboxes.set(id, record);
       return json(201, record);
@@ -571,7 +648,10 @@ describe("Ring0Sandbox provider lifecycle", () => {
     const fake = createFakeRing0();
     const impl = getImplementation({ apiKey: "ring0_test", size: "micro", fetch: fake.fetch });
 
-    expect(await impl.prepare(prepareCtx({ isEmpty: true }))).toEqual({ snapshotId: null });
+    expect(await impl.prepare(prepareCtx({ isEmpty: true }))).toEqual({
+      snapshotId: null,
+      templateRef: null,
+    });
 
     const artifact = await impl.prepare(
       prepareCtx({
@@ -803,6 +883,67 @@ describe("Ring0Sandbox provider lifecycle", () => {
 
     await expect(runPreview({ port: 3000 }, {}, { run: async () => ({ exitCode: 0 }) })).rejects.toThrow(
       /require a ring0\.run sandbox/,
+    );
+  });
+
+  it("builds, reuses, rebuilds, and boots from native ring0 custom templates without stopped builder VMs", async () => {
+    const fake = createFakeRing0();
+    const resources = await mkdtemp(join(tmpdir(), "kiln-res-"));
+    await mkdir(join(resources, "skills", "kiln"), { recursive: true });
+    await writeFile(join(resources, "skills", "kiln", "SKILL.md"), "# kiln skill\n");
+
+    const impl = getImplementation({
+      apiKey: "ring0_test",
+      fetch: fake.fetch,
+      template: {
+        slug: "kiln-agent",
+        name: "kiln agent",
+        setupScript: "apt-get install -y jq",
+        warmPoolSize: 1,
+        warmPoolTier: "micro",
+      },
+    });
+
+    const first = await impl.prepare(
+      prepareCtx({
+        templateKey: () => "1".repeat(64),
+        resourcesDirectory: async () => resources,
+      }),
+    );
+    expect(first).toEqual({ snapshotId: null, templateRef: "kiln-agent@v1" });
+    expect(fake.state.sandboxes.size).toBe(0);
+    const stored = fake.state.templates.get("kiln-agent");
+    expect(stored?.warm_pool_size).toBe(1);
+    expect(stored?.setup_script).toContain("apt-get install -y jq");
+    expect(stored?.setup_script).toContain("__KILN_RESOURCES__");
+
+    const reused = await impl.prepare(
+      prepareCtx({
+        templateKey: () => "1".repeat(64),
+        resourcesDirectory: async () => resources,
+      }),
+    );
+    expect(reused).toEqual({ snapshotId: null, templateRef: "kiln-agent@v1" });
+    expect(
+      fake.state.requests.filter((r) => r.method === "POST" && r.path === "/templates/kiln-agent/build"),
+    ).toHaveLength(0);
+
+    const rebuilt = await impl.prepare(
+      prepareCtx({
+        templateKey: () => "2".repeat(64),
+        resourcesDirectory: async () => resources,
+      }),
+    );
+    expect(rebuilt).toEqual({ snapshotId: null, templateRef: "kiln-agent@v2" });
+
+    const started = await impl.start(sessionCtx("native-tpl-session"), undefined, rebuilt);
+    const sbx = fake.state.sandboxes.get(started.state.sandboxId as string);
+    expect(sbx?.template).toBe("kiln-agent@v2");
+    expect(sbx?.from_snapshot).toBeUndefined();
+
+    fake.state.templates.delete("kiln-agent");
+    await expect(impl.start(sessionCtx("missing-tpl-session"), undefined, rebuilt)).rejects.toBeInstanceOf(
+      SandboxTemplateNotProvisionedError,
     );
   });
 });

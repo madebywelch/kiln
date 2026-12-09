@@ -9,6 +9,8 @@ export const DEFAULT_RING0_API_URL = "https://api.ring0.run";
 export const DEFAULT_RING0_EDGE_URL = "https://on.ring0.run";
 
 export type Ring0SandboxSize = "micro" | "small" | "default" | "large" | "xlarge";
+export type Ring0WarmPoolTier = "micro" | "small" | "default";
+export type Ring0TemplateBuildStatus = "pending" | "building" | "ready" | "failed";
 export type Ring0SandboxState = "creating" | "running" | "hibernated" | "stopped" | "error";
 export type Ring0OutboundMode = "open" | "deny" | "allow";
 export type Ring0InboundMode = "ring0-only" | "open";
@@ -76,6 +78,7 @@ export interface CreateRing0SandboxRequest {
   readonly region?: string;
   readonly nested_kvm?: boolean;
   readonly from_snapshot?: string;
+  readonly template?: string;
   readonly environment?: string;
   readonly idle_hibernate_secs?: number;
   readonly hard_ttl_secs?: number;
@@ -133,6 +136,83 @@ export interface Ring0SnapshotRecord {
   readonly delta_mib: number;
   readonly uploaded_to_r2: boolean;
   readonly created_at: string;
+}
+
+export interface Ring0TemplateVersion {
+  readonly version: number;
+  readonly snapshot_id: string;
+  readonly r2_sandbox_id?: string | null;
+  readonly r2_snapshot_name?: string | null;
+  readonly delta_mib: number;
+  readonly created_at: string;
+}
+
+export interface Ring0TemplateRecord {
+  readonly id: string;
+  readonly org_id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly base_image: string;
+  readonly dockerfile?: string;
+  readonly setup_script?: string;
+  readonly env_vars?: Readonly<Record<string, string>>;
+  readonly latest_version: number;
+  readonly latest_snapshot_id?: string | null;
+  readonly r2_sandbox_id?: string | null;
+  readonly r2_snapshot_name?: string | null;
+  readonly build_status: Ring0TemplateBuildStatus;
+  readonly build_log?: string;
+  readonly build_error?: string | null;
+  readonly warm_pool_size: number;
+  readonly warm_pool_tier: Ring0WarmPoolTier;
+  readonly versions: readonly Ring0TemplateVersion[];
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface Ring0OfficialTemplate {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly base_image: string;
+  readonly official: boolean;
+  readonly is_default: boolean;
+  readonly default_size: Ring0SandboxSize;
+  readonly tags: readonly string[];
+}
+
+export interface Ring0TemplatesListResponse {
+  readonly templates: readonly Ring0TemplateRecord[];
+  readonly official_templates: readonly Ring0OfficialTemplate[];
+}
+
+export interface CreateRing0TemplateRequest {
+  readonly name: string;
+  readonly slug?: string;
+  readonly description?: string;
+  readonly base_image?: string;
+  readonly dockerfile?: string;
+  readonly setup_script?: string;
+  readonly env_vars?: Readonly<Record<string, string>>;
+  readonly warm_pool_size?: number;
+  readonly warm_pool_tier?: Ring0WarmPoolTier;
+  readonly build?: boolean;
+  readonly build_async?: boolean;
+}
+
+export interface UpdateRing0TemplateRequest {
+  readonly description?: string;
+  readonly dockerfile?: string;
+  readonly setup_script?: string;
+  readonly env_vars?: Readonly<Record<string, string>>;
+  readonly warm_pool_size?: number;
+  readonly warm_pool_tier?: Ring0WarmPoolTier;
+}
+
+export interface BuildRing0TemplateRequest {
+  readonly build_async?: boolean;
 }
 
 export interface Ring0WriteFileRequest {
@@ -287,6 +367,21 @@ export interface Ring0Client {
     signal?: AbortSignal,
   ): Promise<Ring0SnapshotRecord>;
   deleteSnapshot(snapshotId: string, signal?: AbortSignal): Promise<void>;
+  listTemplates(signal?: AbortSignal): Promise<Ring0TemplatesListResponse>;
+  /** A custom template by ID or slug, or undefined when none exists (or only an official template matches). */
+  getTemplate(idOrSlug: string, signal?: AbortSignal): Promise<Ring0TemplateRecord | undefined>;
+  createTemplate(request: CreateRing0TemplateRequest, signal?: AbortSignal): Promise<Ring0TemplateRecord>;
+  updateTemplate(
+    idOrSlug: string,
+    patch: UpdateRing0TemplateRequest,
+    signal?: AbortSignal,
+  ): Promise<Ring0TemplateRecord>;
+  buildTemplate(
+    idOrSlug: string,
+    opts?: BuildRing0TemplateRequest,
+    signal?: AbortSignal,
+  ): Promise<Ring0TemplateRecord>;
+  deleteTemplate(idOrSlug: string, signal?: AbortSignal): Promise<void>;
   listSecrets(signal?: AbortSignal): Promise<Ring0SecretView[]>;
   createSecret(
     input: {
@@ -633,6 +728,80 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
     },
     deleteSnapshot: async (snapshotId, signal) => {
       await rawRequest("deleteSnapshot", "DELETE", `/snapshots/${encodeURIComponent(snapshotId)}`, {
+        signal,
+        retry: true,
+      });
+    },
+    listTemplates: async (signal) => {
+      const data = await jsonRequest<Partial<Ring0TemplatesListResponse>>(
+        "listTemplates",
+        "GET",
+        "/templates",
+        {
+          signal,
+          retry: true,
+        },
+      );
+      return {
+        templates: Array.isArray(data?.templates) ? data.templates : [],
+        official_templates: Array.isArray(data?.official_templates) ? data.official_templates : [],
+      };
+    },
+    getTemplate: async (idOrSlug, signal) => {
+      try {
+        const data = await jsonRequest<
+          Ring0TemplateRecord | { readonly template?: Ring0TemplateRecord; readonly official?: boolean }
+        >("getTemplate", "GET", `/templates/${encodeURIComponent(idOrSlug)}`, { signal, retry: true });
+        if (!data || typeof data !== "object") return undefined;
+        if ("official" in data && data.official) return undefined;
+        if ("template" in data && data.template) return data.template;
+        return "slug" in data ? (data as Ring0TemplateRecord) : undefined;
+      } catch (error) {
+        if (error instanceof Ring0Error && error.status === 404) return undefined;
+        throw error;
+      }
+    },
+    createTemplate: async (request, signal) => {
+      const data = await jsonRequest<Ring0TemplateRecord | { readonly template?: Ring0TemplateRecord }>(
+        "createTemplate",
+        "POST",
+        "/templates",
+        {
+          body: stripUndefined({ ...request }),
+          signal,
+          timeoutMs: request.build_async ? 60_000 : 600_000,
+        },
+      );
+      return "template" in data && data.template ? data.template : (data as Ring0TemplateRecord);
+    },
+    updateTemplate: async (idOrSlug, patch, signal) => {
+      const data = await jsonRequest<Ring0TemplateRecord | { readonly template?: Ring0TemplateRecord }>(
+        "updateTemplate",
+        "PATCH",
+        `/templates/${encodeURIComponent(idOrSlug)}`,
+        {
+          body: stripUndefined({ ...patch }),
+          signal,
+        },
+      );
+      return "template" in data && data.template ? data.template : (data as Ring0TemplateRecord);
+    },
+    buildTemplate: async (idOrSlug, opts, signal) => {
+      const body = opts ? stripUndefined({ build_async: opts.build_async }) : {};
+      const data = await jsonRequest<Ring0TemplateRecord | { readonly template?: Ring0TemplateRecord }>(
+        "buildTemplate",
+        "POST",
+        `/templates/${encodeURIComponent(idOrSlug)}/build`,
+        {
+          body: Object.keys(body).length > 0 ? body : undefined,
+          signal,
+          timeoutMs: opts?.build_async ? 60_000 : 600_000,
+        },
+      );
+      return "template" in data && data.template ? data.template : (data as Ring0TemplateRecord);
+    },
+    deleteTemplate: async (idOrSlug, signal) => {
+      await rawRequest("deleteTemplate", "DELETE", `/templates/${encodeURIComponent(idOrSlug)}`, {
         signal,
         retry: true,
       });

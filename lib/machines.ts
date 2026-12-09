@@ -194,11 +194,14 @@ const KEY_CREDENTIAL: Readonly<Partial<Record<Harness, string>>> = { opencode: "
 const KEY_CREDENTIALS = new Set(Object.values(KEY_CREDENTIAL));
 const REQUIRED = ["BOARD_TOKEN", "VERCEL_ORG_ID", "GH_TOKEN"] as const;
 const ENV_PREFIX = "WORKER_";
-const AGENT_BROWSER_VERSION = "0.43.0";
-const PNPM = "pnpm@12.11.2";
-const CHROME_PACKAGE = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
+export const AGENT_BROWSER_VERSION = "0.43.0";
+export const PNPM_VERSION = "12.11.2";
+const PNPM = `pnpm@${PNPM_VERSION}`;
+export const CHROME_PACKAGE = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
+/** The ring0 custom template slug job machines boot from when built (lib/worker-template.ts). */
+export const WORKER_TEMPLATE_SLUG = "kiln-worker";
 /** The account on a machine that the worker and the coding CLI run as, and its home. */
-const MACHINE_USER = "user";
+export const MACHINE_USER = "user";
 export const MACHINE_HOME = `/home/${MACHINE_USER}`;
 /** Where the worker finds its settings, under its home; it deletes the file once read. */
 export const WORKER_SETTINGS_PATH = ".kiln/worker.json";
@@ -244,6 +247,8 @@ export interface LaunchConfig {
   readonly inference?: Inference | undefined;
   /** Minutes a job may run; the machine's own deadline is this plus a margin. */
   readonly jobTimeoutMinutes: number;
+  /** Ring0 custom template slug to boot job machines from, or undefined to boot the stock image. */
+  readonly workerTemplate?: string | undefined;
 }
 
 /**
@@ -290,6 +295,8 @@ export function launchConfig(env: Readonly<Record<string, string | undefined>>):
       return value ? [[name, value]] : [];
     }),
   );
+  const rawTemplate = env.KILN_WORKER_TEMPLATE;
+  const workerTemplate = rawTemplate === undefined ? WORKER_TEMPLATE_SLUG : rawTemplate.trim() || undefined;
   return {
     inference,
     enabled: enabledHarnesses,
@@ -298,6 +305,7 @@ export function launchConfig(env: Readonly<Record<string, string | undefined>>):
     code: code as string,
     settings,
     jobTimeoutMinutes: Number(settings.JOB_TIMEOUT_MINUTES) || 180,
+    workerTemplate,
   };
 }
 
@@ -492,7 +500,7 @@ export function startScript(code: string, harness: Harness): string {
     "echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/kiln && rm -f /var/lib/man-db/auto-update",
     `{ ${tools}; } > /dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends gh ripgrep zip unzip > /dev/null; }`,
     `command -v google-chrome-stable > /dev/null || { curl -fsSL --retry 3 -o /tmp/chrome.deb ${CHROME_PACKAGE} && apt-get install -y -qq /tmp/chrome.deb > /dev/null && rm /tmp/chrome.deb; }`,
-    `npm ls -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null 2>&1 || npm i -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null`,
+    `[ "$(node -p "require('/usr/local/lib/node_modules/agent-browser/package.json').version" 2> /dev/null)" = ${AGENT_BROWSER_VERSION} ] || npm i -g agent-browser@${AGENT_BROWSER_VERSION} > /dev/null`,
     "systemctl start docker",
     `usermod -aG docker ${user}`,
     `chown -R ${user}:${user} ${home}/.kiln`,
@@ -505,7 +513,7 @@ export function startScript(code: string, harness: Harness): string {
     "rm -rf ~/kiln && mkdir -p ~/kiln ~/work",
     `curl -fsSL --retry 3 ${shellQuote(code)} | tar xz --strip-components=1 -C ~/kiln`,
     "cd ~/kiln",
-    `npx -y ${PNPM} install --prod --frozen-lockfile --ignore-scripts > /dev/null`,
+    `{ [ "$(pnpm --version 2> /dev/null)" = ${PNPM_VERSION} ] && pnpm install --prod --frozen-lockfile --ignore-scripts --prefer-offline || npx -y ${PNPM} install --prod --frozen-lockfile --ignore-scripts --prefer-offline; } > /dev/null`,
     ...(harness === "pi"
       ? [
           [
@@ -726,14 +734,32 @@ export async function launchMachine(
     });
   const { environment } = secrets;
   const size = spec.machine ?? defaultMachine;
-  const created = await ring0.createSandbox({
+  const createBody = {
     name: machineName(spec.harness, job.id),
     size: machineSizes[size].ring0,
     ...(environment ? { environment } : {}),
     idle_hibernate_secs: 0,
     hard_ttl_secs: machineLifeSeconds(config),
     network_policy: MACHINE_NETWORK,
-  });
+  };
+  let created: Ring0SandboxRecord;
+  let usedTemplate: string | null = null;
+  if (config.workerTemplate) {
+    try {
+      created = await ring0.createSandbox({ ...createBody, template: config.workerTemplate });
+      usedTemplate = config.workerTemplate;
+    } catch (error) {
+      if (!isTemplateUnavailable(error)) throw error;
+      log("machines.template_unavailable", {
+        job: job.id,
+        template: config.workerTemplate,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      created = await ring0.createSandbox(createBody);
+    }
+  } else {
+    created = await ring0.createSandbox(createBody);
+  }
   const stale = KEPT_WORK_LABELS.filter((label) => job.labels[label] !== undefined);
   if (stale.length > 0) await team.label(job.id, { unset: stale });
   await team.label(job.id, { set: { [LAUNCHES_LABEL]: String(launches + 1) } });
@@ -754,6 +780,7 @@ export async function launchMachine(
     machine: machine.id,
     harness: spec.harness,
     size,
+    template: usedTemplate,
     environment: environment ?? null,
     secrets: Object.keys(secrets.settings.secrets),
     launch: launches + 1,
@@ -761,6 +788,12 @@ export async function launchMachine(
   });
   return { machine };
 }
+
+/** Whether ring0 refused because the named custom template is missing or has no built version yet. */
+const isTemplateUnavailable = (error: unknown) =>
+  error instanceof Ring0Error &&
+  (error.status === 404 || error.status === 400 || error.status === 409) &&
+  /template/i.test(`${error.code} ${error.message}`);
 
 /**
  * Whether ring0 refused because it has no such machine. Its other 404 (`node_not_found`) is about a machine

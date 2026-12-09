@@ -60,6 +60,7 @@ import {
   unsetEveryJobSecrets,
   WORKER_LOG_PATH,
   WORKER_SETTINGS_PATH,
+  WORKER_TEMPLATE_SLUG,
   workerCode,
   workerSettings,
   workerTokenCheck,
@@ -573,10 +574,22 @@ describe("startScript", () => {
     it("unpacks the commit, installs its packages, and runs the worker from it, installing no CLI it already has", async () => {
       expect(run()).toBe(0);
       expect(await calls()).toEqual([
-        "npx -y pnpm@12.11.2 install --prod --frozen-lockfile --ignore-scripts",
+        "npx -y pnpm@12.11.2 install --prod --frozen-lockfile --ignore-scripts --prefer-offline",
         `node worker/main.ts in ${join(home, "kiln")}`,
       ]);
       expect(await setupFailed()).toBe("");
+    });
+
+    it("uses the preinstalled pnpm directly without npx when the pinned release is on PATH", async () => {
+      await stub(
+        "pnpm",
+        'if [ "$1" = "--version" ]; then echo "12.11.2"; else echo "pnpm $@" >> "$HOME/calls.log"; fi',
+      );
+      expect(run()).toBe(0);
+      expect(await calls()).toEqual([
+        "pnpm install --prod --frozen-lockfile --ignore-scripts --prefer-offline",
+        `node worker/main.ts in ${join(home, "kiln")}`,
+      ]);
     });
 
     it("installs the pinned Claude Code when the machine has another release", async () => {
@@ -765,10 +778,34 @@ describe("launchMachine", () => {
     expect(settings?.UNRELATED).toBeUndefined();
     expect(launched?.files[1]?.content).toBe(startScript(everyHarness.code, "claude"));
     expect(launched?.commands.at(-1)).toBe(START_COMMAND);
+    expect(launched?.template).toBe(WORKER_TEMPLATE_SLUG);
     expect(START_COMMAND).toContain(
       `nohup setsid systemd-run --scope --quiet --collect -p OOMPolicy=continue bash ${MACHINE_HOME}/.kiln/start.sh > /dev/null 2>&1 < /dev/null &`,
     );
     expect(launched?.commands.some((command) => command.includes("ghp_push"))).toBe(false);
+  });
+
+  it("falls back to the stock image when the custom worker template does not exist yet", async () => {
+    fake.missingTemplates.add(WORKER_TEMPLATE_SLUG);
+    const job = await postJob(team, spec);
+    const result = await launchMachine(deps, job.message);
+    expect(result.machine).toBeDefined();
+    expect(fake.machines).toHaveLength(1);
+    expect(fake.machines[0]?.template).toBeUndefined();
+    expect(
+      events.some(
+        (e) => e.event === "machines.template_unavailable" && e.fields?.template === WORKER_TEMPLATE_SLUG,
+      ),
+    ).toBe(true);
+  });
+
+  it("omits template when KILN_WORKER_TEMPLATE is empty", async () => {
+    const disabled = launchConfig({ ...env, KILN_WORKER_TEMPLATE: "" });
+    if (typeof disabled === "string") throw new Error(disabled);
+    const job = await postJob(team, spec);
+    const result = await launchMachine({ ...deps, config: disabled }, job.message);
+    expect(result.machine).toBeDefined();
+    expect(fake.machines[0]?.template).toBeUndefined();
     expect((await message(job.id)).labels).toMatchObject({ [LAUNCHES_LABEL]: "1" });
   });
 

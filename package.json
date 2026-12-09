@@ -9,8 +9,9 @@
   "packageManager": "pnpm@12.11.2",
   "scripts": {
     "dev": "eve dev",
-    "build": "eve build",
+    "build": "eve build && node scripts/worker-template.ts --async --if-configured",
     "deploy": "node scripts/deploy.ts",
+    "worker:template": "node scripts/worker-template.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check . && node scripts/check-comments.ts",
     "fmt": "biome check --write .",

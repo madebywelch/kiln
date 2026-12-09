@@ -12,8 +12,10 @@
  * - `onSessionEnd()` destroys the microVM cleanly.
  */
 
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { posix } from "node:path";
+import { existsSync } from "node:fs";
+import { join, posix } from "node:path";
 import type { SandboxNetworkPolicy, SandboxNetworkRule, SandboxProcess } from "eve/sandbox";
 import {
   defineSandboxProvider,
@@ -31,6 +33,8 @@ import {
   type Ring0NetworkPolicy,
   type Ring0SandboxRecord,
   type Ring0SandboxSize,
+  type Ring0TemplateRecord,
+  type Ring0WarmPoolTier,
   withPreviewPath,
 } from "./ring0.ts";
 
@@ -54,8 +58,25 @@ export const DIRECT_WRITE_LIMIT_BYTES = 1_000_000;
 const CHUNK_RAW_BYTES = 384 * 1024;
 const PID_FILE_PREFIX = "/tmp/.eve-sbx-spawn-";
 const SHELL_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const RING0_TEMPLATE_SCRIPT_MAX_BYTES = 65_536;
+const AGENT_TEMPLATE_KEY_PREFIX = "# kiln-template-key: ";
 
 export type Ring0PolicyInput = SandboxNetworkPolicy | Ring0NetworkPolicy;
+
+export interface Ring0SandboxTemplateOptions {
+  /** Custom ring0 template slug (for example `"kiln-agent"`). */
+  readonly slug: string;
+  /** Display name for the ring0 template. Defaults to `slug`. */
+  readonly name?: string;
+  /** Curated ring0 base image. Defaults to `"ubuntu-24.04"`. */
+  readonly baseImage?: string;
+  /** Shell commands baked into the immutable ring0 template (runs as root during template build). */
+  readonly setupScript?: string;
+  /** Optional warm-pool VM count (omit to preserve an existing template's warm pool; defaults to 0 on create). */
+  readonly warmPoolSize?: number;
+  /** Warm-pool size tier. Defaults to the environment's `size` when micro/small/default. */
+  readonly warmPoolTier?: Ring0WarmPoolTier;
+}
 
 export interface Ring0SandboxEnvironmentOptions {
   /** Ring0 API key. Defaults to `process.env.RING0_API_KEY`. */
@@ -84,6 +105,11 @@ export interface Ring0SandboxEnvironmentOptions {
   readonly namePrefix?: string;
   /** Prefix for template sandbox names and snapshot labels. Defaults to `"eve-sbx-tpl-ring0-"`. */
   readonly templatePrefix?: string;
+  /**
+   * When set, `prepare()` builds and versions a native ring0 custom template (immutable R2 image,
+   * no lingering stopped builder VM) instead of taking a manual ZFS snapshot.
+   */
+  readonly template?: Ring0SandboxTemplateOptions;
   /** Custom fetch implementation (for tests). */
   readonly fetch?: typeof globalThis.fetch;
 }
@@ -123,6 +149,7 @@ export interface Ring0SandboxExtensions {
 
 interface Ring0PreparedArtifact {
   readonly snapshotId: string | null;
+  readonly templateRef: string | null;
   readonly [key: string]: SandboxJson;
 }
 
@@ -315,11 +342,21 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseArtifact(value: unknown): Ring0PreparedArtifact {
-  if (!isObjectRecord(value)) return { snapshotId: null };
+  if (!isObjectRecord(value)) return { snapshotId: null, templateRef: null };
   if (value.snapshotId !== undefined && value.snapshotId !== null && typeof value.snapshotId !== "string") {
     throw new Error("Invalid ring0 prepared sandbox artifact: snapshotId must be a string.");
   }
-  return { snapshotId: typeof value.snapshotId === "string" ? value.snapshotId : null };
+  if (
+    value.templateRef !== undefined &&
+    value.templateRef !== null &&
+    typeof value.templateRef !== "string"
+  ) {
+    throw new Error("Invalid ring0 prepared sandbox artifact: templateRef must be a string.");
+  }
+  return {
+    snapshotId: typeof value.snapshotId === "string" ? value.snapshotId : null,
+    templateRef: typeof value.templateRef === "string" ? value.templateRef : null,
+  };
 }
 
 function parseSessionState(value: unknown): Ring0SessionState | null {
@@ -369,6 +406,88 @@ function isSnapshotMissingError(error: unknown): boolean {
     return true;
   }
   return false;
+}
+
+function isTemplateMissingError(error: unknown): boolean {
+  if (!(error instanceof Ring0Error)) return false;
+  const text = `${error.code} ${error.message}`.toLowerCase();
+  return (error.status === 404 || error.status === 400 || error.status === 409) && text.includes("template");
+}
+
+function extractAgentTemplateKey(setupScript: string | undefined): string | undefined {
+  if (!setupScript) return undefined;
+  for (const line of setupScript.split("\n")) {
+    if (line.startsWith(AGENT_TEMPLATE_KEY_PREFIX)) {
+      return line.slice(AGENT_TEMPLATE_KEY_PREFIX.length).trim() || undefined;
+    }
+  }
+  return undefined;
+}
+
+function bundleResourcesBase64(resourcesDir: string | undefined): string | undefined {
+  if (!resourcesDir) return undefined;
+  const dirs = ["workspace", "skills"].filter((name) => existsSync(join(resourcesDir, name)));
+  if (dirs.length === 0) return undefined;
+  const tarGz = execFileSync("tar", ["-czf", "-", "-C", resourcesDir, ...dirs], {
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  return tarGz.toString("base64");
+}
+
+function buildNativeTemplateScript(params: {
+  readonly key: string;
+  readonly workspaceRoot: string;
+  readonly resourcesBase64?: string;
+  readonly setupScript?: string;
+}): string {
+  const lines = [
+    "#!/usr/bin/env bash",
+    `${AGENT_TEMPLATE_KEY_PREFIX}${params.key}`,
+    "set -euo pipefail",
+    `mkdir -p -- ${shellQuote(params.workspaceRoot)} /root/.agents/skills`,
+  ];
+  if (params.resourcesBase64) {
+    const wrapped = params.resourcesBase64.replace(/.{1,120}/g, "$&\n").trimEnd();
+    lines.push(
+      "rm -rf /tmp/kiln-resources && mkdir -p /tmp/kiln-resources",
+      "base64 -d <<'__KILN_RESOURCES__' | tar -xzf - -C /tmp/kiln-resources",
+      wrapped,
+      "__KILN_RESOURCES__",
+      `if [ -d /tmp/kiln-resources/workspace ]; then cp -a /tmp/kiln-resources/workspace/. ${shellQuote(params.workspaceRoot)}/; fi`,
+      "if [ -d /tmp/kiln-resources/skills ]; then cp -a /tmp/kiln-resources/skills/. /root/.agents/skills/; fi",
+      "rm -rf /tmp/kiln-resources",
+    );
+  }
+  if (params.setupScript?.trim()) {
+    lines.push(params.setupScript.trim());
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+function defaultWarmPoolTier(size: Ring0SandboxSize): Ring0WarmPoolTier {
+  return size === "micro" || size === "small" || size === "default" ? size : "micro";
+}
+
+async function waitForNativeTemplate(
+  client: Ring0Client,
+  slug: string,
+  pollMs = 2_000,
+  timeoutMs = 600_000,
+): Promise<Ring0TemplateRecord> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const current = await client.getTemplate(slug);
+    if (!current) throw new Error(`ring0 template "${slug}" disappeared while building`);
+    if (current.build_status === "ready") return current;
+    if (current.build_status === "failed") {
+      throw new Error(`ring0 template "${slug}" build failed: ${current.build_error || "unknown error"}`);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`timed out waiting for ring0 template "${slug}" build`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
 }
 
 function isConflictError(error: unknown): boolean {
@@ -885,8 +1004,88 @@ export const Ring0Sandbox = defineSandboxProvider<
       toolSessions: true,
 
       async prepare(ctx) {
-        if (ctx.isEmpty) return { snapshotId: null };
         const client = getClient(10);
+        if (options.template) {
+          const tpl = options.template;
+          const baseImage = tpl.baseImage ?? "ubuntu-24.04";
+          const warmPoolTier = tpl.warmPoolTier ?? defaultWarmPoolTier(defaultSize);
+          const key = ctx
+            .templateKey({
+              slug: tpl.slug,
+              baseImage,
+              setupScript: tpl.setupScript ?? "",
+              size: defaultSize,
+              workspaceRoot,
+              version: 2,
+            })
+            .slice(0, 32);
+          const resourcesBase64 = bundleResourcesBase64(await ctx.resourcesDirectory());
+          const script = buildNativeTemplateScript({
+            key,
+            workspaceRoot,
+            resourcesBase64,
+            setupScript: tpl.setupScript,
+          });
+          if (Buffer.byteLength(script, "utf8") <= RING0_TEMPLATE_SCRIPT_MAX_BYTES) {
+            const existing = await client.getTemplate(tpl.slug);
+            const templateEnv = { HOME: "/root", ...SANDBOX_AGENT_ENV };
+            if (
+              existing &&
+              extractAgentTemplateKey(existing.setup_script) === key &&
+              existing.build_status === "ready" &&
+              existing.latest_version > 0
+            ) {
+              if (
+                (tpl.warmPoolSize !== undefined && tpl.warmPoolSize !== existing.warm_pool_size) ||
+                (tpl.warmPoolTier !== undefined && tpl.warmPoolTier !== existing.warm_pool_tier)
+              ) {
+                await client.updateTemplate(tpl.slug, {
+                  ...(tpl.warmPoolSize !== undefined ? { warm_pool_size: tpl.warmPoolSize } : {}),
+                  ...(tpl.warmPoolTier !== undefined ? { warm_pool_tier: tpl.warmPoolTier } : {}),
+                });
+              }
+              const ref = `${tpl.slug}@v${existing.latest_version}`;
+              ctx.log(`reusing ring0 template "${ref}"`);
+              return { snapshotId: null, templateRef: ref };
+            }
+
+            let built: Ring0TemplateRecord;
+            if (existing) {
+              ctx.log(`building ring0 template "${tpl.slug}"`);
+              await client.updateTemplate(tpl.slug, {
+                setup_script: script,
+                env_vars: templateEnv,
+                ...(tpl.warmPoolSize !== undefined ? { warm_pool_size: tpl.warmPoolSize } : {}),
+                ...(tpl.warmPoolTier !== undefined ? { warm_pool_tier: tpl.warmPoolTier } : {}),
+              });
+              built = await client.buildTemplate(tpl.slug, { build_async: false });
+            } else {
+              ctx.log(`creating ring0 template "${tpl.slug}" (${baseImage})`);
+              built = await client.createTemplate({
+                name: tpl.name ?? tpl.slug,
+                slug: tpl.slug,
+                base_image: baseImage,
+                setup_script: script,
+                env_vars: templateEnv,
+                warm_pool_size: tpl.warmPoolSize ?? 0,
+                warm_pool_tier: warmPoolTier,
+                build: true,
+                build_async: false,
+              });
+            }
+            if (built.build_status !== "ready") {
+              built = await waitForNativeTemplate(client, tpl.slug);
+            }
+            const ref = `${tpl.slug}@v${built.latest_version}`;
+            ctx.log(`ring0 template "${ref}" ready`);
+            return { snapshotId: null, templateRef: ref };
+          }
+          ctx.log(
+            `ring0 template "${tpl.slug}" setup_script exceeds ${RING0_TEMPLATE_SCRIPT_MAX_BYTES} bytes; falling back to snapshot template`,
+          );
+        }
+
+        if (ctx.isEmpty) return { snapshotId: null, templateRef: null };
         const templateLabel = `${templatePrefix}${ctx
           .templateKey({ size: defaultSize, workspaceRoot, version: 1 })
           .slice(0, 32)}`;
@@ -902,7 +1101,7 @@ export const Ring0Sandbox = defineSandboxProvider<
         const cached = usable.find((s) => s.uploaded_to_r2) ?? usable[0];
         if (cached) {
           ctx.log("reusing prepared sandbox template");
-          return { snapshotId: cached.snapshot_id };
+          return { snapshotId: cached.snapshot_id, templateRef: null };
         }
 
         ctx.log(`creating template microVM "${templateLabel}" (${defaultSize})`);
@@ -932,7 +1131,7 @@ export const Ring0Sandbox = defineSandboxProvider<
             upload_to_r2: archiveTemplateSnapshots,
           });
           await client.stopSandbox(builder.id, { take_final_snapshot: false });
-          return { snapshotId: snapshot.snapshot_id };
+          return { snapshotId: snapshot.snapshot_id, templateRef: null };
         } catch (error) {
           await client.destroySandbox(builder.id).catch((cleanupError: unknown) => {
             ctx.log(`could not destroy failed template microVM ${builder.id}: ${String(cleanupError)}`);
@@ -978,13 +1177,22 @@ export const Ring0Sandbox = defineSandboxProvider<
           created = await client.createSandbox({
             name: sandboxName,
             size: openOptions?.size ?? defaultSize,
-            from_snapshot: artifact.snapshotId ?? undefined,
+            ...(artifact.templateRef
+              ? { template: artifact.templateRef }
+              : { from_snapshot: artifact.snapshotId ?? undefined }),
             idle_hibernate_secs: openOptions?.idleHibernateSecs ?? defaultIdleHibernateSecs,
             hard_ttl_secs: openOptions?.hardTtlSecs ?? defaultHardTtlSecs,
             env_vars: mergedEnv,
             network_policy: policy,
           });
         } catch (error) {
+          if (artifact.templateRef && isTemplateMissingError(error)) {
+            throw new SandboxTemplateNotProvisionedError({
+              providerName: "ring0",
+              reason: error instanceof Error ? error.message : String(error),
+              templateKey: artifact.templateRef,
+            });
+          }
           if (artifact.snapshotId && isSnapshotMissingError(error)) {
             throw new SandboxTemplateNotProvisionedError({
               providerName: "ring0",
@@ -1007,7 +1215,7 @@ export const Ring0Sandbox = defineSandboxProvider<
         }
 
         const awake = await ensureAwake(client, created);
-        if (!artifact.snapshotId) {
+        if (!artifact.snapshotId && !artifact.templateRef) {
           await ensureWorkspaceRoot(client, awake.id);
         }
         return opened(awake);

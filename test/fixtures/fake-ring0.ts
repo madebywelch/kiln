@@ -14,6 +14,8 @@ export interface FakeMachine {
   state: Ring0SandboxState;
   created_at: string;
   size: string;
+  /** Custom ring0 template slug passed on create, if any. */
+  template?: string;
   /** The environment it was created in, whose variables it keeps for life; undefined for none. */
   environment: string | undefined;
   /** The environment's variables as they were when it was created. */
@@ -52,6 +54,8 @@ export class FakeRing0 {
   readonly bootsFromDisk = new Set<string>();
   /** Machines with no systemd-run: the command that starts the worker exits 127 there. */
   readonly noSystemd = new Set<string>();
+  /** Template slugs whose createSandbox calls answer `404 not_found`. */
+  readonly missingTemplates = new Set<string>();
   /** What the next create is refused with, once: ring0's status and error code. */
   refuseCreate: { status: number; error: string } | undefined;
   /** What the next wake is refused with, once. */
@@ -106,6 +110,8 @@ export class FakeRing0 {
         this.refuseCreate = undefined;
         return fail(status, error);
       }
+      if (body.template !== undefined && this.missingTemplates.has(body.template))
+        return fail(404, "not_found", `template '${body.template}' not found`);
       if (body.environment !== undefined && !this.environments.has(body.environment))
         return fail(404, "not_found", `environment '${body.environment}' not found`);
       const machine: FakeMachine = {
@@ -114,6 +120,7 @@ export class FakeRing0 {
         state: "running",
         created_at: this.now(),
         size: body.size,
+        template: body.template,
         environment: body.environment,
         env: { ...(this.environments.get(body.environment) ?? {}) },
         idle_hibernate_secs: body.idle_hibernate_secs,

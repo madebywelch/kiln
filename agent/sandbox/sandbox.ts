@@ -18,8 +18,14 @@ import { DefaultSandbox, defineSandbox, type SandboxSession } from "eve/sandbox"
 import { agentGitHubToken, sandboxSnapshotDays } from "../../lib/config.ts";
 import type { Ring0NetworkPolicy } from "../../lib/ring0.ts";
 import { Ring0Sandbox } from "../../lib/ring0-sandbox.ts";
+import { parseWarmPoolSize } from "../../lib/worker-template.ts";
 
 const PACKAGES = ["gh", "imagemagick", "zip", "unzip", "file"];
+const AGENT_TEMPLATE_SLUG = "kiln-agent";
+const AGENT_SETUP_SCRIPT = [
+  "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1",
+  "{ command -v gh && command -v magick && command -v zip && command -v unzip && command -v file; } > /dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends gh imagemagick zip unzip file > /dev/null; }",
+].join("\n");
 /** What the sandbox's `GH_TOKEN` holds; ring0's Safe YOLO egress proxy swaps in the real token. */
 export const GH_TOKEN_PLACEHOLDER = "added-by-the-sandbox-firewall";
 
@@ -69,6 +75,7 @@ if (!token && process.env.VERCEL) {
 }
 
 const useRing0 = Boolean(process.env.VERCEL?.trim() || process.env.RING0_API_KEY?.trim());
+const agentWarmPool = parseWarmPoolSize(process.env.RING0_AGENT_WARM_POOL);
 
 const ring0 = useRing0
   ? Ring0Sandbox.environment({
@@ -77,6 +84,12 @@ const ring0 = useRing0
       idleHibernateSecs: 180,
       hardTtlSecs: sandboxSnapshotDays * 86_400,
       prepare: preparePackages,
+      template: {
+        slug: AGENT_TEMPLATE_SLUG,
+        name: "kiln agent",
+        setupScript: AGENT_SETUP_SCRIPT,
+        ...(agentWarmPool !== undefined ? { warmPoolSize: agentWarmPool, warmPoolTier: "micro" } : {}),
+      },
       ...(token ? { env: { GH_TOKEN: GH_TOKEN_PLACEHOLDER }, networkPolicy: githubPolicy(token) } : {}),
     })
   : undefined;
