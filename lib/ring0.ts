@@ -709,7 +709,7 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
         "updateNetworkPolicy",
         "PUT",
         `/sandboxes/${encodeURIComponent(id)}/network-policy`,
-        { body: policy, signal },
+        { body: policy, signal, retry: true },
       ),
     listSnapshots: (signal) =>
       jsonRequest<Ring0SnapshotRecord[]>("listSnapshots", "GET", "/snapshots", { signal, retry: true }),

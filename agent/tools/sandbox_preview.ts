@@ -24,10 +24,12 @@ export default defineTool({
     "Mint a signed HTTPS preview URL (https://<sandbox>-<port>.on.ring0.run/?_token=...) for a web server " +
     "running inside your ring0.run sandbox. Bind the server to 0.0.0.0:<port> (not 127.0.0.1) and detach it " +
     "with stdio closed (for example: nohup ... >/tmp/server.log 2>&1 </dev/null &) so bash returns and the " +
-    "server stays running across hibernation. Interactive thread sandboxes (including job and pull request " +
-    `updates in a thread) hibernate free ($0/sec) and wake automatically on HTTP for up to ${sandboxSnapshotDays} ` +
-    "days idle; standalone scheduled-task sandboxes are deleted 60 seconds after the turn ends. Each token is " +
-    "scoped to that sandbox and port and expires after at most 24 hours (mint a new one anytime).",
+    "server stays running across hibernation. Before sharing a preview, you can visually inspect it locally by " +
+    "running `screenshot http://127.0.0.1:<port> /tmp/preview.png` (headless Chrome + playwright-core) and viewing " +
+    "the PNG with read_file. Interactive thread sandboxes (including job and pull request updates in a thread) " +
+    `hibernate free ($0/sec) and wake automatically on HTTP for up to ${sandboxSnapshotDays} days idle; ` +
+    "standalone scheduled-task sandboxes are deleted 60 seconds after the turn ends. Each token is scoped to " +
+    "that sandbox and port and expires after at most 24 hours (mint a new one anytime).",
   inputSchema: z.object({
     port: z
       .number()

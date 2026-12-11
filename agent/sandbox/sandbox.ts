@@ -22,9 +22,140 @@ import { parseWarmPoolSize } from "../../lib/worker-template.ts";
 
 const PACKAGES = ["gh", "imagemagick", "zip", "unzip", "file"];
 const AGENT_TEMPLATE_SLUG = "kiln-agent";
-const AGENT_SETUP_SCRIPT = [
+const NODE_GLOBAL_MODULES = "/usr/local/lib/node_modules";
+
+/**
+ * Headless Chrome screenshot CLI baked into `/usr/local/bin/screenshot` on the `kiln-agent`
+ * ring0 template (reusing the `google-chrome` binary pre-installed in ring0's `ubuntu-24.04`
+ * base image plus globally installed `playwright-core`).
+ */
+export const SCREENSHOT_CLI_SCRIPT = `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+let playwright;
+try {
+  playwright = require("playwright-core");
+} catch {
+  playwright = require("${NODE_GLOBAL_MODULES}/playwright-core");
+}
+const { chromium } = playwright;
+
+const args = process.argv.slice(2);
+let out = "/tmp/screenshot.png";
+let width = 1440;
+let height = 900;
+let fullPage = false;
+let waitMs = 300;
+let dpr = 1;
+const clicks = [];
+const positional = [];
+
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === "--width") width = Number(args[++i]);
+  else if (a === "--height") height = Number(args[++i]);
+  else if (a === "--full-page") fullPage = true;
+  else if (a === "--wait") waitMs = Number(args[++i]);
+  else if (a === "--dpr") dpr = Number(args[++i]);
+  else if (a === "--click") clicks.push(args[++i]);
+  else if (a === "-o" || a === "--out") out = args[++i];
+  else if (a === "-h" || a === "--help") {
+    console.log("usage: screenshot <url> [output.png] [--width 1440] [--height 900] [--full-page] [--wait 300] [--dpr 1] [--click <selector>]");
+    process.exit(0);
+  } else {
+    positional.push(a);
+  }
+}
+
+const url = positional[0] || "";
+if (positional[1]) out = positional[1];
+if (!url) {
+  console.error("usage: screenshot <url> [output.png] [--width 1440] [--height 900] [--full-page] [--wait 300] [--dpr 1] [--click <selector>]");
+  process.exit(2);
+}
+
+const executablePath = [
+  process.env.CHROME_PATH,
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+].find((p) => p && fs.existsSync(p));
+
+(async () => {
+  const browser = await chromium.launch({
+    ...(executablePath ? { executablePath } : {}),
+    headless: true,
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-gpu",
+      "--hide-scrollbars",
+    ],
+  });
+  const consoleErrors = [];
+  const pageErrors = [];
+  try {
+    const context = await browser.newContext({
+      viewport: { width, height },
+      deviceScaleFactor: dpr,
+      ignoreHTTPSErrors: true,
+    });
+    const page = await context.newPage();
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+    try {
+      await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
+    } catch (err) {
+      if (!/Timeout/i.test(String(err))) throw err;
+      await page.waitForLoadState("load", { timeout: 5000 }).catch(() => {});
+    }
+    for (const selector of clicks) {
+      await page.locator(selector).first().click({ timeout: 10000 });
+      await page.waitForTimeout(200);
+    }
+    if (waitMs > 0) await page.waitForTimeout(waitMs);
+    const resolved = path.resolve(out);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    await page.screenshot({ path: resolved, fullPage });
+    const buf = fs.readFileSync(resolved);
+    const pngWidth = buf.length >= 24 ? buf.readUInt32BE(16) : width;
+    const pngHeight = buf.length >= 24 ? buf.readUInt32BE(20) : height;
+    const result = {
+      url,
+      path: resolved,
+      width: pngWidth,
+      height: pngHeight,
+      bytes: buf.length,
+      consoleErrors,
+      pageErrors,
+    };
+    if (Math.max(pngWidth, pngHeight) > 8000 || buf.length > 3 * 1024 * 1024) {
+      result.warning =
+        "Image exceeds read_file limits (3 MiB or 8000px per side); capture without --full-page or crop with magick before calling read_file.";
+    }
+    console.log(JSON.stringify(result));
+  } finally {
+    await browser.close();
+  }
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+`;
+
+export const AGENT_SETUP_SCRIPT = [
   "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1",
   "{ command -v gh && command -v magick && command -v zip && command -v unzip && command -v file; } > /dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends gh imagemagick zip unzip file > /dev/null; }",
+  `NODE_PATH="${NODE_GLOBAL_MODULES}" node -e "require.resolve('playwright-core')" > /dev/null 2>&1 || PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g --no-audit --no-fund playwright-core > /dev/null`,
+  `printf 'export NODE_PATH="${NODE_GLOBAL_MODULES}\${NODE_PATH:+:$NODE_PATH}"\\n' > /etc/profile.d/kiln-node.sh`,
+  "cat <<'__KILN_SCREENSHOT_CLI__' > /usr/local/bin/screenshot",
+  SCREENSHOT_CLI_SCRIPT.trimEnd(),
+  "__KILN_SCREENSHOT_CLI__",
+  "chmod 0755 /usr/local/bin/screenshot",
 ].join("\n");
 /** What the sandbox's `GH_TOKEN` holds; ring0's Safe YOLO egress proxy swaps in the real token. */
 export const GH_TOKEN_PLACEHOLDER = "added-by-the-sandbox-firewall";
@@ -90,7 +221,11 @@ const ring0 = useRing0
         setupScript: AGENT_SETUP_SCRIPT,
         ...(agentWarmPool !== undefined ? { warmPoolSize: agentWarmPool, warmPoolTier: "micro" } : {}),
       },
-      ...(token ? { env: { GH_TOKEN: GH_TOKEN_PLACEHOLDER }, networkPolicy: githubPolicy(token) } : {}),
+      env: {
+        NODE_PATH: NODE_GLOBAL_MODULES,
+        ...(token ? { GH_TOKEN: GH_TOKEN_PLACEHOLDER } : {}),
+      },
+      ...(token ? { networkPolicy: githubPolicy(token) } : {}),
     })
   : undefined;
 

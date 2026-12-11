@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { deletesWhenIdle, GH_TOKEN_PLACEHOLDER, githubPolicy } from "../agent/sandbox/sandbox.ts";
+import {
+  AGENT_SETUP_SCRIPT,
+  deletesWhenIdle,
+  GH_TOKEN_PLACEHOLDER,
+  githubPolicy,
+  SCREENSHOT_CLI_SCRIPT,
+} from "../agent/sandbox/sandbox.ts";
 
 describe("which turns open a sandbox that is deleted when idle", () => {
   const session = { id: "s", auth: { current: null, initiator: null }, turn: { id: "t", sequence: 0 } };
@@ -79,5 +85,16 @@ describe("the sandbox's GitHub policy", () => {
       "x-access-token:ghp_example",
     );
     expect(GH_TOKEN_PLACEHOLDER).not.toMatch(/gh[pousr]_/);
+  });
+});
+
+describe("the agent template setup script", () => {
+  it("installs playwright-core without a duplicate browser download and bakes a valid screenshot CLI", () => {
+    expect(AGENT_SETUP_SCRIPT).toContain("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1");
+    expect(AGENT_SETUP_SCRIPT).toContain("playwright-core");
+    expect(AGENT_SETUP_SCRIPT).toContain("/usr/local/bin/screenshot");
+    expect(AGENT_SETUP_SCRIPT).toContain("/etc/profile.d/kiln-node.sh");
+    const body = SCREENSHOT_CLI_SCRIPT.replace(/^#!.*\n/, "");
+    expect(() => new Function("require", "process", "console", body)).not.toThrow();
   });
 });

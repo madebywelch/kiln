@@ -741,6 +741,58 @@ describe("Ring0Sandbox provider lifecycle", () => {
     await impl.onSessionEnd(ctx, started.state, { reason: "completed" });
   });
 
+  it("re-applies the configured network policy when resuming or auto-waking a hibernated sandbox", async () => {
+    const fake = createFakeRing0();
+    const policy = {
+      outbound: "open" as const,
+      inbound: "ring0-only" as const,
+      allow_domains: [],
+      credentials: [
+        {
+          domain: "api.github.com",
+          methods: [],
+          path_prefix: "",
+          header_name: "Authorization",
+          placeholder: "placeholder",
+          secret_ref: "ghp_fresh",
+          forward_url: "",
+          attach_oidc_token: false,
+        },
+      ],
+      budgets: [],
+      approvals: [],
+    };
+    const impl = getImplementation({
+      apiKey: "ring0_test",
+      networkPolicy: policy,
+      fetch: fake.fetch,
+    });
+    const ctx = sessionCtx("wake-policy-thread");
+    const started = await impl.start(ctx, undefined, { snapshotId: null });
+    const id = started.state.sandboxId as string;
+
+    await impl.onSessionIdle?.(ctx, started.state, {});
+    const hibernated = fake.state.sandboxes.get(id);
+    if (!hibernated) throw new Error("expected sandbox");
+    fake.state.sandboxes.set(id, { ...hibernated, network_policy: undefined });
+
+    const resumed = await impl.resume(ctx, { snapshotId: null }, started.state);
+    expect(fake.state.sandboxes.get(id)?.network_policy).toEqual(policy);
+
+    await impl.onSessionIdle?.(ctx, started.state, {});
+    const hibernatedAgain = fake.state.sandboxes.get(id);
+    if (!hibernatedAgain) throw new Error("expected sandbox");
+    fake.state.sandboxes.set(id, { ...hibernatedAgain, network_policy: undefined });
+
+    const proc = await resumed.spawn({
+      command: "echo ok",
+      workingDirectory: "/workspace",
+      env: {},
+    });
+    expect(await proc.wait()).toEqual({ exitCode: 0 });
+    expect(fake.state.sandboxes.get(id)?.network_policy).toEqual(policy);
+  });
+
   it("keeps a microVM whose delete on idle failed, and hibernates one recorded before whenIdle existed", async () => {
     const fake = createFakeRing0();
     const impl = getImplementation({ apiKey: "ring0_test", fetch: fake.fetch });

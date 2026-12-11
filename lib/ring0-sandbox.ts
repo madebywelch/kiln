@@ -643,8 +643,10 @@ function createRing0Connection(
   workspaceRoot: string,
   commandTimeoutSecs: number,
   deleteWhenIdle = false,
+  initialNetworkPolicy?: Ring0NetworkPolicy,
 ): SandboxConnection<Ring0SandboxExtensions> {
   const encoder = new TextEncoder();
+  let activeNetworkPolicy = initialNetworkPolicy;
 
   async function withAutoWake<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     try {
@@ -652,6 +654,9 @@ function createRing0Connection(
     } catch (error) {
       if (!isHibernatedPrecondition(error)) throw error;
       await client.wakeSandbox(sandboxId, { reason: "clean_hibernate" }, signal);
+      if (activeNetworkPolicy) {
+        await client.updateNetworkPolicy(sandboxId, activeNetworkPolicy, signal);
+      }
       return await action();
     }
   }
@@ -729,6 +734,7 @@ function createRing0Connection(
       setNetworkPolicy: async (policy) => {
         const translated = translateEveNetworkPolicy(policy);
         if (!translated) throw new Error("networkPolicy is required");
+        activeNetworkPolicy = translated;
         await withAutoWake(() => client.updateNetworkPolicy(sandboxId, translated));
       },
       hibernate: async () => {
@@ -1149,6 +1155,7 @@ export const Ring0Sandbox = defineSandboxProvider<
         const client = getClient();
         const sandboxName = ring0SessionName(ctx.session.id, namePrefix);
         const deleteWhenIdle = openOptions?.whenIdle === "delete";
+        const policy = translateEveNetworkPolicy(openOptions?.networkPolicy ?? options.networkPolicy);
         const opened = (sandbox: Ring0SandboxRecord) => ({
           connection: createRing0Connection(
             client,
@@ -1157,6 +1164,7 @@ export const Ring0Sandbox = defineSandboxProvider<
             workspaceRoot,
             commandTimeoutSecs,
             deleteWhenIdle,
+            policy,
           ),
           state: {
             version: 1,
@@ -1168,7 +1176,11 @@ export const Ring0Sandbox = defineSandboxProvider<
 
         const existing = await findLiveByName(client, sandboxName);
         const firstExisting = existing[0];
-        if (firstExisting) return opened(await ensureAwake(client, firstExisting));
+        if (firstExisting) {
+          const awake = await ensureAwake(client, firstExisting);
+          if (policy) await client.updateNetworkPolicy(awake.id, policy);
+          return opened(awake);
+        }
 
         const mergedEnv: Record<string, string> = {
           HOME: "/root",
@@ -1176,7 +1188,6 @@ export const Ring0Sandbox = defineSandboxProvider<
           ...options.env,
           ...openOptions?.env,
         };
-        const policy = translateEveNetworkPolicy(openOptions?.networkPolicy ?? options.networkPolicy);
 
         let created: Ring0SandboxRecord;
         try {
@@ -1257,6 +1268,10 @@ export const Ring0Sandbox = defineSandboxProvider<
           }
           throw error;
         }
+        const policy = translateEveNetworkPolicy(options.networkPolicy);
+        if (policy) {
+          await client.updateNetworkPolicy(state.sandboxId, policy);
+        }
         return createRing0Connection(
           client,
           state.sandboxId,
@@ -1264,6 +1279,7 @@ export const Ring0Sandbox = defineSandboxProvider<
           workspaceRoot,
           commandTimeoutSecs,
           state.deleteWhenIdle,
+          policy,
         );
       },
 
