@@ -4,6 +4,7 @@ import {
   deletesWhenIdle,
   GH_TOKEN_PLACEHOLDER,
   githubPolicy,
+  PLAYWRIGHT_CORE_VERSION,
   SCREENSHOT_CLI_SCRIPT,
 } from "../agent/sandbox/sandbox.ts";
 
@@ -89,9 +90,9 @@ describe("the sandbox's GitHub policy", () => {
 });
 
 describe("the agent template setup script", () => {
-  it("installs playwright-core without a duplicate browser download and bakes a valid screenshot CLI", () => {
+  it("installs pinned playwright-core without a duplicate browser download and bakes a valid screenshot CLI", () => {
     expect(AGENT_SETUP_SCRIPT).toContain("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1");
-    expect(AGENT_SETUP_SCRIPT).toContain("playwright-core");
+    expect(AGENT_SETUP_SCRIPT).toContain(`playwright-core@${PLAYWRIGHT_CORE_VERSION}`);
     expect(AGENT_SETUP_SCRIPT).toContain("/usr/local/bin/screenshot");
     expect(AGENT_SETUP_SCRIPT).toContain("/etc/profile.d/kiln-node.sh");
     const body = SCREENSHOT_CLI_SCRIPT.replace(/^#!.*\n/, "");

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { defaultMachine } from "../lib/config.ts";
 import {
   agentName,
@@ -279,5 +280,18 @@ describe("what pnpm run deploy uploads", () => {
     expect(read(".vercelignore").split("\n")).toEqual(
       expect.arrayContaining([".env", "kiln.config.yaml", "notes.local.md", "trajectories/"]),
     );
+  });
+});
+
+describe("dependency release-age policy", () => {
+  it("requires pnpm packages to be at least seven days old in strict mode", () => {
+    const workspace = parseYaml(readFileSync(new URL("../pnpm-workspace.yaml", import.meta.url), "utf8")) as {
+      readonly minimumReleaseAge?: unknown;
+      readonly minimumReleaseAgeStrict?: unknown;
+      readonly minimumReleaseAgeExcludePrune?: unknown;
+    };
+    expect(workspace.minimumReleaseAge).toBeGreaterThanOrEqual(7 * 24 * 60);
+    expect(workspace.minimumReleaseAgeStrict).toBe(true);
+    expect(workspace.minimumReleaseAgeExcludePrune).toBe(true);
   });
 });

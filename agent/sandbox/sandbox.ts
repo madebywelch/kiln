@@ -24,6 +24,9 @@ const PACKAGES = ["gh", "imagemagick", "zip", "unzip", "file"];
 const AGENT_TEMPLATE_SLUG = "kiln-agent";
 const NODE_GLOBAL_MODULES = "/usr/local/lib/node_modules";
 
+/** The playwright-core release baked into the agent sandbox for `/usr/local/bin/screenshot`. */
+export const PLAYWRIGHT_CORE_VERSION = "1.65.2";
+
 /**
  * Headless Chrome screenshot CLI baked into `/usr/local/bin/screenshot` on the `kiln-agent`
  * ring0 template (reusing the `google-chrome` binary pre-installed in ring0's `ubuntu-24.04`
@@ -150,7 +153,7 @@ const executablePath = [
 export const AGENT_SETUP_SCRIPT = [
   "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1",
   "{ command -v gh && command -v magick && command -v zip && command -v unzip && command -v file; } > /dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends gh imagemagick zip unzip file > /dev/null; }",
-  `NODE_PATH="${NODE_GLOBAL_MODULES}" node -e "require.resolve('playwright-core')" > /dev/null 2>&1 || PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g --no-audit --no-fund playwright-core > /dev/null`,
+  `[ "$(node -p "require('${NODE_GLOBAL_MODULES}/playwright-core/package.json').version" 2> /dev/null)" = ${PLAYWRIGHT_CORE_VERSION} ] || PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g --no-audit --no-fund playwright-core@${PLAYWRIGHT_CORE_VERSION} > /dev/null`,
   `printf 'export NODE_PATH="${NODE_GLOBAL_MODULES}\${NODE_PATH:+:$NODE_PATH}"\\n' > /etc/profile.d/kiln-node.sh`,
   "cat <<'__KILN_SCREENSHOT_CLI__' > /usr/local/bin/screenshot",
   SCREENSHOT_CLI_SCRIPT.trimEnd(),

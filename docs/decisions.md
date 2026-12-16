@@ -124,6 +124,7 @@ Choices that shaped kiln and why. The code shows what kiln does; this records th
 - A push to `main` is the deploy. Finished work is committed and pushed once `pnpm check` passes; uncommitted work looks done but never reaches Slack.
 - kiln is a clean slate for anyone. The public repo names no deployment's agent, repos, servers, or accounts. Tests, evals, and docs use `acme/web`.
 - `pnpm run deploy` uploads what a push would build from. The Vercel CLI reads `.vercelignore` and never `.gitignore`, so `.vercelignore` is a symlink to `.gitignore`: one list, which can't drift into uploading a secret that git ignores (docs/field-notes.md, Vercel).
+- `pnpm-workspace.yaml` enforces a seven-day release-age cooldown (`minimumReleaseAge: 10080`, `minimumReleaseAgeStrict: true`, `minimumReleaseAgeExcludePrune: true`) instead of pnpm's one-day default, so fresh releases wait a week before pnpm installs or updates them (including transitive dependencies, CI, Vercel builds, and worker installs). Tools baked into the agent and worker microVM templates are also pinned to explicit releases (`PLAYWRIGHT_CORE_VERSION`, `AGENT_BROWSER_VERSION`, `PNPM_VERSION`, `CLAUDE_CODE_VERSION`, `PI_VERSION`, `UV_VERSION`) rather than pulled unpinned at build time.
 
 ## History
 
