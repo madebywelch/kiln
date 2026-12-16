@@ -13,6 +13,7 @@ import {
   workerServer,
 } from "../lib/deployment.ts";
 import { resolveMachine } from "../lib/jobs.ts";
+import { PNPM_VERSION } from "../lib/machines.ts";
 import { environmentName, SECRET_GROUPS } from "../lib/secrets.ts";
 import { configSetting } from "../scripts/deploy.ts";
 
@@ -293,5 +294,12 @@ describe("dependency release-age policy", () => {
     expect(workspace.minimumReleaseAge).toBeGreaterThanOrEqual(7 * 24 * 60);
     expect(workspace.minimumReleaseAgeStrict).toBe(true);
     expect(workspace.minimumReleaseAgeExcludePrune).toBe(true);
+  });
+
+  it("pins worker machines to the same pnpm release as package.json", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      readonly packageManager?: string;
+    };
+    expect(pkg.packageManager).toBe(`pnpm@${PNPM_VERSION}`);
   });
 });

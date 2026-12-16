@@ -47,6 +47,7 @@ import {
   type MachineDeps,
   machineName,
   machineOf,
+  PNPM_VERSION,
   rawDeathTail,
   reconcileMachines,
   START_COMMAND,
@@ -574,7 +575,7 @@ describe("startScript", () => {
     it("unpacks the commit, installs its packages, and runs the worker from it, installing no CLI it already has", async () => {
       expect(run()).toBe(0);
       expect(await calls()).toEqual([
-        "npx -y pnpm@12.11.2 install --prod --frozen-lockfile --ignore-scripts --prefer-offline",
+        `npx -y pnpm@${PNPM_VERSION} install --prod --frozen-lockfile --ignore-scripts --prefer-offline`,
         `node worker/main.ts in ${join(home, "kiln")}`,
       ]);
       expect(await setupFailed()).toBe("");
@@ -583,7 +584,7 @@ describe("startScript", () => {
     it("uses the preinstalled pnpm directly without npx when the pinned release is on PATH", async () => {
       await stub(
         "pnpm",
-        'if [ "$1" = "--version" ]; then echo "12.11.2"; else echo "pnpm $@" >> "$HOME/calls.log"; fi',
+        `if [ "$1" = "--version" ]; then echo "${PNPM_VERSION}"; else echo "pnpm $@" >> "$HOME/calls.log"; fi`,
       );
       expect(run()).toBe(0);
       expect(await calls()).toEqual([

@@ -194,8 +194,8 @@ const KEY_CREDENTIAL: Readonly<Partial<Record<Harness, string>>> = { opencode: "
 const KEY_CREDENTIALS = new Set(Object.values(KEY_CREDENTIAL));
 const REQUIRED = ["BOARD_TOKEN", "VERCEL_ORG_ID", "GH_TOKEN"] as const;
 const ENV_PREFIX = "WORKER_";
-export const AGENT_BROWSER_VERSION = "0.43.0";
-export const PNPM_VERSION = "12.11.2";
+export const AGENT_BROWSER_VERSION = "0.45.0";
+export const PNPM_VERSION = "12.28.0";
 const PNPM = `pnpm@${PNPM_VERSION}`;
 export const CHROME_PACKAGE = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
 /** The ring0 custom template slug job machines boot from when built (lib/worker-template.ts). */

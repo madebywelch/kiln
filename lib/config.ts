@@ -20,11 +20,11 @@ export const endpointHarnesses: readonly Harness[] = ["claude", "pi"];
  * machine image's own when it carries this release, else installed there (164 MB with its provider SDKs).
  */
 export const PI_PACKAGE = "@earendil-works/pi-coding-agent";
-export const PI_VERSION = "1.7.0";
+export const PI_VERSION = "1.8.0";
 export const PI_PREFIX = ".kiln/pi";
 
 /** The Claude Code release Claude jobs run, installed when a job's machine starts (lib/machines.ts, startScript). */
-export const CLAUDE_CODE_VERSION = "2.1.337";
+export const CLAUDE_CODE_VERSION = "2.1.340";
 
 /** The uv release on every job's machine, for the MCP servers a deployment runs from it. */
 export const UV_VERSION = "0.13.13";

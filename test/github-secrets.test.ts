@@ -17,7 +17,7 @@ class FakeGitHub {
   readonly environments = new Set(["acme/web/production"]);
   readonly requests: { method: string; path: string; authorization: string | null }[] = [];
   status: number | null = null;
-  #keys: sodium.KeyPair | undefined;
+  #keys: { readonly publicKey: Uint8Array; readonly privateKey: Uint8Array } | undefined;
 
   readonly fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     await sodium.ready;
