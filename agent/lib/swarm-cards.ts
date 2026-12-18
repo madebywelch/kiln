@@ -11,7 +11,7 @@ import {
 } from "../../lib/swarm-card.ts";
 import type { SwarmView } from "../../lib/swarms.ts";
 import { team } from "./board.ts";
-import { log } from "./machines.ts";
+import { log } from "./log.ts";
 import { slackApi } from "./slack.ts";
 
 export const swarmCardDeps: SwarmCardDeps = { team, slack: slackApi, log };

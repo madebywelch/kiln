@@ -4,7 +4,7 @@
 
 import { type CardDeps, type CardOutcome, showJobCard } from "../../lib/job-card.ts";
 import { team } from "./board.ts";
-import { log } from "./machines.ts";
+import { log } from "./log.ts";
 import { slackApi } from "./slack.ts";
 
 export const cardDeps: CardDeps = { team, slack: slackApi, log };

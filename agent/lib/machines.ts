@@ -9,7 +9,6 @@ import { readJobRules } from "../../lib/job-rules.ts";
 import type { Asker } from "../../lib/jobs.ts";
 import {
   type InferenceNotices,
-  type Log,
   launchConfig,
   type MachineDeps,
   reconcileMachines,
@@ -21,10 +20,11 @@ import { readSecretLabels } from "../../lib/secret-labels.ts";
 import { clearSwarmHold, recordSwarmHold } from "../../lib/swarms.ts";
 import { team } from "./board.ts";
 import { drive, secretLabelStore, trajectoryUploads } from "./drive.ts";
+import { log } from "./log.ts";
 import { slackApi } from "./slack.ts";
 import { refreshSwarmCard } from "./swarm-cards.ts";
 
-export const log: Log = (event, fields = {}) => console.info(JSON.stringify({ event, ...fields }));
+export { log };
 
 /** ring0, for job machines and repo secrets, or why it isn't configured. */
 export function ring0Client(options: Pick<Ring0ClientOptions, "retryCapacity"> = {}): Ring0Client | string {
