@@ -17,6 +17,7 @@ import {
 } from "../lib/config.ts";
 import type { McpServer } from "../lib/deployment.ts";
 import { type Inference, inferenceHost } from "../lib/inference.ts";
+import { type CustomModelConfig, isCompletionsModel, piEndpointModelSpec } from "../lib/models.ts";
 
 export interface HarnessInvocation {
   readonly command: string;
@@ -68,19 +69,47 @@ export const GATEWAY_PROVIDER = "vercel";
 /** Pi's folder under the worker's work directory: its endpoint settings, MCP servers, and sessions. */
 export const PI_DIR = "pi";
 
-/** The Pi provider jobs run on: OpenAI's, pointed at the endpoint, so Pi keeps what it knows of each model. */
+/** The Pi provider for OpenAI Responses models: OpenAI's own, pointed at the endpoint. */
 export const PI_PROVIDER = "openai";
+/** The Pi provider for OpenAI Chat Completions models (such as DeepSeek via OpenRouter on the endpoint). */
+export const PI_ENDPOINT_PROVIDER = "endpoint";
 
 /**
- * Pi's models.json for the deployment's inference endpoint: its OpenAI Responses API at the host's /v1, with
- * the key read from INFERENCE_API_KEY when Pi starts, so the file names the variable and never holds the key.
+ * Pi's models.json for the deployment's inference endpoint: its OpenAI Responses API at the host's /v1, and
+ * when the selected model uses OpenAI Chat Completions (such as `deepseek/deepseek-v4.1-flash-1214`), an
+ * `endpoint` provider registering that model explicitly. The key is read from INFERENCE_API_KEY when Pi
+ * starts, so the file names the variable and never holds the key.
  */
-export function piModels(endpoint: Inference): string {
-  return JSON.stringify({
-    providers: {
-      [PI_PROVIDER]: { baseUrl: `${inferenceHost(endpoint.baseURL)}/v1`, apiKey: "$INFERENCE_API_KEY" },
-    },
-  });
+export function piModels(
+  endpoint: Inference,
+  selection?: Pick<Selection, "model">,
+  custom?: Readonly<Record<string, CustomModelConfig>>,
+): string {
+  const baseUrl = `${inferenceHost(endpoint.baseURL)}/v1`;
+  const providers: Record<string, unknown> = {
+    [PI_PROVIDER]: { baseUrl, apiKey: "$INFERENCE_API_KEY" },
+  };
+  if (selection?.model && isCompletionsModel(selection.model, custom)) {
+    const spec = piEndpointModelSpec(selection.model, custom);
+    providers[PI_ENDPOINT_PROVIDER] = {
+      baseUrl,
+      api: "openai-completions",
+      apiKey: "$INFERENCE_API_KEY",
+      authHeader: true,
+      models: [
+        {
+          id: spec.id,
+          name: spec.label,
+          reasoning: spec.reasoning,
+          input: ["text"],
+          contextWindow: spec.contextWindow,
+          maxTokens: spec.maxTokens,
+          cost: spec.cost,
+        },
+      ],
+    };
+  }
+  return JSON.stringify({ providers });
 }
 
 /** OpenCode's reasoning efforts stop at xhigh. */
@@ -167,6 +196,8 @@ export function harnessInvocation(
   endpoint?: Inference,
   /** Claude Code's prompt cache TTL. */
   promptCacheTtl: PromptCacheTtl = defaultPromptCacheTtl,
+  /** Optional custom model specs from kiln.config.yaml. */
+  customModels?: Readonly<Record<string, CustomModelConfig>>,
 ): HarnessInvocation {
   const servers = Object.entries(mcp.servers);
   /** The file the CLI reads its servers from, when the job has any. */
@@ -226,13 +257,9 @@ export function harnessInvocation(
        * servers, MCP stays off, so a file a crashed run left behind can't bring its servers back.
        */
       const session = resume ?? randomUUID();
-      const args = [
-        "--print",
-        "--provider",
-        PI_PROVIDER,
-        "--model",
-        selection.model ?? defaultModels.pi ?? "",
-      ];
+      const model = selection.model ?? defaultModels.pi ?? "";
+      const provider = isCompletionsModel(model, customModels) ? PI_ENDPOINT_PROVIDER : PI_PROVIDER;
+      const args = ["--print", "--provider", provider, "--model", model];
       args.push("--thinking", selection.effort, "--session-id", session);
       if (servers.length === 0) args.push("--no-mcp");
       return {
@@ -244,7 +271,7 @@ export function harnessInvocation(
         sessionOf: () => session,
         resumes: true,
         files: [
-          { path: join(piDir, "models.json"), text: piModels(endpoint) },
+          { path: join(piDir, "models.json"), text: piModels(endpoint, { model }, customModels) },
           ...serversFile(() =>
             JSON.stringify({
               mcpServers: Object.fromEntries(

@@ -5,6 +5,9 @@
  * agent falls back to AI Gateway and jobs can't start.
  */
 
+import type { Selection } from "./config.ts";
+import { type CustomModelConfig, isCompletionsModel, resolveModelSpec } from "./models.ts";
+
 export interface Inference {
   readonly baseURL: string;
   readonly apiKey: string;
@@ -94,5 +97,69 @@ export async function probeInference(
     return { ok: false, limit: rateLimitOf(said), why: said.slice(0, 300) };
   } catch (error) {
     return { ok: false, limit: null, why: String(error).slice(0, 300) };
+  }
+}
+
+export type ModelProbeResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly status?: number; readonly why: string };
+
+/**
+ * Verifies a specific job or swarm model answers on the deployment's inference endpoint before launching VMs.
+ * Probes the wire protocol the harness uses (Anthropic Messages, OpenAI Responses, or Chat Completions) with
+ * a 1-token request so broken upstream routes or missing provider keys fail fast with a clear message.
+ */
+export async function probeModel(
+  inference: Inference,
+  selection: Pick<Selection, "harness" | "model">,
+  custom?: Readonly<Record<string, CustomModelConfig>>,
+  fetchFn: typeof fetch = fetch,
+): Promise<ModelProbeResult> {
+  const model = selection.model;
+  if (!model) return { ok: true };
+  const known = resolveModelSpec(model, custom);
+  const api =
+    known?.api ??
+    (selection.harness === "claude"
+      ? "anthropic-messages"
+      : isCompletionsModel(model, custom)
+        ? "openai-completions"
+        : "openai-responses");
+  const root = messagesRoot(inference.baseURL);
+  const url =
+    api === "anthropic-messages"
+      ? `${root}/messages`
+      : api === "openai-completions"
+        ? `${root}/chat/completions`
+        : `${root}/responses`;
+  const headers: Record<string, string> =
+    api === "anthropic-messages"
+      ? {
+          "x-api-key": inference.apiKey,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+        }
+      : {
+          authorization: `Bearer ${inference.apiKey}`,
+          "content-type": "application/json",
+        };
+  const body =
+    api === "anthropic-messages"
+      ? { model, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }
+      : api === "openai-completions"
+        ? { model, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }
+        : { model, max_output_tokens: 16, input: "ping" };
+  try {
+    const response = await fetchFn(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (response.ok) return { ok: true };
+    const text = (await response.text()).replace(/\s+/g, " ").trim().slice(0, 300);
+    return { ok: false, status: response.status, why: `HTTP ${response.status}: ${text || "error"}` };
+  } catch (error) {
+    return { ok: false, why: String(error).slice(0, 300) };
   }
 }

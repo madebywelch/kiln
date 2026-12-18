@@ -11,11 +11,13 @@ import { defineSchedule } from "eve/schedules";
 import { jobFilesFolder, retryReport, sweepReports } from "../../lib/board-jobs.ts";
 import { driveName, writeFile } from "../../lib/drive.ts";
 import { artifactPath } from "../../lib/jobs.ts";
+import { buildSwarmDigest, readSwarmLedger, recordSwarmJobSettled } from "../../lib/swarms.ts";
 import slack from "../channels/slack.ts";
 import { team } from "../lib/board.ts";
 import { drive } from "../lib/drive.ts";
 import { launchNow } from "../lib/machines.ts";
 import { reportAuth } from "../lib/people.ts";
+import { refreshSwarmCard } from "../lib/swarm-cards.ts";
 
 export default defineSchedule({
   cron: "* * * * *",
@@ -47,6 +49,35 @@ export default defineSchedule({
         async (job, file) => {
           const path = artifactPath(file.name).split("/").map(driveName).join("/");
           await writeFile(await drive(), `${jobFilesFolder(job.id)}${path}`, file.bytes);
+        },
+        Date.now(),
+        async ({ message, job, spec, usage, artifacts, now }) => {
+          const d = await drive();
+          const swarmDrive = {
+            read: (path: string) => d.read(path),
+            write: (path: string, body: Uint8Array) => writeFile(d, path, body),
+          };
+          const outcome = await recordSwarmJobSettled(team, swarmDrive, {
+            job: message,
+            spec,
+            state: job.state,
+            result: job.result,
+            reason: job.reason,
+            epoch: message.task?.epoch ?? 0,
+            ...(usage ? { usage } : {}),
+            artifacts,
+            now,
+          });
+          if (!outcome) return undefined;
+          await refreshSwarmCard(outcome.swarm.id);
+          if (!outcome.digestReason) return {};
+          const ledger = await readSwarmLedger(swarmDrive, outcome.swarm.id);
+          return {
+            digest: {
+              message: buildSwarmDigest(outcome.swarm, outcome.digestReason, ledger),
+              key: `swarm:${outcome.swarm.id}:${outcome.digestReason}:${message.id}:${message.task?.epoch ?? 0}`,
+            },
+          };
         },
       ).then(async (result) => {
         if (result.delivered.length || result.failed.length) {

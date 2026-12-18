@@ -112,6 +112,8 @@ export interface Ring0SandboxEnvironmentOptions {
   readonly template?: Ring0SandboxTemplateOptions;
   /** Custom fetch implementation (for tests). */
   readonly fetch?: typeof globalThis.fetch;
+  /** Base retry backoff in milliseconds (primarily for tests). */
+  readonly retryBaseMs?: number;
 }
 
 export interface Ring0SandboxOpenOptions {
@@ -980,6 +982,7 @@ export const Ring0Sandbox = defineSandboxProvider<
         apiUrl: options.apiUrl ?? process.env.RING0_API_URL,
         edgeUrl: options.edgeUrl ?? process.env.RING0_EDGE_URL,
         retryAttempts,
+        ...(options.retryBaseMs !== undefined ? { retryBaseMs: options.retryBaseMs } : {}),
         fetch: options.fetch,
       });
     };
@@ -1062,13 +1065,29 @@ export const Ring0Sandbox = defineSandboxProvider<
             let built: Ring0TemplateRecord;
             if (existing) {
               ctx.log(`building ring0 template "${tpl.slug}"`);
-              await client.updateTemplate(tpl.slug, {
-                setup_script: script,
-                env_vars: templateEnv,
-                ...(tpl.warmPoolSize !== undefined ? { warm_pool_size: tpl.warmPoolSize } : {}),
-                ...(tpl.warmPoolTier !== undefined ? { warm_pool_tier: tpl.warmPoolTier } : {}),
-              });
-              built = await client.buildTemplate(tpl.slug, { build_async: false });
+              try {
+                await client.updateTemplate(tpl.slug, {
+                  setup_script: script,
+                  env_vars: templateEnv,
+                  ...(tpl.warmPoolSize !== undefined ? { warm_pool_size: tpl.warmPoolSize } : {}),
+                  ...(tpl.warmPoolTier !== undefined ? { warm_pool_tier: tpl.warmPoolTier } : {}),
+                });
+                built = await client.buildTemplate(tpl.slug, { build_async: false });
+              } catch (error) {
+                if (
+                  error instanceof Ring0Error &&
+                  error.kind === "capacity" &&
+                  existing.build_status === "ready" &&
+                  existing.latest_version > 0
+                ) {
+                  const fallback = `${tpl.slug}@v${existing.latest_version}`;
+                  ctx.log(
+                    `ring0 capacity exhausted while rebuilding "${tpl.slug}"; keeping existing ready "${fallback}" (${error.message})`,
+                  );
+                  return { snapshotId: null, templateRef: fallback };
+                }
+                throw error;
+              }
             } else {
               ctx.log(`creating ring0 template "${tpl.slug}" (${baseImage})`);
               built = await client.createTemplate({

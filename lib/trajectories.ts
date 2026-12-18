@@ -8,6 +8,8 @@
  * them. `scripts/trajectories.ts` downloads them.
  */
 
+import type { UsageSummary } from "./usage.ts";
+
 /** Where trajectories live in the Blob store: never under the drive, so the agent's drive tools don't see them. */
 export const TRAJECTORY_ROOT = "kiln/trajectories/";
 
@@ -63,4 +65,6 @@ export interface TrajectorySummary {
   readonly harnessMs: number;
   /** Processes the machine's kernel killed during the run because memory ran out. Absent on older runs. */
   readonly oomKills?: number;
+  /** Token counts and estimated USD spend parsed from the coding CLI's output or session file. */
+  readonly usage?: UsageSummary;
 }

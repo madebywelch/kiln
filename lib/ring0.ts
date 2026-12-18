@@ -281,6 +281,10 @@ export interface Ring0BalanceSummary {
   readonly running_sandboxes: number;
   readonly hibernated_sandboxes: number;
   readonly stopped_sandboxes: number;
+  readonly max_concurrent_sandboxes?: number;
+  readonly max_active_vcpus?: number;
+  readonly max_active_ram_mib?: number;
+  readonly max_stored_sandboxes?: number;
 }
 
 export interface Ring0ClientOptions {
@@ -290,7 +294,51 @@ export interface Ring0ClientOptions {
   readonly timeoutMs?: number;
   readonly retryAttempts?: number;
   readonly retryBaseMs?: number;
+  /** Whether to retry capacity/plan-limit 429s in-client. Defaults to true; set false for background schedulers that hold on Retry-After. */
+  readonly retryCapacity?: boolean;
   readonly fetch?: typeof globalThis.fetch;
+}
+
+/** Classification of ring0 errors so callers separate transient capacity waits from plan limits and hard failures. */
+export type Ring0ErrorKind = "capacity" | "plan_limit" | "transient" | "fatal";
+
+const PLAN_LIMIT_RE =
+  /concurrency_limit_exceeded|active_vcpu_limit_exceeded|active_ram_limit_exceeded|stored_sandbox_limit_exceeded/i;
+const CAPACITY_RE = /resource_?exhausted|no compute node|capacity/i;
+
+export function classifyRing0Error(status: number, code: string, message: string): Ring0ErrorKind {
+  const combined = `${code} ${message}`;
+  if (status === 429 && PLAN_LIMIT_RE.test(combined)) return "plan_limit";
+  if (status === 429) return "capacity";
+  if (status === 400 && /template_build_failed/i.test(code) && CAPACITY_RE.test(combined)) return "capacity";
+  if (
+    status === 408 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 0
+  ) {
+    return "transient";
+  }
+  return "fatal";
+}
+
+/** Parses an HTTP Retry-After header value (seconds or HTTP-date) into positive seconds. */
+export function parseRetryAfterSecs(header: string | null, nowMs: number = Date.now()): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Math.ceil(Number(trimmed));
+    return Number.isFinite(secs) && secs > 0 ? secs : undefined;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isNaN(dateMs)) {
+    const secs = Math.ceil((dateMs - nowMs) / 1000);
+    return secs > 0 ? secs : undefined;
+  }
+  return undefined;
 }
 
 export class Ring0Error extends Error {
@@ -299,13 +347,24 @@ export class Ring0Error extends Error {
   readonly code: string;
   readonly body: unknown;
   readonly operation: string;
+  readonly kind: Ring0ErrorKind;
+  readonly retryAfterSecs: number | undefined;
 
-  constructor(operation: string, status: number, code: string, message: string, body?: unknown) {
+  constructor(
+    operation: string,
+    status: number,
+    code: string,
+    message: string,
+    body?: unknown,
+    retryAfterSecs?: number,
+  ) {
     super(`ring0 ${operation}: ${status} ${code} ${message}`.trim());
     this.status = status;
     this.code = code;
     this.body = body;
     this.operation = operation;
+    this.kind = classifyRing0Error(status, code, message);
+    this.retryAfterSecs = retryAfterSecs;
   }
 }
 
@@ -474,6 +533,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 async function parseError(response: Response, operation: string): Promise<Ring0Error> {
   const text = await response.text().catch(() => "");
+  const retryAfterSecs = parseRetryAfterSecs(response.headers?.get("retry-after") ?? null);
   let body: unknown = text;
   let code = `http_${response.status}`;
   let message = text || response.statusText;
@@ -488,10 +548,11 @@ async function parseError(response: Response, operation: string): Promise<Ring0E
   } catch {
     body = text;
   }
-  return new Ring0Error(operation, response.status, code, message, body);
+  return new Ring0Error(operation, response.status, code, message, body, retryAfterSecs);
 }
 
-const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+const RETRYABLE_STATUS = new Set([408, 429, 502, 503, 504]);
+const MAX_RETRY_DELAY_MS = 30_000;
 
 export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
   const apiUrl = normalizeApiUrl(options.apiUrl);
@@ -500,6 +561,7 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
   const defaultTimeoutMs = options.timeoutMs ?? 60_000;
   const retryAttempts = options.retryAttempts ?? 5;
   const retryBaseMs = options.retryBaseMs ?? 1_000;
+  const retryCapacityDefault = options.retryCapacity ?? true;
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
   async function rawRequest(
@@ -513,6 +575,7 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
       readonly signal?: AbortSignal;
       readonly timeoutMs?: number;
       readonly retry?: boolean;
+      readonly retryTemplateCapacity?: boolean;
     } = {},
   ): Promise<Response> {
     let url = `${apiUrl}/api/v1${path}`;
@@ -534,20 +597,39 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
     const maxAttempts = opts.retry ? Math.max(1, retryAttempts) : 1;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const response = await fetchImpl(url, {
-        method,
-        headers,
-        body: serialized,
-        signal: combinedSignal(opts.signal, opts.timeoutMs ?? defaultTimeoutMs),
-      });
+      let response: Response;
+      try {
+        response = await fetchImpl(url, {
+          method,
+          headers,
+          body: serialized,
+          signal: combinedSignal(opts.signal, opts.timeoutMs ?? defaultTimeoutMs),
+        });
+      } catch (error) {
+        if (attempt + 1 < maxAttempts && !opts.signal?.aborted) {
+          const delayMs = Math.min(retryBaseMs * 2 ** attempt, 10_000);
+          await sleep(delayMs, opts.signal);
+          continue;
+        }
+        throw error;
+      }
       if (response.ok) return response;
-      if (attempt + 1 < maxAttempts && RETRYABLE_STATUS.has(response.status)) {
-        await response.body?.cancel().catch(() => {});
-        const delayMs = Math.min(retryBaseMs * 2 ** attempt, 10_000);
+      const err = await parseError(response, operation);
+      const canRetry =
+        attempt + 1 < maxAttempts &&
+        err.kind !== "plan_limit" &&
+        ((RETRYABLE_STATUS.has(response.status) && (err.kind !== "capacity" || retryCapacityDefault)) ||
+          (opts.retryTemplateCapacity === true && err.kind === "capacity"));
+      if (canRetry) {
+        const baseDelay = Math.min(retryBaseMs * 2 ** attempt, 10_000);
+        const delayMs =
+          err.retryAfterSecs !== undefined
+            ? Math.min(err.retryAfterSecs * 1000, MAX_RETRY_DELAY_MS)
+            : baseDelay;
         await sleep(delayMs, opts.signal);
         continue;
       }
-      throw await parseError(response, operation);
+      throw err;
     }
     throw new Ring0Error(operation, 0, "retry_exhausted", "request exhausted retries");
   }
@@ -562,6 +644,7 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
       readonly signal?: AbortSignal;
       readonly timeoutMs?: number;
       readonly retry?: boolean;
+      readonly retryTemplateCapacity?: boolean;
     } = {},
   ): Promise<T> {
     const response = await rawRequest(operation, method, path, opts);
@@ -770,6 +853,8 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
           body: stripUndefined({ ...request }),
           signal,
           timeoutMs: request.build_async ? 60_000 : 600_000,
+          retry: true,
+          retryTemplateCapacity: true,
         },
       );
       return "template" in data && data.template ? data.template : (data as Ring0TemplateRecord);
@@ -796,6 +881,8 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
           body: Object.keys(body).length > 0 ? body : undefined,
           signal,
           timeoutMs: opts?.build_async ? 60_000 : 600_000,
+          retry: true,
+          retryTemplateCapacity: true,
         },
       );
       return "template" in data && data.template ? data.template : (data as Ring0TemplateRecord);

@@ -21,7 +21,7 @@ import {
   HARNESSES,
   PROMPT_CACHE_TTLS,
 } from "../lib/config.ts";
-import { McpServerSchema, secretsNamedBy } from "../lib/deployment.ts";
+import { CustomModelSchema, McpServerSchema, secretsNamedBy } from "../lib/deployment.ts";
 import { ANSWER_WAIT_LABEL } from "../lib/jobs.ts";
 import { CLAIMED_PID_PATH, WORKER_SETTINGS_PATH } from "../lib/machines.ts";
 import { JOB_SECRETS } from "../lib/secrets.ts";
@@ -122,6 +122,23 @@ const Config = z
     KILN_PROMPT_CACHE_TTL: z.enum(PROMPT_CACHE_TTLS).default(defaultPromptCacheTtl),
     /** The job's rules from the agent's drive (lib/job-rules.ts), for a fresh run's prompt. */
     KILN_JOB_RULES: z.string().optional(),
+    /** Optional deployment custom model catalog, as JSON from the agent. */
+    KILN_MODELS: z
+      .string()
+      .optional()
+      .transform((value, ctx) => {
+        if (!value) return undefined;
+        let json: unknown;
+        try {
+          json = JSON.parse(value);
+        } catch {
+          json = undefined;
+        }
+        const parsed = z.record(z.string(), CustomModelSchema).safeParse(json);
+        if (parsed.success) return parsed.data;
+        ctx.addIssue({ code: "custom", message: "not a map of custom models" });
+        return z.NEVER;
+      }),
   })
   .refine(
     (config) =>
@@ -384,6 +401,7 @@ async function runClaimed(
       answerWaitMs: answerWaitMinutes * 60_000,
       promptCacheTtl: config.KILN_PROMPT_CACHE_TTL,
       ...(config.KILN_JOB_RULES ? { rules: config.KILN_JOB_RULES } : {}),
+      ...(config.KILN_MODELS ? { customModels: config.KILN_MODELS } : {}),
     });
   } finally {
     stop();

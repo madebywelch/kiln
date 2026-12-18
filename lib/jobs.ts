@@ -22,6 +22,7 @@ import {
 } from "./config.ts";
 import type { RepoConfig } from "./deployment.ts";
 import type { PullBranch, SiblingPull } from "./github-pulls.ts";
+import { type CustomModelConfig, resolveModelSpec } from "./models.ts";
 import { JOB_SECRETS, type JobSecrets } from "./secrets.ts";
 
 export { type JobKind, KINDS };
@@ -128,6 +129,12 @@ export function compareQueuedJobs(
   if (highDiff !== 0) return highDiff;
   return a.createdAt.localeCompare(b.createdAt);
 }
+/** Short reference of the swarm (lib/swarms.ts) a child job belongs to, for fast Board filtering. */
+export const SWARM_LABEL = "swarm";
+/** A job's role inside a swarm: ordinary worker unit, or independent blind verifier. */
+export const SWARM_ROLES = ["worker", "verifier"] as const;
+export type SwarmRole = (typeof SWARM_ROLES)[number];
+
 /** Which of its project's secret groups a job's machine gets; absent means none. */
 export const SECRETS_LABEL = "secrets";
 /** A job blocked with this kind waits for the inference endpoint, not for a person. */
@@ -301,6 +308,20 @@ export interface JobSpec extends Selection {
   readonly stackedOn?: PullBranch | undefined;
   /** The Board ID of the durable work item (lib/work.ts) this job advances, when part of one. */
   readonly work?: string | undefined;
+  /** The Board ID of the swarm (lib/swarms.ts) this job belongs to, when part of one. */
+  readonly swarm?: string | undefined;
+  /** Unique unit key within the swarm (e.g. `u1-auth` or `u1-auth:verify`). */
+  readonly unit?: string | undefined;
+  /** Whether this swarm job is a regular worker or a blind cross-model verifier. */
+  readonly role?: SwarmRole | undefined;
+  /** 1-based dispatch wave number inside the swarm. */
+  readonly wave?: number | undefined;
+  /** Digest of the approved swarm plan that authorized this job. */
+  readonly planHash?: string | undefined;
+  /** Per-unit USD budget soft-cap checked by the worker mid-run and reserved by the launcher. */
+  readonly unitUsd?: number | undefined;
+  /** When true, the worker omits prerequisite reports and work-item history so verification stays blind. */
+  readonly blind?: boolean | undefined;
 }
 
 export class JobError extends Error {
@@ -315,10 +336,16 @@ export interface SelectionRequest {
 
 /**
  * Which harness serves a model name, or undefined when the name says nothing.
- * An AI Gateway ID (provider/model) runs on OpenCode, and so does a model no
- * other harness serves.
+ * Checks the built-in and deployment model catalog first (so OpenAI-compatible endpoint models such as
+ * `deepseek/deepseek-v4.1-flash-1214` route to Pi), then Claude aliases, then bare GPT/Codex models on Pi,
+ * then remaining `provider/model` AI Gateway IDs on OpenCode.
  */
-export function inferHarness(model: string): Harness | undefined {
+export function inferHarness(
+  model: string,
+  custom?: Readonly<Record<string, CustomModelConfig>>,
+): Harness | undefined {
+  const known = resolveModelSpec(model, custom);
+  if (known) return known.harness;
   const name = model.toLowerCase();
   if (name.includes("/")) return "opencode";
   if (/(claude|opus|sonnet|haiku|fable|mythos)/.test(name)) return "claude";
@@ -347,6 +374,7 @@ export function resolveSelection(
   request: SelectionRequest,
   registry: Readonly<Record<string, Pick<RepoConfig, "defaults">>>,
   enabled: readonly Harness[] = enabledHarnesses,
+  custom?: Readonly<Record<string, CustomModelConfig>>,
 ): Selection {
   const repo = registry[repoKey];
   if (!repo) {
@@ -371,15 +399,28 @@ export function resolveSelection(
 
   let selection: Selection;
   if (request.model) {
-    const inferred = inferHarness(request.model);
-    if (request.harness && inferred && request.harness !== inferred) {
+    const known = resolveModelSpec(request.model, custom);
+    const inferred = inferHarness(request.model, custom);
+    /*
+     * Pi can run any OpenAI-compatible `vendor/model` served on INFERENCE_BASE_URL when explicitly requested,
+     * and OpenCode can run any `vendor/model` when enabled; still refuse obvious cross-harness mismatches
+     * such as asking Pi to run Claude's `opus` alias or asking Claude to run a Pi model.
+     */
+    const compatible =
+      !request.harness ||
+      !inferred ||
+      request.harness === inferred ||
+      (request.harness === "pi" && request.model.includes("/")) ||
+      (request.harness === "opencode" && request.model.includes("/"));
+    if (!compatible && inferred) {
       throw new JobError(`model "${request.model}" runs on ${inferred}, not ${request.harness}`);
     }
     const harness = request.harness ?? inferred;
     if (!harness) {
       throw new JobError(`can't tell which harness runs model "${request.model}"; name the harness too`);
     }
-    selection = { harness, model: request.model, effort: effortFor(harness) };
+    const canonicalModel = known && harness === known.harness ? known.id : request.model;
+    selection = { harness, model: canonicalModel, effort: effortFor(harness) };
   } else {
     const harness = request.harness ?? repoDefaults.harness ?? global.harness;
     selection = {
@@ -427,6 +468,13 @@ interface JobMeta {
   readonly alsoContinues?: readonly SiblingPull[];
   readonly continueSiblings?: boolean;
   readonly work?: string;
+  readonly swarm?: string;
+  readonly unit?: string;
+  readonly role?: SwarmRole;
+  readonly wave?: number;
+  readonly planHash?: string;
+  readonly unitUsd?: number;
+  readonly blind?: boolean;
 }
 
 const JOB_META_FENCE = /\n\n```kiln-job\n([^\n]+)\n```$/;
@@ -516,11 +564,14 @@ export function encodeJob(spec: JobSpec): EncodedJob {
     throw new JobError("model is too long");
   if (spec.work !== undefined && (!spec.work.trim() || /\s/.test(spec.work)))
     throw new JobError("work must be a work item ID");
+  if (spec.swarm !== undefined && (!spec.swarm.trim() || /\s/.test(spec.swarm)))
+    throw new JobError("swarm must be a swarm ID");
 
   const labels: Record<string, string> = {
     kiln: "job",
     repo: labelValue("repo", spec.repo),
   };
+  if (spec.swarm) labels[SWARM_LABEL] = labelValue(SWARM_LABEL, jobRef(spec.swarm));
   if (spec.priority) labels[PRIORITY_LABEL] = PRIORITY_HIGH;
   if (spec.continues) {
     if (spec.kind !== "change") throw new JobError("only a change job continues a pull request");
@@ -543,6 +594,13 @@ export function encodeJob(spec: JobSpec): EncodedJob {
     ...(spec.continues && spec.alsoContinues?.length ? { alsoContinues: spec.alsoContinues } : {}),
     ...(spec.continues && spec.continueSiblings === false ? { continueSiblings: false } : {}),
     ...(spec.work ? { work: spec.work } : {}),
+    ...(spec.swarm ? { swarm: spec.swarm } : {}),
+    ...(spec.unit ? { unit: spec.unit } : {}),
+    ...(spec.role ? { role: spec.role } : {}),
+    ...(spec.wave !== undefined ? { wave: spec.wave } : {}),
+    ...(spec.planHash ? { planHash: spec.planHash } : {}),
+    ...(spec.unitUsd !== undefined ? { unitUsd: spec.unitUsd } : {}),
+    ...(spec.blind ? { blind: true } : {}),
   };
   const text = `## ${title}\n\n${brief}\n\n\`\`\`kiln-job\n${JSON.stringify(meta)}\n\`\`\``;
   if (text.length > MAX_JOB_TEXT_CHARS)
@@ -639,6 +697,17 @@ export function decodeJob(root: {
   const continueSiblings = meta?.continueSiblings === false ? false : undefined;
   const stackedOn = labels[STACKED_ON_LABEL] ? decodeStackedOn(labels[STACKED_ON_LABEL]) : undefined;
   const work = typeof meta?.work === "string" && meta.work ? meta.work : undefined;
+  const swarm = typeof meta?.swarm === "string" && meta.swarm ? meta.swarm : undefined;
+  const unit = typeof meta?.unit === "string" && meta.unit ? meta.unit : undefined;
+  const role = meta?.role === undefined ? undefined : oneOf("role", String(meta.role), SWARM_ROLES);
+  const wave =
+    typeof meta?.wave === "number" && Number.isInteger(meta.wave) && meta.wave > 0 ? meta.wave : undefined;
+  const planHash = typeof meta?.planHash === "string" && meta.planHash ? meta.planHash : undefined;
+  const unitUsd =
+    typeof meta?.unitUsd === "number" && Number.isFinite(meta.unitUsd) && meta.unitUsd > 0
+      ? meta.unitUsd
+      : undefined;
+  const blind = meta?.blind === true ? true : undefined;
 
   const brief = heading ? withoutMeta.slice(heading[0].length) : withoutMeta;
   const rawKind = labels.kind ?? (typeof meta?.kind === "string" ? meta.kind : undefined);
@@ -660,6 +729,13 @@ export function decodeJob(root: {
     ...(continueSiblings === false ? { continueSiblings } : {}),
     ...(stackedOn ? { stackedOn } : {}),
     ...(work ? { work } : {}),
+    ...(swarm ? { swarm } : {}),
+    ...(unit ? { unit } : {}),
+    ...(role ? { role } : {}),
+    ...(wave !== undefined ? { wave } : {}),
+    ...(planHash ? { planHash } : {}),
+    ...(unitUsd !== undefined ? { unitUsd } : {}),
+    ...(blind ? { blind: true } : {}),
   };
 }
 

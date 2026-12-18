@@ -53,11 +53,17 @@ const specs = {
       continues: pull,
       alsoContinues: [{ repo: "api", number: 40 }],
       work: "msg_a1b2c3d4_1",
+      swarm: "msg_11223344-0000-4000-8000-000000000000_1",
     }).labels,
     slack: "C9999/1731712999.000100",
   },
   stacked: {
-    ...encodeJob({ ...base, stackedOn: pull, work: "msg_a1b2c3d4_1" }).labels,
+    ...encodeJob({
+      ...base,
+      stackedOn: pull,
+      work: "msg_a1b2c3d4_1",
+      swarm: "msg_11223344-0000-4000-8000-000000000000_1",
+    }).labels,
     [BRANCH_LABEL]: "octo/fix-the-flaky",
     slack: "C9999/1731712999.000100",
   },

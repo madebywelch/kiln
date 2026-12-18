@@ -1,6 +1,6 @@
 # Slack
 
-The agent receives Slack's Events API at `https://<deployment>/eve/v1/slack` and interactivity (buttons and forms) at `https://<deployment>/slack/interactivity`. The interactivity route handles kiln's repo-secret form itself, because eve ignores forms it didn't create, and forwards every other payload unchanged to `/eve/v1/slack`. Slack signs each request; both routes verify it with the signing secret.
+The agent receives Slack's Events API at `https://<deployment>/eve/v1/slack` and interactivity (buttons and forms) at `https://<deployment>/slack/interactivity`. The interactivity route handles kiln's repo-secret forms, swarm cards and modals (`agent/lib/swarm-actions.ts`), and legacy job-card actions (`agent/lib/job-card-actions.ts`) itself, because eve ignores forms it didn't create, and forwards every other payload unchanged to `/eve/v1/slack`. Slack signs each request; both routes verify it with the signing secret.
 
 ## Create the app
 
@@ -129,6 +129,14 @@ kiln no longer posts job cards. From 2026-12-01, for a few hours, `start_job` po
 - The cards already posted keep being redrawn until their jobs finish: the `job-cards` schedule redraws each job labeled `card-live` once a minute, and kiln's job tools redraw at once. A redraw edits the message only when what it shows changed, so an edit notifies nobody.
 - Their buttons still work: **Answer** opens a form whose answer goes to the job as `answer_job` sends one, quoted in the thread, and **Retry** reruns a failed job. They go through `/slack/interactivity` (`agent/lib/job-card-actions.ts`). There is no Cancel: people ask the agent to cancel, and a click on an older card's Cancel does nothing.
 - The job's labels hold the state: `card` is where the card is and a digest of what it shows, and `card-live` marks a card that can still change. Once a redraw finds a finished job's card already drawn, both labels go, so a retried job's card stays as it was. A card someone deletes is forgotten (`job_card.gone`).
+
+## Swarm cards
+
+`propose_swarm` posts an interactive Slack Block Kit card (`lib/swarm-card.ts`) built from standard `header`, `section`/`fields`, `context`, `divider`, and `actions` blocks (never the retired `plan` block), edited in place as the swarm progresses and redrawn every minute by the `job-cards` schedule.
+
+- **Human-only gates:** Proposal cards offer **Run pilot**, **Approve all**, **Customize**, and **Decline** (confirmed). After a pilot completes (`review`), the card offers **Expand** and **Details**. Running, paused, and parked cards offer **Pause** / **Resume**, **Raise cap** (or **Raise cap & Resume**), **Details**, and **Cancel** (confirmed). Every approval, expansion, and cap increase flows exclusively through verified `/slack/interactivity` payloads checked against the swarm's `controlRevision` and `planHash`.
+- **Pre-flight model probe:** Clicking **Run pilot**, **Approve all**, or **Expand** probes the selected worker (and blind verifier) model with one token on `INFERENCE_BASE_URL` before launching any Ring0 microVMs. If a provider route fails, Slack opens a notice modal with the error and points straight to **Customize** to pick another model.
+- **Live Ring0 capacity status:** When Ring0 returns `429` capacity or plan-limit refusals, affected swarm cards display a hold notice with the next retry window and clear it automatically once launches resume.
 
 ## Canvases
 

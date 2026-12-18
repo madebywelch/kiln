@@ -9,17 +9,21 @@
 import { defineChannel, POST } from "eve/channels";
 import { resumeAfterSecrets } from "../../lib/board-jobs.ts";
 import { agentGitHubToken } from "../../lib/config.ts";
-import { configuredProjects } from "../../lib/deployment.ts";
+import { configuredProjects, deployment } from "../../lib/deployment.ts";
+import { writeFile } from "../../lib/drive.ts";
 import { describeCopy, updateGitHubCopies } from "../../lib/github-secrets.ts";
+import { inferenceFrom, probeModel } from "../../lib/inference.ts";
 import { readSecretLabels, updateSecretLabel } from "../../lib/secret-labels.ts";
 import { deleteSecret, environmentName, secretNames, setSecret } from "../../lib/secrets.ts";
 import { team } from "../lib/board.ts";
-import { secretLabelStore } from "../lib/drive.ts";
+import { drive, secretLabelStore } from "../lib/drive.ts";
 import { handleJobAction } from "../lib/job-card-actions.ts";
 import { refreshCard } from "../lib/job-cards.ts";
 import { launchNow, log, ring0Client } from "../lib/machines.ts";
 import { handleInteractivity, secretEditors } from "../lib/secret-prompt.ts";
 import { slackApi } from "../lib/slack.ts";
+import { handleSwarmAction } from "../lib/swarm-actions.ts";
+import { refreshSwarmCard } from "../lib/swarm-cards.ts";
 
 /** ring0, or a refusal the form shows the person who clicked. */
 function secretStore() {
@@ -89,6 +93,39 @@ export default defineChannel({
         updateMessage: (channel, ts, text, blocks) =>
           slackApi("chat.update", { channel, ts, text, blocks: JSON.stringify(blocks) }),
         forward: async (body, headers) => {
+          const dep = deployment();
+          const customModels = typeof dep === "string" ? undefined : dep.models;
+          const inference = inferenceFrom(process.env);
+          const swarmHandled = await handleSwarmAction(body, headers, {
+            signingSecret: process.env.SLACK_SIGNING_SECRET,
+            team,
+            drive: async () => {
+              const d = await drive();
+              return {
+                read: (path: string) => d.read(path),
+                write: (path: string, content: Uint8Array) => writeFile(d, path, content),
+              };
+            },
+            openView: (triggerId, view) => slackApi("views.open", { trigger_id: triggerId, view }),
+            postMessage: (channel, thread, text) =>
+              slackApi("chat.postMessage", { channel, text, ...(thread ? { thread_ts: thread } : {}) }),
+            postEphemeral: (channel, user, thread, text) =>
+              slackApi("chat.postEphemeral", {
+                channel,
+                user,
+                text,
+                ...(thread ? { thread_ts: thread } : {}),
+              }),
+            refreshCard: refreshSwarmCard,
+            launchNow,
+            ...(inference && typeof inference !== "string"
+              ? { probeModel: (selection) => probeModel(inference, selection, customModels) }
+              : {}),
+            ...(customModels ? { customModels } : {}),
+            waitUntil,
+            log,
+          });
+          if (swarmHandled) return swarmHandled;
           const handled = await handleJobAction(body, headers, {
             signingSecret: process.env.SLACK_SIGNING_SECRET,
             team,

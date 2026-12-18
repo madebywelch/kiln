@@ -23,6 +23,7 @@
 
 import { z } from "zod";
 import { EFFORTS, HARNESSES, KINDS, MACHINE_SIZES, PROMPT_CACHE_TTLS } from "./config.ts";
+import { MODEL_APIS, MODEL_FAMILIES } from "./models.ts";
 
 const text = z.string().min(1);
 const strings = z.record(z.string(), z.string());
@@ -150,6 +151,27 @@ export const MAX_PROJECT_KEY = 42;
 const projectKey = (what: string) =>
   name(what).max(MAX_PROJECT_KEY, `${what}: at most ${MAX_PROJECT_KEY} characters`);
 
+const ModelCostSchema = z.strictObject({
+  input: z.number().nonnegative().optional(),
+  output: z.number().nonnegative().optional(),
+  cacheRead: z.number().nonnegative().optional(),
+  cacheWrite: z.number().nonnegative().optional(),
+});
+
+export const CustomModelSchema = z.strictObject({
+  label: text.optional(),
+  harness: z.enum(HARNESSES),
+  api: z.enum(MODEL_APIS),
+  family: z.enum(MODEL_FAMILIES).optional(),
+  contextWindow: z.number().int().positive().optional(),
+  maxTokens: z.number().int().positive().optional(),
+  reasoning: z.boolean().optional(),
+  cost: ModelCostSchema.optional(),
+  aliases: z.array(text).optional(),
+  swarmWorker: z.boolean().optional(),
+  swarmVerifier: z.boolean().optional(),
+});
+
 export const DeploymentSchema = z
   .strictObject({
     /** The agent's name: what it is called in Slack, answers to without an @mention, and signs work with. */
@@ -160,6 +182,8 @@ export const DeploymentSchema = z
     repos: z.record(projectKey("repo"), RepoSchema).default({}),
     projects: z.record(projectKey("project"), ProjectSchema).default({}),
     mcpServers: z.record(name("server"), McpServerSchema).default({}),
+    /** Optional custom models or pricing overrides served through INFERENCE_BASE_URL. */
+    models: z.record(text, CustomModelSchema).optional(),
     /** Claude jobs' prompt cache TTL: `1h` when their model calls are often more than 5 minutes apart. Default: defaultPromptCacheTtl. */
     promptCacheTtl: z.enum(PROMPT_CACHE_TTLS).optional(),
   })

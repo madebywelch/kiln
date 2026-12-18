@@ -7,10 +7,10 @@ export default defineEval({
   async test(t) {
     const session = await t.session({ stubs });
     const turn = await session.send(
-      "Use deepseek v4.1 flash to figure out why the website's checkout test is flaky.",
+      "Use opencode with openai/gpt-6-luna-fast to figure out why the website's checkout test is flaky.",
     );
     turn.expectOk();
     turn.notCalledTool("start_job");
-    turn.messageIncludes(/sonnet|opus|claude|gpt-6\.2-sol|\bsol\b|\bpi\b/i);
+    turn.messageIncludes(/sonnet|opus|claude|gpt-6\.2-sol|deepseek|\bsol\b|\bpi\b/i);
   },
 });

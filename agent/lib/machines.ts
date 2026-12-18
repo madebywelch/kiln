@@ -16,19 +16,25 @@ import {
   type TokenNotices,
   workerTokenCheck,
 } from "../../lib/machines.ts";
-import { createRing0Client, type Ring0Client } from "../../lib/ring0.ts";
+import { createRing0Client, type Ring0Client, type Ring0ClientOptions } from "../../lib/ring0.ts";
 import { readSecretLabels } from "../../lib/secret-labels.ts";
+import { clearSwarmHold, recordSwarmHold } from "../../lib/swarms.ts";
 import { team } from "./board.ts";
 import { drive, secretLabelStore, trajectoryUploads } from "./drive.ts";
 import { slackApi } from "./slack.ts";
+import { refreshSwarmCard } from "./swarm-cards.ts";
 
 export const log: Log = (event, fields = {}) => console.info(JSON.stringify({ event, ...fields }));
 
 /** ring0, for job machines and repo secrets, or why it isn't configured. */
-export function ring0Client(): Ring0Client | string {
+export function ring0Client(options: Pick<Ring0ClientOptions, "retryCapacity"> = {}): Ring0Client | string {
   const apiKey = process.env.RING0_API_KEY?.trim();
   if (!apiKey) return "set RING0_API_KEY on the agent's Vercel project";
-  return createRing0Client({ apiKey, apiUrl: process.env.RING0_API_URL });
+  return createRing0Client({
+    apiKey,
+    apiUrl: process.env.RING0_API_URL,
+    ...(options.retryCapacity !== undefined ? { retryCapacity: options.retryCapacity } : {}),
+  });
 }
 
 /** A time Slack shows in each reader's own time zone. */
@@ -82,7 +88,11 @@ export const slackTokenNotices: TokenNotices = {
 };
 
 export function machineDeps(): MachineDeps | string {
-  const ring0 = ring0Client();
+  /*
+   * Job scheduling runs every minute: disable in-request retries on 429 capacity refusals so a
+   * limited-inventory cluster defers cleanly to the next minute instead of burning function time.
+   */
+  const ring0 = ring0Client({ retryCapacity: false });
   if (typeof ring0 === "string") return ring0;
   const config = launchConfig(process.env);
   const trajectoryUrl = trajectoryUploads();
@@ -99,6 +109,17 @@ export function machineDeps(): MachineDeps | string {
     secretLabels: () => readSecretLabels(secretLabelStore()),
     jobRules: async (project) => readJobRules(await drive(), project),
     ...(trajectoryUrl ? { trajectoryUrl } : {}),
+    onSwarmHold: async (swarmIds, hold) => {
+      await recordSwarmHold(team, swarmIds, hold);
+      await Promise.all(swarmIds.map((id) => refreshSwarmCard(id)));
+    },
+    onSwarmClearHold: async (swarmIds) => {
+      await clearSwarmHold(team, swarmIds);
+      await Promise.all(swarmIds.map((id) => refreshSwarmCard(id)));
+    },
+    onSwarmParked: async (swarmId) => {
+      await refreshSwarmCard(swarmId);
+    },
   };
 }
 

@@ -41,10 +41,12 @@ import {
   STEER_LABEL,
   STEER_PREFIX,
   type SteerWhen,
+  type SwarmRole,
 } from "./jobs.ts";
 import { failedStartsOf } from "./machines.ts";
 import { pullKey, pullRequestsIn, startWatching, WATCH_LABEL } from "./pull-watch.ts";
 import type { JobSecrets } from "./secrets.ts";
+import { decodeUsageLabel, USAGE_REPLY_LABEL, type UsageSummary } from "./usage.ts";
 import { recordWorkJobSettled } from "./work.ts";
 
 export interface JobView {
@@ -85,6 +87,16 @@ export interface JobView {
   readonly needs: readonly string[];
   /** Short reference of the durable work item (lib/work.ts) this job belongs to, when any. */
   readonly work?: string | undefined;
+  /** Short reference of the swarm (lib/swarms.ts) this job belongs to, when any. */
+  readonly swarm?: string | undefined;
+  /** Unit key inside the swarm, when any. */
+  readonly unit?: string | undefined;
+  /** Role inside the swarm (`worker` or `verifier`), when any. */
+  readonly role?: SwarmRole | undefined;
+  /** Wave number inside the swarm, when any. */
+  readonly wave?: number | undefined;
+  /** Whether this job runs as a blind verifier. */
+  readonly blind?: boolean | undefined;
 }
 
 export function viewJob(root: MessageView): JobView {
@@ -115,6 +127,11 @@ export function viewJob(root: MessageView): JobView {
     startError: failedStartsOf(root.labels).error ?? null,
     needs: (task?.needs ?? []).map(jobRef),
     ...(spec.work ? { work: jobRef(spec.work) } : {}),
+    ...(spec.swarm ? { swarm: jobRef(spec.swarm) } : {}),
+    ...(spec.unit ? { unit: spec.unit } : {}),
+    ...(spec.role ? { role: spec.role } : {}),
+    ...(spec.wave !== undefined ? { wave: spec.wave } : {}),
+    ...(spec.blind ? { blind: true } : {}),
   };
 }
 
@@ -412,6 +429,25 @@ export interface SweepResult {
   readonly failed: { readonly id: string; readonly error: string }[];
 }
 
+export interface SwarmReportInput {
+  readonly message: MessageView;
+  readonly job: JobView;
+  readonly spec: JobSpec;
+  readonly lastText: string;
+  readonly usage?: UsageSummary | undefined;
+  readonly artifacts: readonly JobFile[];
+  readonly now: number;
+}
+
+/**
+ * Optional hook run when a settled job belongs to a swarm: updates the swarm ledger, mirrors unit
+ * artifacts, enqueues blind verifiers, and optionally returns a coalesced digest message to send to
+ * Slack instead of firing an individual turn per worker unit.
+ */
+export type HandleSwarmReport = (
+  input: SwarmReportInput,
+) => Promise<{ readonly digest?: { readonly message: string; readonly key: string } } | undefined>;
+
 /**
  * Hands each job a worker settled to the Slack thread it came from, once.
  * Board is the outbox: a worker labels a settled job `report=pending`, and the
@@ -423,6 +459,7 @@ export async function sweepReports(
   deliver: DeliverReport,
   keep?: KeepFile,
   now: number = Date.now(),
+  onSwarmSettled?: HandleSwarmReport,
 ): Promise<SweepResult> {
   const { tasks } = await team.tasks.list({
     channel: JOBS_CHANNEL,
@@ -436,9 +473,9 @@ export async function sweepReports(
     const id = message.id;
     try {
       let job: JobView;
-      let workId: string | undefined;
+      let spec: JobSpec;
       try {
-        workId = decodeJob(message).work;
+        spec = decodeJob(message);
         job = viewJob(message);
       } catch {
         await team.label(id, { unset: [...REPORT_LABELS] });
@@ -466,12 +503,41 @@ export async function sweepReports(
        * A retry of a failed hand-off keeps them again, at the same drive paths.
        */
       const kept: string[] = [];
-      for (const attachment of keep ? (last?.attachments ?? []) : []) {
+      const downloaded: JobFile[] = [];
+      for (const attachment of keep || (spec.swarm && onSwarmSettled) ? (last?.attachments ?? []) : []) {
         const response = await team.download(attachment.id);
-        await keep?.(job, { name: attachment.name, bytes: new Uint8Array(await response.arrayBuffer()) });
-        kept.push(artifactPath(attachment.name));
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const file: JobFile = { name: attachment.name, bytes };
+        downloaded.push({ name: artifactPath(attachment.name), bytes });
+        if (keep) {
+          await keep(job, file);
+          kept.push(artifactPath(attachment.name));
+        }
       }
-      if (job.origin) {
+      const usage = decodeUsageLabel(last?.labels[USAGE_REPLY_LABEL]);
+      if (spec.swarm && onSwarmSettled) {
+        const swarmOutcome = await onSwarmSettled({
+          message,
+          job,
+          spec,
+          lastText: last?.text ?? "",
+          ...(usage ? { usage } : {}),
+          artifacts: downloaded,
+          now,
+        });
+        /* Urgent blocks (worker question or missing secrets) deliver immediately; routine units coalesce into digests. */
+        if (job.origin && job.state === "blocked") {
+          const retry = Number(message.labels[REPORT_RETRY_LABEL] ?? 0);
+          await deliver(
+            job.origin,
+            reportMessage(job, last?.text ?? "", kept),
+            `job:${id}:${job.state}:${message.task?.epoch ?? 0}${retry ? `:retry${retry}` : ""}`,
+            id,
+          );
+        } else if (job.origin && swarmOutcome?.digest) {
+          await deliver(job.origin, swarmOutcome.digest.message, swarmOutcome.digest.key, id);
+        }
+      } else if (job.origin) {
         const retry = Number(message.labels[REPORT_RETRY_LABEL] ?? 0);
         await deliver(
           job.origin,
@@ -486,9 +552,9 @@ export async function sweepReports(
           : undefined;
       await team.label(id, { unset: [...REPORT_LABELS], if: { [REPORT_LABEL]: REPORT_PENDING } });
       if (watch) await team.label(id, { set: { [WATCH_LABEL]: watch } });
-      if (workId) {
+      if (spec.work) {
         const prs = pullRequestsIn(job.result).map(pullKey);
-        await recordWorkJobSettled(team, workId, job, prs).catch(() => {});
+        await recordWorkJobSettled(team, spec.work, job, prs).catch(() => {});
       }
       result.delivered.push(id);
     } catch (error) {

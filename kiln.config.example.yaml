@@ -87,3 +87,15 @@ mcpServers:
   postgres:
     command: npx
     args: ["-y", "@modelcontextprotocol/server-postgres", "${DATABASE_URL}"]
+
+# Optional: register additional models served by your INFERENCE_BASE_URL (or override
+# built-in USD-per-1M-token pricing used by swarm budgets). Built-in models already include
+# deepseek/deepseek-v4.1-flash-1214, gpt-6.2-sol, gpt-6.3-astra, sonnet, haiku, opus, claude-fable-5-2.
+# models:
+#   qwen/qwen3-coder:
+#     label: "Qwen3 Coder (cheap)"
+#     harness: pi
+#     api: openai-completions
+#     family: other
+#     swarmWorker: true
+#     cost: { input: 0.3, output: 1.2, cacheRead: 0.05, cacheWrite: 0.3 }

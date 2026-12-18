@@ -63,9 +63,9 @@ describe("resolveSelection", () => {
   });
 
   it("rejects a bare model name for opencode, which needs an AI Gateway ID", () => {
-    expect(() =>
-      resolveSelection("web", "change", { model: "deepseek-v4.1-flash" }, registry, HARNESSES),
-    ).toThrow(/AI Gateway model ID/);
+    expect(() => resolveSelection("web", "change", { model: "kimi-k2" }, registry, HARNESSES)).toThrow(
+      /AI Gateway model ID/,
+    );
     expect(() =>
       resolveSelection("web", "change", { harness: "opencode", model: "luna" }, registry, HARNESSES),
     ).toThrow(/AI Gateway model ID/);
@@ -208,7 +208,9 @@ describe("inferHarness", () => {
     ["o4-mini", "pi"],
     ["openai/gpt-6-luna-fast", "opencode"],
     ["anthropic/claude-opus-5.5", "opencode"],
-    ["deepseek-v4.1-flash", "opencode"],
+    ["deepseek/deepseek-v4.1-flash-1214", "pi"],
+    ["deepseek-v4.1-flash", "pi"],
+    ["kimi-k2", "opencode"],
     ["gpt-6-luna-fast", "opencode"],
     ["mystery", undefined],
   ])("%s runs on %s", (model, harness) => {

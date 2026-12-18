@@ -25,6 +25,7 @@ import {
   type Harness,
   keptMachineDays,
   MACHINE_SIZES,
+  type MachineSize,
   machineSizes,
   maxRunningJobs,
   PI_PACKAGE,
@@ -62,6 +63,7 @@ import {
   RESUME_LABEL,
   RESUMED_AT_LABEL,
   RUN_LABELS,
+  SWARM_LABEL,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
@@ -75,6 +77,7 @@ import {
 } from "./ring0.ts";
 import type { SecretLabels } from "./secret-labels.ts";
 import { environmentName, type JobSecrets, jobEnvironment } from "./secrets.ts";
+import { admitSwarmJob, type SwarmAdmissionDecision, type SwarmHold, type SwarmView } from "./swarms.ts";
 import { MAX_PRESIGN_MS, TRAJECTORY_URL_SETTING, trajectoryPath } from "./trajectories.ts";
 
 /** What kiln asks of ring0 to run job machines and to hold their secrets. */
@@ -446,6 +449,9 @@ export function workerSettings(
     ...(harness === "claude"
       ? { KILN_PROMPT_CACHE_TTL: config.deployment.promptCacheTtl ?? defaultPromptCacheTtl }
       : {}),
+    ...(config.deployment.models && Object.keys(config.deployment.models).length > 0
+      ? { KILN_MODELS: JSON.stringify(config.deployment.models) }
+      : {}),
     ...(Object.keys(secrets.secrets).length > 0 ? { KILN_SECRETS: JSON.stringify(secrets) } : {}),
     ...(Object.keys(servers).length > 0 ? { KILN_MCP_SERVERS: JSON.stringify(servers) } : {}),
     BOARD_PROFILE: harness,
@@ -602,6 +608,12 @@ export interface MachineDeps {
   readonly trajectoryUrl?: (pathname: string, validUntil: number) => Promise<string>;
   /** A project's job rules from the drive (lib/job-rules.ts). Without it, jobs get none. */
   readonly jobRules?: (project: string) => Promise<string>;
+  /** Optional hook called when Ring0 capacity or plan limits delay swarm launches. */
+  readonly onSwarmHold?: (swarmIds: readonly string[], hold: SwarmHold) => Promise<unknown>;
+  /** Optional hook called when swarm launches succeed so stale Ring0 hold banners clear. */
+  readonly onSwarmClearHold?: (swarmIds: readonly string[]) => Promise<unknown>;
+  /** Optional hook called when admission auto-parks a swarm (e.g. budget cap reached) so cards refresh immediately. */
+  readonly onSwarmParked?: (swarmId: string) => Promise<unknown>;
 }
 
 /**
@@ -789,11 +801,20 @@ export async function launchMachine(
   return { machine };
 }
 
-/** Whether ring0 refused because the named custom template is missing or has no built version yet. */
+/**
+ * Whether ring0 refused because the named custom template is missing or has no built version yet.
+ * Never treats a capacity or plan-limit refusal (such as `400 template_build_failed ... ResourceExhausted`)
+ * as a missing template.
+ */
 const isTemplateUnavailable = (error: unknown) =>
   error instanceof Ring0Error &&
-  (error.status === 404 || error.status === 400 || error.status === 409) &&
-  /template/i.test(`${error.code} ${error.message}`);
+  error.kind !== "capacity" &&
+  error.kind !== "plan_limit" &&
+  (error.status === 404 ||
+    ((error.status === 400 || error.status === 409) &&
+      /template_not_found|template_not_ready|no ready version|not found/i.test(
+        `${error.code} ${error.message}`,
+      )));
 
 /**
  * Whether ring0 refused because it has no such machine. Its other 404 (`node_not_found`) is about a machine
@@ -818,7 +839,9 @@ const KEPT_WORK_LABELS = [RESUME_LABEL, KEPT_UNTIL_LABEL, RESUMED_AT_LABEL];
 const WORK_GONE_STATUS = new Set([404, 410]);
 
 /** ring0 has no room for the machine right now: its answer to a create or a wake it can't place. */
-const isCapacityRefusal = (error: unknown) => error instanceof Ring0Error && error.status === 429;
+const isCapacityRefusal = (error: unknown) => error instanceof Ring0Error && error.kind === "capacity";
+/** ring0 refused because the account hit its plan concurrency, vCPU, RAM, or stored-sandbox quota. */
+const isPlanLimitRefusal = (error: unknown) => error instanceof Ring0Error && error.kind === "plan_limit";
 
 export interface ReconcileResult {
   readonly launched: string[];
@@ -828,30 +851,46 @@ export interface ReconcileResult {
   readonly hibernated: { readonly machine: string; readonly job: string; readonly why: string }[];
   readonly deleted: { readonly machine: string; readonly job: string; readonly why: string }[];
   readonly failed: string[];
-  /** Jobs held back by a harness's limit, or while inference is rate limited. */
+  /** Jobs held back by a harness's limit, swarm caps, Ring0 capacity, or while inference is rate limited. */
   readonly waiting: string[];
   /** Whether Claude jobs are held because inference is rate limited. */
   readonly inferenceHeld: boolean;
   /** Whether every job is held because the board refuses the workers' token. */
   readonly tokenHeld: boolean;
+  /** Whether Ring0 refused launches for cluster capacity on this pass. */
+  readonly capacityRefused?: boolean;
+  /** Whether Ring0 refused launches because the account hit a plan resource limit. */
+  readonly planLimitHit?: boolean;
+  /** Suggested wait in seconds before retrying capacity-held launches, when Ring0 sent Retry-After. */
+  readonly capacityRetryAfterSecs?: number;
 }
 
+const OPEN_JOBS_PAGE = 100;
+
 /**
- * The open jobs the agent itself posted. A machine carries push credentials, so a task someone else
- * put in the channel, even labeled as a job, gets none.
+ * The open jobs the agent itself posted, paginated across all pages so swarms never truncate the queue.
+ * A machine carries push credentials, so a task someone else put in the channel gets none.
  */
 async function openJobs(team: Board): Promise<Map<string, MessageView>> {
-  const [self, { tasks }] = await Promise.all([
-    team.me(),
-    team.tasks.list({ channel: JOBS_CHANNEL, state: "open", label: { kiln: "job" }, limit: 100 }),
-  ]);
+  const self = await team.me();
   const jobs = new Map<string, MessageView>();
-  for (const { message } of tasks) {
-    if (message.by?.actor !== self.actor) continue;
-    try {
-      decodeJob(message);
-      jobs.set(message.id, message);
-    } catch {}
+  for (let after: string | undefined; ; ) {
+    const page = await team.tasks.list({
+      channel: JOBS_CHANNEL,
+      state: "open",
+      label: { kiln: "job" },
+      limit: OPEN_JOBS_PAGE,
+      ...(after ? { after } : {}),
+    });
+    for (const { message } of page.tasks) {
+      if (message.by?.actor !== self.actor) continue;
+      try {
+        decodeJob(message);
+        jobs.set(message.id, message);
+      } catch {}
+    }
+    if (page.tasks.length < OPEN_JOBS_PAGE || !page.cursor || page.cursor === after) break;
+    after = page.cursor;
   }
   return jobs;
 }
@@ -979,6 +1018,10 @@ function disposition(
   const hibernated = machine.state === "hibernated";
   const holdsWork = job.labels[RESUME_LABEL] !== undefined;
   if (state === "failed") {
+    /* Swarm units never hibernate on failure so a failing swarm cannot exhaust Ring0 stored-sandbox quotas. */
+    if (job.labels[SWARM_LABEL] !== undefined) {
+      return { act: "delete", why: "its swarm job failed" };
+    }
     const until = since(job, KEPT_UNTIL_LABEL);
     if (holdsWork && (until === undefined || until > now)) {
       return hibernated
@@ -1087,11 +1130,11 @@ async function resumeMachine(deps: MachineDeps, config: LaunchConfig, machine: M
   const now = (deps.now ?? Date.now)();
   const lived = Math.ceil((now - Date.parse(machine.createdAt)) / 1000);
   await deps.ring0.updateSandbox(machine.id, { hard_ttl_secs: lived + machineLifeSeconds(config) });
+  const { generation } = await deps.ring0.wakeSandbox(machine.id);
   await deps.team.label(job.id, {
     set: { [RESUMED_AT_LABEL]: new Date(now).toISOString() },
     unset: [KEPT_UNTIL_LABEL],
   });
-  const { generation } = await deps.ring0.wakeSandbox(machine.id);
   deps.log("machines.resumed", { job: job.id, machine: machine.id, continuing: job.labels[RESUME_LABEL] });
   try {
     await startWorker(deps, config, { ...machine, state: "running", generation }, job);
@@ -1399,27 +1442,107 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
   }
 
   const covered = new Set(live.map((machine) => machine.job));
-  const ready = [...jobs.values()]
+  const sortedReady = [...jobs.values()]
     .filter((job) => job.task?.state === "ready" && !covered.has(job.id))
     .sort((a, b) => compareQueuedJobs(a, b, (job) => kept.has((job as MessageView).id)));
-  let capacityRefused = false;
+  /*
+   * Preserve kept-work priority and ordinary-job responsiveness: kept jobs first, then non-swarm jobs,
+   * then swarm jobs interleaved round-robin across active swarms so no single swarm starves another.
+   */
+  const keptReady = sortedReady.filter((job) => kept.has(job.id));
+  const ordinaryReady = sortedReady.filter((job) => !kept.has(job.id) && !job.labels[SWARM_LABEL]);
+  const swarmBuckets = new Map<string, MessageView[]>();
+  for (const job of sortedReady) {
+    if (kept.has(job.id) || !job.labels[SWARM_LABEL]) continue;
+    const key = job.labels[SWARM_LABEL];
+    const bucket = swarmBuckets.get(key) ?? [];
+    bucket.push(job);
+    swarmBuckets.set(key, bucket);
+  }
+  const swarmReady: MessageView[] = [];
+  for (let index = 0; ; index++) {
+    let added = false;
+    for (const bucket of swarmBuckets.values()) {
+      const next = bucket[index];
+      if (next) {
+        swarmReady.push(next);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  const ready = [...keptReady, ...ordinaryReady, ...swarmReady];
+
+  const liveJobInfo = (machine: Machine): { swarmId?: string; size: MachineSize; unitUsd?: number } => {
+    const knownJob = jobs.get(machine.job);
+    let swarmId: string | undefined;
+    let unitUsd: number | undefined;
+    let size: MachineSize = machine.size === "medium" ? "medium" : "small";
+    if (knownJob) {
+      try {
+        const parsed = decodeJob(knownJob);
+        swarmId = parsed.swarm;
+        unitUsd = parsed.unitUsd;
+        if (parsed.machine) size = parsed.machine;
+      } catch {}
+    }
+    return { ...(swarmId ? { swarmId } : {}), size, ...(unitUsd !== undefined ? { unitUsd } : {}) };
+  };
+  const liveInfos = live.map(liveJobInfo);
+  const swarmCache = new Map<string, SwarmView>();
+  const refusedSizes = new Set<MachineSize>();
+  let planLimitHit = false;
+  let capacityRetryAfterSecs: number | undefined;
+  const heldSwarms = new Set<string>();
+  const launchedSwarms = new Set<string>();
+
   for (const job of ready) {
     const spec = decodeJob(job);
+    const size: MachineSize = spec.machine ?? defaultMachine;
+    const sizeBlocked = refusedSizes.has(size) || (size === "medium" && refusedSizes.has("small"));
+    const ordinaryWaiting = ordinaryReady.some(
+      (candidate) => !result.launched.includes(candidate.id) && !result.resumed.includes(candidate.id),
+    );
+    const swarmSlotCap =
+      spec.swarm && ordinaryWaiting && maxRunningJobs > 1 ? maxRunningJobs - 1 : maxRunningJobs;
+    const liveSwarmCount = liveInfos.filter((item) => Boolean(item.swarmId)).length;
     try {
       if (
-        capacityRefused ||
+        planLimitHit ||
+        sizeBlocked ||
         tokenHeld ||
         (spec.harness === "claude" && inferenceHeld) ||
-        live.length >= maxRunningJobs
+        live.length >= maxRunningJobs ||
+        (spec.swarm && liveSwarmCount >= swarmSlotCap)
       ) {
+        if (spec.swarm && (planLimitHit || sizeBlocked)) heldSwarms.add(spec.swarm);
         result.waiting.push(job.id);
         continue;
+      }
+      if (spec.swarm) {
+        const decision: SwarmAdmissionDecision = await admitSwarmJob(team, swarmCache, job, liveInfos);
+        if (!decision.allow) {
+          log(decision.parked ? "machines.swarm_parked" : "machines.swarm_deferred", {
+            job: job.id,
+            swarm: spec.swarm,
+            reason: decision.reason,
+          });
+          if (decision.parked) await deps.onSwarmParked?.(spec.swarm).catch(() => {});
+          result.waiting.push(job.id);
+          continue;
+        }
       }
       const hibernated = kept.get(job.id);
       if (hibernated && typeof config !== "string") {
         try {
           await resumeMachine(deps, config, hibernated, job);
           live.push(hibernated);
+          liveInfos.push({
+            ...(spec.swarm ? { swarmId: spec.swarm } : {}),
+            size,
+            ...(spec.unitUsd !== undefined ? { unitUsd: spec.unitUsd } : {}),
+          });
+          if (spec.swarm) launchedSwarms.add(spec.swarm);
           result.resumed.push(job.id);
         } catch (error) {
           if (!(error instanceof Ring0Error && WORK_GONE_STATUS.has(error.status))) throw error;
@@ -1433,18 +1556,74 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
       const { machine, failed } = await launchMachine(deps, job);
       if (machine) {
         live.push(machine);
+        liveInfos.push({
+          ...(spec.swarm ? { swarmId: spec.swarm } : {}),
+          size,
+          ...(spec.unitUsd !== undefined ? { unitUsd: spec.unitUsd } : {}),
+        });
+        if (spec.swarm) launchedSwarms.add(spec.swarm);
         result.launched.push(job.id);
       } else if (failed) result.failed.push(job.id);
       else result.waiting.push(job.id);
     } catch (error) {
-      if (isCapacityRefusal(error)) {
-        capacityRefused = true;
-        log("machines.capacity_refused", { job: job.id, error: String(error) });
-      } else log("machines.launch_failed", { job: job.id, error: String(error) });
+      if (isPlanLimitRefusal(error)) {
+        planLimitHit = true;
+        const retrySecs = error instanceof Ring0Error ? (error.retryAfterSecs ?? 60) : 60;
+        capacityRetryAfterSecs = Math.max(capacityRetryAfterSecs ?? 0, retrySecs);
+        if (spec.swarm) heldSwarms.add(spec.swarm);
+        log("machines.plan_limit_hit", {
+          job: job.id,
+          size,
+          code: error instanceof Ring0Error ? error.code : undefined,
+          retryAfterSecs: retrySecs,
+          error: String(error),
+        });
+      } else if (isCapacityRefusal(error)) {
+        refusedSizes.add(size);
+        const retrySecs = error instanceof Ring0Error ? (error.retryAfterSecs ?? 60) : 60;
+        capacityRetryAfterSecs = Math.max(capacityRetryAfterSecs ?? 0, retrySecs);
+        if (spec.swarm) heldSwarms.add(spec.swarm);
+        log("machines.capacity_refused", {
+          job: job.id,
+          size,
+          code: error instanceof Ring0Error ? error.code : undefined,
+          retryAfterSecs: retrySecs,
+          error: String(error),
+        });
+      } else {
+        log("machines.launch_failed", { job: job.id, error: String(error) });
+      }
       result.waiting.push(job.id);
     }
   }
-  return { ...result, inferenceHeld, tokenHeld };
+
+  const capacityRefused = refusedSizes.size > 0;
+  if (heldSwarms.size > 0 && deps.onSwarmHold) {
+    const waitSecs = capacityRetryAfterSecs ?? 60;
+    await deps
+      .onSwarmHold([...heldSwarms], {
+        kind: planLimitHit ? "plan_limit" : "capacity",
+        until: new Date(now + waitSecs * 1000).toISOString(),
+        message: planLimitHit
+          ? "Ring0 plan concurrency or resource quota reached; waiting for running VMs to free slots."
+          : "Ring0 cluster capacity is temporarily full; retrying automatically every minute.",
+        attempts: 1,
+      })
+      .catch(() => {});
+  }
+  const clearedSwarms = [...launchedSwarms].filter((id) => !heldSwarms.has(id));
+  if (clearedSwarms.length > 0 && deps.onSwarmClearHold) {
+    await deps.onSwarmClearHold(clearedSwarms).catch(() => {});
+  }
+
+  return {
+    ...result,
+    inferenceHeld,
+    tokenHeld,
+    ...(capacityRefused ? { capacityRefused: true } : {}),
+    ...(planLimitHit ? { planLimitHit: true } : {}),
+    ...(capacityRetryAfterSecs !== undefined ? { capacityRetryAfterSecs } : {}),
+  };
 }
 
 /** Deletes the machine a job's work is kept on, so its next run starts over from a fresh clone. */

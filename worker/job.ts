@@ -3,6 +3,7 @@
  * harness, push and open a draft PR (for changes), report, settle.
  */
 
+import type { Dirent } from "node:fs";
 import { access, appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
@@ -52,8 +53,18 @@ import {
   WAIT_UNTIL_LABEL,
 } from "../lib/jobs.ts";
 import type { JobSecretsSettings } from "../lib/machines.ts";
+import type { CustomModelConfig } from "../lib/models.ts";
 import { GROUP_MEANING, GROUP_PREFIX } from "../lib/secrets.ts";
 import { TRAJECTORY_URL_SETTING } from "../lib/trajectories.ts";
+import {
+  addUsage,
+  EMPTY_USAGE,
+  encodeUsageLabel,
+  parseClaudeUsage,
+  parsePiSessionUsage,
+  USAGE_REPLY_LABEL,
+  type UsageSummary,
+} from "../lib/usage.ts";
 import { formatWorkContext, readWork } from "../lib/work.ts";
 import { type Exec, type ExecResult, run } from "./exec.ts";
 import {
@@ -164,6 +175,8 @@ export interface JobDeps {
   readonly steerPollMs?: number;
   /** The machine's count of processes its kernel killed for want of memory. Default: oomKills. */
   readonly oomKills?: () => Promise<number | undefined>;
+  /** Optional custom model specs from kiln.config.yaml (`KILN_MODELS`). */
+  readonly customModels?: Readonly<Record<string, CustomModelConfig>>;
 }
 
 /**
@@ -381,6 +394,58 @@ interface Progress {
   session?: string | undefined;
   /** Folders where the CLI may have written `.kiln/artifacts/` (workspace root first, then repo clones). */
   artifactDirs: string[];
+  /** Token usage and estimated USD spend captured across the run's CLI passes. */
+  usage?: UsageSummary | undefined;
+}
+
+/** Reads token usage and estimated USD from the current run's CLI output or Pi session logs. */
+async function readRunUsage(
+  harness: JobSpec["harness"],
+  model: string | undefined,
+  logFile: string,
+  piSessionsDir: string,
+  customModels?: Readonly<Record<string, CustomModelConfig>>,
+): Promise<UsageSummary | undefined> {
+  if (harness === "claude") {
+    const text = await readFile(logFile, "utf8").catch(() => "");
+    if (!text) return undefined;
+    const parsed = parseClaudeUsage(text, model, customModels);
+    return parsed.inputTokens ||
+      parsed.outputTokens ||
+      parsed.cacheReadTokens ||
+      parsed.cacheWriteTokens ||
+      parsed.estimatedUsd
+      ? parsed
+      : undefined;
+  }
+  if (harness === "pi") {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(piSessionsDir, { withFileTypes: true, recursive: true });
+    } catch {
+      return undefined;
+    }
+    let total = EMPTY_USAGE;
+    let found = false;
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      const text = await readFile(join(entry.parentPath, entry.name), "utf8").catch(() => "");
+      if (!text) continue;
+      const parsed = parsePiSessionUsage(text, model, customModels);
+      if (
+        parsed.inputTokens ||
+        parsed.outputTokens ||
+        parsed.cacheReadTokens ||
+        parsed.cacheWriteTokens ||
+        parsed.estimatedUsd
+      ) {
+        total = addUsage(total, parsed);
+        found = true;
+      }
+    }
+    return found ? total : undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -449,6 +514,20 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
       };
   }
 
+  let specForUsage: JobSpec | undefined;
+  try {
+    specForUsage = decodeJob(claim.task);
+  } catch {}
+  if (specForUsage) {
+    progress.usage = await readRunUsage(
+      specForUsage.harness,
+      specForUsage.model,
+      logFile,
+      join(deps.workDir, PI_DIR, "sessions"),
+      deps.customModels,
+    );
+  }
+
   await maskFiles(deps.mask ?? noMask, [dirname(logFile)], "the CLI's output");
   await maskFiles(deps.mask ?? noMask, deps.sessionLogs ?? [], "the CLI's session");
   await saveTrajectory({
@@ -469,6 +548,7 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
       endedAt: new Date().toISOString(),
       harnessMs: progress.harnessMs,
       oomKills: killed,
+      ...(progress.usage ? { usage: progress.usage } : {}),
     },
     ...(deps.putTrajectory ? { put: deps.putTrajectory } : {}),
     log,
@@ -484,8 +564,9 @@ export async function runJob(deps: JobDeps): Promise<Outcome> {
     artifacts: collected.artifacts.length,
     ...(collected.skipped.length ? { skipped: collected.skipped } : {}),
     kept: keep !== undefined,
+    ...(progress.usage ? { usd: progress.usage.estimatedUsd } : {}),
   });
-  await settle(deps, outcome, collected, keep);
+  await settle(deps, outcome, collected, keep, progress.usage);
   if (keep === undefined) await rm(jobDir, { recursive: true, force: true });
   else await Promise.all(progress.artifactDirs.map((dir) => rm(dir, { recursive: true, force: true })));
   return outcome;
@@ -643,8 +724,14 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   const thread = await board.thread(id, { limit: 100 });
   const earlier = thread.replies.filter((reply) => !reply.text.startsWith(STARTED));
   const session = progress.continued && kept !== RESUME_DISK ? kept : undefined;
-  const prerequisites = session ? [] : await readPrerequisites(board, claim.task.task?.needs ?? [], deps.log);
-  const workContext = session || !spec.work ? undefined : await readWorkContext(board, spec.work, deps.log);
+  /*
+   * Blind verifiers intentionally skip prerequisite reports and shared work-item history so they evaluate
+   * the code, diff, or frozen artifacts in `.kiln/inputs/` without anchoring on the finder's narrative.
+   */
+  const prerequisites =
+    session || spec.blind ? [] : await readPrerequisites(board, claim.task.task?.needs ?? [], deps.log);
+  const workContext =
+    session || spec.blind || !spec.work ? undefined : await readWorkContext(board, spec.work, deps.log);
   let prompt = session
     ? resumePrompt(sinceLastRun(thread.replies), !single)
     : buildPrompt(
@@ -704,6 +791,8 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
   let continuing = session;
   let invocation: HarnessInvocation;
   let result: ExecResult;
+  let budgetExceeded: { readonly spent: number; readonly cap: number } | undefined;
+  const piSessionsDir = join(piDir, "sessions");
   /*
    * One pass of the CLI, then another on the same session for each steer: at once, stopping the CLI, for a
    * `now` steer; after it exits cleanly for a `next` one. A pass that fails leaves its steers in the thread,
@@ -720,6 +809,7 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
       continuing,
       onEndpoint,
       deps.promptCacheTtl,
+      deps.customModels,
     );
     deps.log("job.harness", {
       task: id,
@@ -736,6 +826,16 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
       void steers.poll().then((found) => {
         if (resumes && found.some((steer) => steer.when === "now")) stop.abort();
       });
+      if (spec.unitUsd !== undefined && !stop.signal.aborted) {
+        void readRunUsage(spec.harness, spec.model, logFile, piSessionsDir, deps.customModels).then(
+          (current) => {
+            if (current && spec.unitUsd !== undefined && current.estimatedUsd > spec.unitUsd) {
+              budgetExceeded = { spent: current.estimatedUsd, cap: spec.unitUsd };
+              stop.abort();
+            }
+          },
+        );
+      }
     }, deps.steerPollMs ?? STEER_POLL_MS);
     const passStarted = Date.now();
     const files = invocation.files;
@@ -755,6 +855,12 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     progress.harnessMs += Date.now() - passStarted;
     progress.session = invocation.sessionOf(result.stdout) ?? continuing;
     if (signal.aborted) throw new Error(String(signal.reason));
+    if (budgetExceeded) {
+      throw new JobFailure(
+        `unit spend ($${budgetExceeded.spent.toFixed(2)}) exceeded its per-unit cap ($${budgetExceeded.cap.toFixed(2)})`,
+        tail(result),
+      );
+    }
     const stopped = stop.signal.aborted;
     if (!stopped && (result.code !== 0 || result.timedOut)) break;
     if (!stopped) await steers.poll();
@@ -1278,6 +1384,25 @@ export function buildPrompt(
     "- If you cannot go on without an answer from a person, stop and make your final message `QUESTION: ` followed by the question.",
     "- Otherwise your final message is the report people read in Slack: what you did or found, how you verified it, and what is left open. Under 400 words.",
   );
+  if (spec.blind) {
+    lines.push(
+      "",
+      "# Blind verification",
+      "",
+      "You are an independent verifier for a swarm unit. You deliberately do not see the original worker's reasoning or narrative so your verification stays unbiased.",
+      "- Inspect the code, branch, or inputs in `.kiln/inputs/` yourself and run the relevant checks or reproductions directly.",
+      `- Write your structured verdict to \`${ARTIFACTS_DIR}/verdict.json\` at ${root} (this overrides the general artifact rule above) as valid JSON: \`{"verdict": "pass" | "reject" | "inconclusive", "summary": "one or two sentences", "evidence": ["command or file reference"]}\`.`,
+      "- Use `pass` only when you directly verified the acceptance bar; `reject` when a check fails, a regression exists, or the claim doesn't hold; `inconclusive` when missing environment or ambiguity prevents verification.",
+    );
+  } else if (spec.swarm) {
+    lines.push(
+      "",
+      "# Swarm unit",
+      "",
+      `You are working on unit \`${spec.unit ?? "unit"}\` inside a parallel swarm. Stay strictly within this unit's scope so sibling units do not collide.`,
+      `- Write a short, factual handoff note to \`${ARTIFACTS_DIR}/handoff.md\` at ${root} (under 300 words): files changed or inspected, exact commands run and their results, and any open issues. This overrides the general artifact rule above so the swarm coordinator can aggregate units cleanly.`,
+    );
+  }
   return lines.filter((line, index, all) => !(line === "" && all[index - 1] === "")).join("\n");
 }
 
@@ -1458,6 +1583,7 @@ async function settle(
   outcome: Outcome,
   collected: Collected = { artifacts: [], skipped: [] },
   keep?: string,
+  usage?: UsageSummary,
 ): Promise<void> {
   const { board, claim, log } = deps;
   const mask = deps.mask ?? noMask;
@@ -1535,6 +1661,7 @@ async function settle(
     await board.reply(id, {
       text: clip(`${hiddenNote}${text}`, MAX_REPLY_CHARS),
       ...(attachments.length ? { attachments } : {}),
+      ...(usage ? { labels: { [USAGE_REPLY_LABEL]: encodeUsageLabel(usage) } } : {}),
     });
     const waits =
       outcome.kind === "blocked" &&

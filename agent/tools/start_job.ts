@@ -13,7 +13,7 @@ import {
   harnessEfforts,
   MACHINE_SIZES,
 } from "../../lib/config.ts";
-import { configuredProjects } from "../../lib/deployment.ts";
+import { configuredProjects, deployment } from "../../lib/deployment.ts";
 import { drivePath } from "../../lib/drive.ts";
 import { openPullBranch, PullRequestError, pullRequestRepo, siblingPulls } from "../../lib/github-pulls.ts";
 import { collectJobFiles } from "../../lib/job-files.ts";
@@ -58,9 +58,11 @@ export default defineDynamic(() => {
     const machine = repo.machine ? ` (machine: ${repo.machine})` : "";
     return `- ${key}: ${repo.description}${together}${own ? ` (defaults: ${own})` : ""}${machine}`;
   });
+  const dep = deployment();
+  const customModels = typeof dep === "string" ? undefined : dep.models;
   const HARNESS_LINES: Readonly<Record<Harness, string>> = {
-    claude: "claude (Claude Code: opus, sonnet, haiku)",
-    pi: `pi (Pi: OpenAI models such as ${defaultModels.pi}, its default; ${harnessEfforts.pi?.change} effort for change jobs and ${harnessEfforts.pi?.investigate} for investigations unless the user says otherwise; the harness for a request for Codex or GPT)`,
+    claude: "claude (Claude Code: opus, sonnet, haiku, claude-fable-5-2)",
+    pi: `pi (Pi: OpenAI models such as ${defaultModels.pi} and OpenAI-compatible models served on INFERENCE_BASE_URL such as deepseek/deepseek-v4.1-flash-1214; ${harnessEfforts.pi?.change} effort for change jobs and ${harnessEfforts.pi?.investigate} for investigations unless the user says otherwise; the harness for Codex, GPT, or DeepSeek requests)`,
     opencode: "opencode (any AI Gateway model ID, billed per token)",
   };
   const harnessLines = enabledHarnesses.map((harness) => HARNESS_LINES[harness]);
@@ -78,15 +80,20 @@ export default defineDynamic(() => {
       "of them, and each one it changes gets its own draft pull request. Pick the project even when the work",
       "touches only one of its repos.",
       "",
+      "Use `start_job` for single-PR changes, bug fixes, tightly coupled work, or 1-2 jobs. When an objective",
+      "splits into 3+ independent, disjoint units with a shared goal (such as migrating 6 routes or auditing",
+      "multiple modules in parallel), prefer `propose_swarm` so the user gets a pilot + interactive approval card.",
+      "",
       "Repos and projects:",
       ...repoLines,
       "",
       `Workers run ${harnessLines.join("; ")}, on the deployment's inference endpoint.`,
-      "Models billed per token (AI Gateway IDs such as deepseek/..., and vendors other than Anthropic and OpenAI) are",
-      "off. If someone asks for one, say so and offer a Claude or OpenAI model instead; don't start the job on something else.",
+      "opencode (AI Gateway models billed per token, such as openai/gpt-6-luna-fast) is off. If someone asks for",
+      "opencode or a model on a disabled harness, say so and offer a Claude, GPT, or DeepSeek model on claude/pi instead;",
+      "don't start the job on something else.",
       "",
       `Unless the user names them: change jobs run on ${describeSelection(defaultSelection.change)} (the implementer), investigate jobs on ${describeSelection(defaultSelection.investigate)} (the researcher, fast).`,
-      'Pass harness, model, or effort only when the user asked for them ("opus at max effort", "sonnet, low effort").',
+      'Pass harness, model, or effort only when the user asked for them ("opus at max effort", "sonnet, low effort", "deepseek/deepseek-v4.1-flash-1214").',
       `Each job gets its own machine: ${describeMachine(defaultMachine)} unless its repo or project above names another.`,
     ].join("\n"),
     inputSchema: z.object({
@@ -212,7 +219,14 @@ export default defineDynamic(() => {
     }),
     label: { start: ({ repo, title }) => `Start job on ${repo}: ${title}` },
     async execute(input, ctx) {
-      const selection = resolveSelection(input.repo, input.kind, input, repos);
+      const selection = resolveSelection(
+        input.repo,
+        input.kind,
+        input,
+        repos,
+        enabledHarnesses,
+        customModels,
+      );
       if (input.secrets !== "none") {
         const ring0 = ring0Client();
         if (typeof ring0 !== "string") {

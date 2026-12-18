@@ -25,9 +25,9 @@ The minute's check also does the following:
 | It finds | It does |
 |---|---|
 | A ready job with no machine | Launches one, up to `maxRunningJobs` (5) running at once across every harness. Jobs over the limit wait their turn: kept work first, then explicit `prioritize_job` bumps (`priority=top:<iso>`, newest bump first), then `start_job` priority jobs (`priority=high`, oldest first), then ordinary jobs oldest first. |
-| No room on ring0 (a create or a wake answered 429) | Asks for no more machines that minute (`machines.capacity_refused`). The jobs stay ready for the next minute, and no failed start is counted. |
+| No room on ring0 (a create or a wake answered 429) | Distinguishes cluster capacity (`resource_exhausted`, tracked per machine size so a refused `medium` still lets `small` jobs launch) from account plan limits (`concurrency_limit_exceeded`, stopping launches for that pass), records live hold banners on affected swarm cards, and counts no failed start. |
 | A ready job whose machine is hibernated | Extends the machine's deadline, wakes it, writes the worker's settings file, and starts the worker, once per wake. A machine whose kept work can't come back (ring0 answers the wake 404 or 410) is deleted, and the job starts over. Any other refusal leaves the machine and its work for the next minute. |
-| A paused or failed job whose machine is running | Hibernates it, when the job's work is kept; otherwise deletes it. A failed job's hibernated machine is deleted after 3 days. |
+| A paused or failed job whose machine is running | Hibernates it, when the job's work is kept; otherwise deletes it. Failed swarm jobs are always deleted without hibernating so they never exhaust Ring0 stored-sandbox quotas. An ordinary failed job's hibernated machine is deleted after 3 days. |
 | A second machine for one job | Deletes the later one: the earliest live machine named for a job is the job's. |
 | A machine ring0 reports as `stopped` or `error`, or one whose job is over or unknown to the board | Deletes it. |
 | A machine whose job the board can't be asked about | Leaves it as it is (`machines.job_unreadable`). Only a board that answers, and says the job is over or that it has no such job, lets a machine go. |

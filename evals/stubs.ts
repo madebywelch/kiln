@@ -97,6 +97,50 @@ export const stubsFor = (runsOn: string, machine = "small"): ToolStub[] => [
     outcome: { response: { work: "#a1b2c3d4", state: "ready", title: "Holiday launch" } },
   },
   {
+    id: "propose-swarm",
+    tool: "propose_swarm",
+    outcome: {
+      response: {
+        swarm: "#55aa11bb",
+        phase: "proposed",
+        units: 4,
+        pilotCount: 2,
+        worker: "pi deepseek/deepseek-v4.1-flash-1214/high",
+        verifier: "claude sonnet/high",
+        verify: "blind",
+        machine: "small",
+        caps: { usd: 15, unitUsd: 2.5, maxUnits: 10, maxConcurrent: 2, maxMemoryGiB: 8 },
+        cardPosted: true,
+        reportsTo: "this thread",
+        note: "Interactive approval card posted in Slack. Wait for a human to click Run pilot, Approve all, Customize, or Decline.",
+      },
+    },
+  },
+  {
+    id: "dispatch-wave",
+    tool: "dispatch_wave",
+    outcome: {
+      response: {
+        swarm: "#55aa11bb",
+        wave: 2,
+        dispatched: 2,
+        totalDispatched: 4,
+        maxUnits: 10,
+        phase: "running",
+      },
+    },
+  },
+  {
+    id: "swarm-status",
+    tool: "swarm_status",
+    outcome: { response: { swarms: [] } },
+  },
+  {
+    id: "manage-swarm",
+    tool: "manage_swarm",
+    outcome: { response: { swarm: "#55aa11bb", phase: "paused" } },
+  },
+  {
     id: "list-machines",
     tool: "list_machines",
     outcome: {

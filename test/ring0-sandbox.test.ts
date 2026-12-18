@@ -1028,4 +1028,58 @@ describe("Ring0Sandbox provider lifecycle", () => {
       SandboxTemplateNotProvisionedError,
     );
   });
+
+  it("reuses the previous ready template version when a rebuild fails with Ring0 capacity exhaustion", async () => {
+    const fake = createFakeRing0();
+    const resources = await mkdtemp(join(tmpdir(), "kiln-res-cap-"));
+    await mkdir(join(resources, "skills", "kiln"), { recursive: true });
+    await writeFile(join(resources, "skills", "kiln", "SKILL.md"), "# kiln skill\n");
+
+    let failBuilds = false;
+    const wrappedFetch: typeof fetch = async (input, init) => {
+      if (
+        failBuilds &&
+        (init?.method ?? "GET") === "POST" &&
+        String(input).includes("/templates/kiln-agent/build")
+      ) {
+        return Response.json(
+          {
+            error: "template_build_failed",
+            message:
+              'status: ResourceExhausted, message: "no compute node currently has capacity for 2 vCPU"',
+          },
+          { status: 400 },
+        );
+      }
+      return fake.fetch(input, init);
+    };
+
+    const impl = getImplementation({
+      apiKey: "ring0_test",
+      fetch: wrappedFetch,
+      retryBaseMs: 1,
+      template: {
+        slug: "kiln-agent",
+        name: "kiln agent",
+        setupScript: "apt-get install -y jq",
+      },
+    });
+
+    const first = await impl.prepare(
+      prepareCtx({
+        templateKey: () => "1".repeat(64),
+        resourcesDirectory: async () => resources,
+      }),
+    );
+    expect(first).toEqual({ snapshotId: null, templateRef: "kiln-agent@v1" });
+
+    failBuilds = true;
+    const fallback = await impl.prepare(
+      prepareCtx({
+        templateKey: () => "2".repeat(64),
+        resourcesDirectory: async () => resources,
+      }),
+    );
+    expect(fallback).toEqual({ snapshotId: null, templateRef: "kiln-agent@v1" });
+  });
 });
