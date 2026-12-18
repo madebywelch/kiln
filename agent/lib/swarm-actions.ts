@@ -449,7 +449,7 @@ async function submitCustomize(payload: Payload, user: string, deps: SwarmAction
   );
   const machine = values.machine_size?.value?.selected_option?.value as MachineSize | undefined;
   const maxConcurrent = parsePositive(
-    values.max_concurrent?.value?.selected_option?.value,
+    values.max_concurrent?.value?.value ?? values.max_concurrent?.value?.selected_option?.value,
     1,
     MAX_SWARM_CONCURRENT,
   );
@@ -457,6 +457,8 @@ async function submitCustomize(payload: Payload, user: string, deps: SwarmAction
   const unitUsd = parsePositive(values.unit_usd?.value?.value, 0.25, 100);
   const pilotCount = parsePositive(values.pilot_count?.value?.value, 1, Math.max(1, current.totalUnits));
 
+  if (maxConcurrent === undefined)
+    errors.max_concurrent = `Enter a whole number between 1 and ${MAX_SWARM_CONCURRENT}.`;
   if (usd === undefined) errors.budget_usd = "Enter a budget between $0.50 and $500.";
   if (unitUsd === undefined) errors.unit_usd = "Enter a per-unit cap between $0.25 and $100.";
   if (pilotCount === undefined)

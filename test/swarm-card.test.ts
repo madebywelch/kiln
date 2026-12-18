@@ -259,7 +259,7 @@ describe("Swarm Slack interactivity handler", () => {
             verify_mode: { value: { selected_option: { value: "blind" } } },
             verifier_model: { value: { selected_option: { value: "claude:sonnet" } } },
             machine_size: { value: { selected_option: { value: "small" } } },
-            max_concurrent: { value: { selected_option: { value: "3" } } },
+            max_concurrent: { value: { value: "3" } },
             budget_usd: { value: { value: "25" } },
             unit_usd: { value: { value: "3" } },
             pilot_count: { value: { value: "2" } },
@@ -391,7 +391,7 @@ describe("Swarm Slack interactivity handler", () => {
     expect(await showSwarmCard(cardDeps, root)).toBe("updated");
     const firstUpdate = String(slackCalls.at(-1)?.body.blocks ?? "");
     expect(firstUpdate).toContain("0/4 done · 1 working · 1 starting · 2 queued");
-    expect(firstUpdate).toContain("8/8 GiB · 2/2 VMs");
+    expect(firstUpdate).toContain("2 active VMs (8 GiB)");
     expect(firstUpdate).toContain("*Working*");
     expect(firstUpdate).toContain("*Starting VM…*");
     expect(firstUpdate).toContain("Queued");

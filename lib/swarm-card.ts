@@ -510,7 +510,7 @@ export function renderSwarmCard(swarm: SwarmView, children?: readonly MessageVie
         },
         {
           type: "mrkdwn",
-          text: `*Budget & Scale*\n${swarm.totalUnits} units (pilot ${swarm.pilotCount}) · $${swarm.caps.usd} cap ($${swarm.caps.unitUsd}/unit) · ${swarm.caps.maxConcurrent} parallel`,
+          text: `*Budget & Scale*\n${swarm.totalUnits} units (pilot ${swarm.pilotCount}) · $${swarm.caps.usd} cap ($${swarm.caps.unitUsd}/unit) · ${swarm.caps.maxConcurrent >= swarm.totalUnits ? "all parallel" : `max ${swarm.caps.maxConcurrent} parallel`}`,
         },
       ],
     });
@@ -534,6 +534,10 @@ export function renderSwarmCard(swarm: SwarmView, children?: readonly MessageVie
       swarm.verify === "blind"
         ? `${swarm.counts.verifiedPass} pass · ${swarm.counts.verifiedReject} reject · ${swarm.counts.verifiedInconclusive} inconclusive`
         : `${live.completed} done · ${live.failed} failed`;
+    const vmCapText =
+      swarm.caps.maxConcurrent >= MAX_SWARM_CONCURRENT
+        ? `${live.activeVms} active ${live.activeVms === 1 ? "VM" : "VMs"} (${live.activeGiB} GiB)`
+        : `${live.activeVms}/${swarm.caps.maxConcurrent} VMs · ${live.activeGiB}/${swarm.caps.maxMemoryGiB} GiB`;
     blocks.push({
       type: "section",
       fields: [
@@ -543,7 +547,7 @@ export function renderSwarmCard(swarm: SwarmView, children?: readonly MessageVie
         },
         {
           type: "mrkdwn",
-          text: `*Spend & Capacity*\n$${swarm.spentUsd.toFixed(2)} / $${swarm.caps.usd.toFixed(2)} · ${live.activeGiB}/${swarm.caps.maxMemoryGiB} GiB · ${live.activeVms}/${swarm.caps.maxConcurrent} VMs`,
+          text: `*Spend & Capacity*\n$${swarm.spentUsd.toFixed(2)} / $${swarm.caps.usd.toFixed(2)} · ${vmCapText}`,
         },
         {
           type: "mrkdwn",
@@ -664,12 +668,6 @@ export function customizeSwarmModal(
   const machineOptions = MACHINE_SIZES.map((size) => toOption(size, describeMachine(size)));
   const initialMachine = machineOptions.find((opt) => opt.value === swarm.machine) ?? machineOptions[0];
 
-  const concurrentOptions = Array.from({ length: MAX_SWARM_CONCURRENT }, (_, i) =>
-    toOption(String(i + 1), `${i + 1} concurrent ${i === 0 ? "VM" : "VMs"}`),
-  );
-  const initialConcurrent =
-    concurrentOptions.find((opt) => opt.value === String(swarm.caps.maxConcurrent)) ?? concurrentOptions[0];
-
   return {
     type: "modal",
     callback_id: SWARM_CUSTOMIZE_CALLBACK_ID,
@@ -726,12 +724,11 @@ export function customizeSwarmModal(
       {
         type: "input",
         block_id: "max_concurrent",
-        label: { type: "plain_text", text: "Max parallel VMs" },
+        label: { type: "plain_text", text: `Max parallel VMs (1-${MAX_SWARM_CONCURRENT})` },
         element: {
-          type: "static_select",
+          type: "plain_text_input",
           action_id: "value",
-          options: concurrentOptions,
-          ...(initialConcurrent ? { initial_option: initialConcurrent } : {}),
+          initial_value: String(swarm.caps.maxConcurrent),
         },
       },
       {
@@ -879,7 +876,7 @@ export function swarmDetailsModal(
         },
         {
           type: "mrkdwn",
-          text: `*Spend & VMs*\n$${swarm.spentUsd.toFixed(2)} / $${swarm.caps.usd.toFixed(2)} · ${live.activeVms}/${swarm.caps.maxConcurrent} VMs (${live.activeGiB}/${swarm.caps.maxMemoryGiB} GiB)`,
+          text: `*Spend & VMs*\n$${swarm.spentUsd.toFixed(2)} / $${swarm.caps.usd.toFixed(2)} · ${swarm.caps.maxConcurrent >= MAX_SWARM_CONCURRENT ? `${live.activeVms} active ${live.activeVms === 1 ? "VM" : "VMs"} (${live.activeGiB} GiB)` : `${live.activeVms}/${swarm.caps.maxConcurrent} VMs (${live.activeGiB}/${swarm.caps.maxMemoryGiB} GiB)`}`,
         },
         {
           type: "mrkdwn",

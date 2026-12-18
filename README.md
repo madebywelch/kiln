@@ -155,7 +155,7 @@ pnpm eval         # the agent's real model on scripted conversations, on the inf
 - Board is experimental; its API and limits may change.
 - A job's result reaches Slack within a minute of settling.
 - A job waits about 95 seconds for a fresh machine before it starts, while its start script installs the tools and CLIs kiln pins. A Pi job also installs the Pi release kiln pins, unless the image carries it.
-- Five jobs run at a time, Claude and Pi together (`maxRunningJobs`). OpenCode is off (`enabledHarnesses`).
+- Up to 50 jobs run in parallel across Claude and Pi (`maxRunningJobs`), bounded by Ring0 capacity and swarm budget caps. OpenCode is off (`enabledHarnesses`).
 - A job's model never changes after it starts.
 - Reactions on the agent's messages don't reach it.
 - One repo or project per job. A project's repos are cloned side by side; each one the job changes gets its own draft PR.

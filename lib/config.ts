@@ -92,8 +92,12 @@ export type PromptCacheTtl = (typeof PROMPT_CACHE_TTLS)[number];
  */
 export const defaultPromptCacheTtl: PromptCacheTtl = "5m";
 
-/** Jobs that may run at once across every harness, each on its own ring0 microVM. */
-export const maxRunningJobs = 5;
+/**
+ * Upper safety ceiling on concurrent job microVMs across every harness. Ring0's own cluster/plan
+ * capacity and each swarm's USD budget cap govern real parallelism, so this stays high enough that
+ * normal swarms launch every unit in parallel instead of throttling artificially.
+ */
+export const maxRunningJobs = 50;
 
 /** Days a failed job's hibernated machine is kept, with its work, for retry_job to continue from. */
 export const keptMachineDays = 3;

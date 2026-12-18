@@ -659,4 +659,43 @@ describe("Ring0 resilience: capacity vs plan_limit, size fallback, and no failed
     }
     expect(rawMeta.phase).toBe("running");
   });
+
+  it("launches all units of a multi-unit swarm in parallel by default via probe-first bursts", async () => {
+    const proposed = await createSwarmProposal(team, memDrive, {
+      repo: "web",
+      kind: "change",
+      title: "Full parallel 6-unit fan-out",
+      goal: "Launch all 6 units in one pass with no artificial 2-VM throttle",
+      units: units(6),
+      verify: "off",
+      origin,
+    });
+    expect(proposed.swarm.caps.maxConcurrent).toBeGreaterThanOrEqual(6);
+    expect(proposed.swarm.caps.usd).toBeGreaterThanOrEqual(6 * proposed.swarm.caps.unitUsd);
+    await approveSwarm(team, memDrive, proposed.swarm.id, "full", "U1");
+
+    let activeCreates = 0;
+    let maxConcurrentCreates = 0;
+    const trackingFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if ((init?.method ?? "GET") === "POST" && url.endsWith("/sandboxes")) {
+        activeCreates++;
+        maxConcurrentCreates = Math.max(maxConcurrentCreates, activeCreates);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        try {
+          return await fake.fetch(input, init);
+        } finally {
+          activeCreates--;
+        }
+      }
+      return fake.fetch(input, init);
+    };
+
+    const res = await reconcileMachines(machineDeps(trackingFetch));
+    expect(res.launched).toHaveLength(6);
+    expect(res.waiting).toEqual([]);
+    expect(fake.machines).toHaveLength(6);
+    /* Unit 1 probed alone, then units 2-6 launched concurrently in parallel */
+    expect(maxConcurrentCreates).toBe(5);
+  });
 });

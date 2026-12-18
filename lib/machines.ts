@@ -1491,32 +1491,87 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
   const liveInfos = live.map(liveJobInfo);
   const swarmCache = new Map<string, SwarmView>();
   const refusedSizes = new Set<MachineSize>();
+  const probedSizes = new Set<MachineSize>();
+  const admittedOrdinary = new Set<string>();
+  let liveCount = live.length;
   let planLimitHit = false;
   let capacityRetryAfterSecs: number | undefined;
   const heldSwarms = new Set<string>();
   const launchedSwarms = new Set<string>();
 
-  for (const job of ready) {
-    const spec = decodeJob(job);
-    const size: MachineSize = spec.machine ?? defaultMachine;
-    const sizeBlocked = refusedSizes.has(size) || (size === "medium" && refusedSizes.has("small"));
-    const ordinaryWaiting = ordinaryReady.some(
-      (candidate) => !result.launched.includes(candidate.id) && !result.resumed.includes(candidate.id),
-    );
-    const swarmSlotCap =
-      spec.swarm && ordinaryWaiting && maxRunningJobs > 1 ? maxRunningJobs - 1 : maxRunningJobs;
-    const liveSwarmCount = liveInfos.filter((item) => Boolean(item.swarmId)).length;
+  type LiveInfo = { swarmId?: string; size: MachineSize; unitUsd?: number };
+  interface AdmittedLaunch {
+    readonly job: MessageView;
+    readonly spec: JobSpec;
+    readonly size: MachineSize;
+    readonly hibernated: Machine | undefined;
+    readonly info: LiveInfo;
+  }
+  type LaunchOutcome =
+    | { readonly kind: "resumed" }
+    | { readonly kind: "resume_gone" }
+    | { readonly kind: "launched"; readonly machine: Machine }
+    | { readonly kind: "failed" }
+    | { readonly kind: "deferred" }
+    | { readonly kind: "error"; readonly error: unknown };
+
+  /*
+   * Probe-first parallel fan-out: the first admitted launch of each machine size runs alone as a canary
+   * so a Ring0 capacity/plan-limit refusal stops that size after 1 request. Once a size succeeds in this
+   * pass, remaining admitted jobs launch concurrently in bursts so multi-unit swarms boot in seconds.
+   */
+  const LAUNCH_BURST_SIZE = 8;
+
+  const executeAdmitted = async (item: AdmittedLaunch): Promise<LaunchOutcome> => {
     try {
+      if (item.hibernated && typeof config !== "string") {
+        try {
+          await resumeMachine(deps, config, item.hibernated, item.job);
+          return { kind: "resumed" };
+        } catch (error) {
+          if (!(error instanceof Ring0Error && WORK_GONE_STATUS.has(error.status))) throw error;
+          log("machines.resume_failed", {
+            job: item.job.id,
+            machine: item.hibernated.id,
+            error: String(error),
+          });
+          await ring0.destroySandbox(item.hibernated.id).catch(() => {});
+          await team.label(item.job.id, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL, RESUMED_AT_LABEL] });
+          return { kind: "resume_gone" };
+        }
+      }
+      const { machine, failed } = await launchMachine(deps, item.job);
+      if (machine) return { kind: "launched", machine };
+      if (failed) return { kind: "failed" };
+      return { kind: "deferred" };
+    } catch (error) {
+      return { kind: "error", error };
+    }
+  };
+
+  for (let idx = 0; idx < ready.length; ) {
+    const burst: AdmittedLaunch[] = [];
+    while (idx < ready.length && burst.length < LAUNCH_BURST_SIZE) {
+      const job = ready[idx];
+      if (!job) break;
+      const spec = decodeJob(job);
+      const size: MachineSize = spec.machine ?? defaultMachine;
+      const sizeBlocked = refusedSizes.has(size) || (size === "medium" && refusedSizes.has("small"));
+      const ordinaryWaiting = ordinaryReady.some((candidate) => !admittedOrdinary.has(candidate.id));
+      const swarmSlotCap =
+        spec.swarm && ordinaryWaiting && maxRunningJobs > 1 ? maxRunningJobs - 1 : maxRunningJobs;
+      const liveSwarmCount = liveInfos.filter((item) => Boolean(item.swarmId)).length;
       if (
         planLimitHit ||
         sizeBlocked ||
         tokenHeld ||
         (spec.harness === "claude" && inferenceHeld) ||
-        live.length >= maxRunningJobs ||
+        liveCount >= maxRunningJobs ||
         (spec.swarm && liveSwarmCount >= swarmSlotCap)
       ) {
         if (spec.swarm && (planLimitHit || sizeBlocked)) heldSwarms.add(spec.swarm);
         result.waiting.push(job.id);
+        idx++;
         continue;
       }
       if (spec.swarm) {
@@ -1529,71 +1584,84 @@ export async function reconcileMachines(deps: MachineDeps): Promise<ReconcileRes
           });
           if (decision.parked) await deps.onSwarmParked?.(spec.swarm).catch(() => {});
           result.waiting.push(job.id);
+          idx++;
           continue;
         }
       }
-      const hibernated = kept.get(job.id);
-      if (hibernated && typeof config !== "string") {
-        try {
-          await resumeMachine(deps, config, hibernated, job);
-          live.push(hibernated);
-          liveInfos.push({
-            ...(spec.swarm ? { swarmId: spec.swarm } : {}),
-            size,
-            ...(spec.unitUsd !== undefined ? { unitUsd: spec.unitUsd } : {}),
-          });
-          if (spec.swarm) launchedSwarms.add(spec.swarm);
-          result.resumed.push(job.id);
-        } catch (error) {
-          if (!(error instanceof Ring0Error && WORK_GONE_STATUS.has(error.status))) throw error;
-          log("machines.resume_failed", { job: job.id, machine: hibernated.id, error: String(error) });
-          await ring0.destroySandbox(hibernated.id).catch(() => {});
-          await team.label(job.id, { unset: [RESUME_LABEL, KEPT_UNTIL_LABEL, RESUMED_AT_LABEL] });
-          result.waiting.push(job.id);
-        }
-        continue;
-      }
-      const { machine, failed } = await launchMachine(deps, job);
-      if (machine) {
-        live.push(machine);
-        liveInfos.push({
-          ...(spec.swarm ? { swarmId: spec.swarm } : {}),
-          size,
-          ...(spec.unitUsd !== undefined ? { unitUsd: spec.unitUsd } : {}),
-        });
-        if (spec.swarm) launchedSwarms.add(spec.swarm);
-        result.launched.push(job.id);
-      } else if (failed) result.failed.push(job.id);
-      else result.waiting.push(job.id);
-    } catch (error) {
-      if (isPlanLimitRefusal(error)) {
-        planLimitHit = true;
-        const retrySecs = error instanceof Ring0Error ? (error.retryAfterSecs ?? 60) : 60;
-        capacityRetryAfterSecs = Math.max(capacityRetryAfterSecs ?? 0, retrySecs);
-        if (spec.swarm) heldSwarms.add(spec.swarm);
-        log("machines.plan_limit_hit", {
-          job: job.id,
-          size,
-          code: error instanceof Ring0Error ? error.code : undefined,
-          retryAfterSecs: retrySecs,
-          error: String(error),
-        });
-      } else if (isCapacityRefusal(error)) {
-        refusedSizes.add(size);
-        const retrySecs = error instanceof Ring0Error ? (error.retryAfterSecs ?? 60) : 60;
-        capacityRetryAfterSecs = Math.max(capacityRetryAfterSecs ?? 0, retrySecs);
-        if (spec.swarm) heldSwarms.add(spec.swarm);
-        log("machines.capacity_refused", {
-          job: job.id,
-          size,
-          code: error instanceof Ring0Error ? error.code : undefined,
-          retryAfterSecs: retrySecs,
-          error: String(error),
-        });
+      const needsProbe = !probedSizes.has(size);
+      if (needsProbe && burst.length > 0) break;
+      const info: LiveInfo = {
+        ...(spec.swarm ? { swarmId: spec.swarm } : {}),
+        size,
+        ...(spec.unitUsd !== undefined ? { unitUsd: spec.unitUsd } : {}),
+      };
+      liveCount++;
+      liveInfos.push(info);
+      if (!spec.swarm) admittedOrdinary.add(job.id);
+      burst.push({ job, spec, size, hibernated: kept.get(job.id), info });
+      idx++;
+      if (needsProbe) break;
+    }
+
+    if (burst.length === 0) continue;
+    const outcomes = await Promise.all(burst.map(executeAdmitted));
+    for (let b = 0; b < burst.length; b++) {
+      const item = burst[b];
+      const outcome = outcomes[b];
+      if (!item || !outcome) continue;
+      const releaseSlot = () => {
+        liveCount = Math.max(0, liveCount - 1);
+        const pos = liveInfos.indexOf(item.info);
+        if (pos >= 0) liveInfos.splice(pos, 1);
+      };
+      if (outcome.kind === "resumed") {
+        probedSizes.add(item.size);
+        if (item.hibernated) live.push(item.hibernated);
+        if (item.spec.swarm) launchedSwarms.add(item.spec.swarm);
+        result.resumed.push(item.job.id);
+      } else if (outcome.kind === "launched") {
+        probedSizes.add(item.size);
+        live.push(outcome.machine);
+        if (item.spec.swarm) launchedSwarms.add(item.spec.swarm);
+        result.launched.push(item.job.id);
+      } else if (outcome.kind === "failed") {
+        releaseSlot();
+        result.failed.push(item.job.id);
+      } else if (outcome.kind === "resume_gone" || outcome.kind === "deferred") {
+        releaseSlot();
+        result.waiting.push(item.job.id);
       } else {
-        log("machines.launch_failed", { job: job.id, error: String(error) });
+        releaseSlot();
+        const { error } = outcome;
+        if (isPlanLimitRefusal(error)) {
+          planLimitHit = true;
+          const retrySecs = error instanceof Ring0Error ? (error.retryAfterSecs ?? 60) : 60;
+          capacityRetryAfterSecs = Math.max(capacityRetryAfterSecs ?? 0, retrySecs);
+          if (item.spec.swarm) heldSwarms.add(item.spec.swarm);
+          log("machines.plan_limit_hit", {
+            job: item.job.id,
+            size: item.size,
+            code: error instanceof Ring0Error ? error.code : undefined,
+            retryAfterSecs: retrySecs,
+            error: String(error),
+          });
+        } else if (isCapacityRefusal(error)) {
+          refusedSizes.add(item.size);
+          const retrySecs = error instanceof Ring0Error ? (error.retryAfterSecs ?? 60) : 60;
+          capacityRetryAfterSecs = Math.max(capacityRetryAfterSecs ?? 0, retrySecs);
+          if (item.spec.swarm) heldSwarms.add(item.spec.swarm);
+          log("machines.capacity_refused", {
+            job: item.job.id,
+            size: item.size,
+            code: error instanceof Ring0Error ? error.code : undefined,
+            retryAfterSecs: retrySecs,
+            error: String(error),
+          });
+        } else {
+          log("machines.launch_failed", { job: item.job.id, error: String(error) });
+        }
+        result.waiting.push(item.job.id);
       }
-      result.waiting.push(job.id);
     }
   }
 

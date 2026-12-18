@@ -73,8 +73,8 @@ export const MAX_SWARM_TITLE_CHARS = 120;
 export const MAX_SWARM_GOAL_CHARS = 3_000;
 export const MAX_SWARM_TEXT_CHARS = 10_000;
 export const MAX_SWARM_UNITS = 50;
-export const MAX_SWARM_CONCURRENT = maxRunningJobs;
-export const DEFAULT_SWARM_CONCURRENT = 2;
+export const MAX_SWARM_CONCURRENT = Math.max(MAX_SWARM_UNITS, maxRunningJobs);
+export const DEFAULT_SWARM_CONCURRENT = MAX_SWARM_CONCURRENT;
 export const DEFAULT_SWARM_UNIT_USD = 2.5;
 export const DEFAULT_SWARM_MAX_USD = 20;
 export const SWARM_DIGEST_INTERVAL_MS = 5 * 60_000;
@@ -337,7 +337,7 @@ export function validateUnits(
   return out;
 }
 
-/** Computes safe, Ring0-friendly default caps for a new swarm proposal. */
+/** Computes defaults for a new swarm proposal: all units in parallel unless explicitly capped. */
 export function defaultSwarmCaps(
   unitCount: number,
   machine: MachineSize,
@@ -364,8 +364,8 @@ export function defaultSwarmCaps(
     perVmGiB,
     Math.round(positiveNumber(overrides.maxMemoryGiB, defaultGiB, perVmGiB, MAX_SWARM_CONCURRENT * 8)),
   );
-  const suggestedUsd = Math.min(50, Math.max(5, Math.ceil(unitCount * unitUsd * 1.25)));
-  const usd = positiveNumber(overrides.usd, Math.min(DEFAULT_SWARM_MAX_USD, suggestedUsd), 0.5, 500);
+  const suggestedUsd = Math.min(250, Math.max(DEFAULT_SWARM_MAX_USD, Math.ceil(unitCount * unitUsd * 1.25)));
+  const usd = positiveNumber(overrides.usd, suggestedUsd, 0.5, 500);
   return { usd, unitUsd, maxUnits, maxConcurrent, maxMemoryGiB };
 }
 
@@ -723,7 +723,14 @@ export async function customizeSwarm(
       patch.pilotCount !== undefined
         ? Math.min(Math.max(1, current.totalUnits), Math.max(1, Math.round(patch.pilotCount)))
         : current.pilotCount;
-    const caps = defaultSwarmCaps(current.totalUnits, machine, { ...current.caps, ...patch.caps });
+    const baseCaps: Partial<SwarmCaps> = { ...current.caps, ...patch.caps };
+    const nextConcurrent = baseCaps.maxConcurrent ?? current.caps.maxConcurrent;
+    const neededGiB = nextConcurrent * machineSizes[machine].memoryGiB;
+    const capsPatch: Partial<SwarmCaps> =
+      patch.caps?.maxMemoryGiB === undefined && neededGiB > (baseCaps.maxMemoryGiB ?? 0)
+        ? { ...baseCaps, maxMemoryGiB: Math.min(MAX_SWARM_CONCURRENT * 8, neededGiB) }
+        : baseCaps;
+    const caps = defaultSwarmCaps(current.totalUnits, machine, capsPatch);
     const allowedModels = buildAllowedModels(worker, verifier, plan?.units ?? []);
     return {
       meta: {
@@ -1053,7 +1060,14 @@ export async function raiseSwarmCaps(
     if (current.phase === "completed" || current.phase === "canceled") {
       throw new SwarmError(`swarm #${current.ref} is already ${current.phase}`);
     }
-    const caps = defaultSwarmCaps(current.totalUnits, current.machine, { ...current.caps, ...patch });
+    const baseCaps: Partial<SwarmCaps> = { ...current.caps, ...patch };
+    const neededGiB =
+      patch.maxConcurrent !== undefined ? patch.maxConcurrent * machineSizes[current.machine].memoryGiB : 0;
+    const capsPatch: Partial<SwarmCaps> =
+      patch.maxMemoryGiB === undefined && neededGiB > (baseCaps.maxMemoryGiB ?? 0)
+        ? { ...baseCaps, maxMemoryGiB: Math.min(MAX_SWARM_CONCURRENT * 8, neededGiB) }
+        : baseCaps;
+    const caps = defaultSwarmCaps(current.totalUnits, current.machine, capsPatch);
     const unpark = current.phase === "parked" || current.phase === "paused";
     const nextPhase: SwarmPhase = unpark ? (current.pausedFrom ?? "running") : current.phase;
     return {

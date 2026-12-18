@@ -16,7 +16,6 @@ import { defaultSwarmVerifier, defaultSwarmWorker } from "../../lib/models.ts";
 import { JOB_SECRETS, secretNames } from "../../lib/secrets.ts";
 import {
   createSwarmProposal,
-  DEFAULT_SWARM_CONCURRENT,
   DEFAULT_SWARM_UNIT_USD,
   MAX_SWARM_CONCURRENT,
   MAX_SWARM_GOAL_CHARS,
@@ -91,7 +90,7 @@ export default defineDynamic(() => {
       "Defaults:",
       "- Workers default to a cheap, fast model (`deepseek/deepseek-v4.1-flash-1214` on `pi`), unless you or the user pick another.",
       "- Verification defaults to `blind`: a separate model family (e.g. `sonnet` on `claude`) independently verifies completed units without seeing the worker's narrative and writes a structured verdict.",
-      "- Proposals with 4+ units default to a 2-unit pilot before expanding, `small` (2 vCPU, 4 GiB) machines, and conservative Ring0-friendly concurrency (2 parallel VMs).",
+      "- Proposals with 4+ units default to a 2-unit pilot before expanding, `small` (2 vCPU, 4 GiB) machines, and all approved units launching in parallel (no artificial 2-VM throttle).",
       "- After calling `propose_swarm`, the interactive card is already posted in Slack — reply concisely in 1-2 sentences explaining why a swarm fits and pointing to the card buttons instead of repeating the whole plan.",
       "",
       "Repos and projects:",
@@ -164,7 +163,9 @@ export default defineDynamic(() => {
         .min(1)
         .max(MAX_SWARM_CONCURRENT)
         .optional()
-        .describe(`Max parallel VMs (default ${DEFAULT_SWARM_CONCURRENT}; Ring0 inventory is limited).`),
+        .describe(
+          "Optional cap on parallel VMs. Leave unset so all approved units launch in parallel (Ring0 capacity and budget caps govern scaling); only set if the user asks to throttle parallelism.",
+        ),
       work: z.string().optional().describe("Optional durable work item reference (e.g. #a1b2c3d4) to link."),
       channel_id: z.string().optional(),
       thread_ts: z.string().optional(),
