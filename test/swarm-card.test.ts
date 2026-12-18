@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import type { Board } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleSwarmAction, type SwarmActionDeps } from "../agent/lib/swarm-actions.ts";
+import { decodeJob } from "../lib/jobs.ts";
 import { LAUNCHES_LABEL } from "../lib/machines.ts";
 import {
   customizeSwarmModal,
@@ -30,6 +31,7 @@ import {
   listSwarmJobs,
   parkSwarm,
   readSwarm,
+  recordSwarmJobSettled,
   type SwarmDrive,
   type SwarmUnitSpec,
 } from "../lib/swarms.ts";
@@ -390,22 +392,68 @@ describe("Swarm Slack interactivity handler", () => {
     const root = (await team.thread(swarm.id, { limit: 1 })).message;
     expect(await showSwarmCard(cardDeps, root)).toBe("updated");
     const firstUpdate = String(slackCalls.at(-1)?.body.blocks ?? "");
-    expect(firstUpdate).toContain("0/4 done · 1 working · 1 starting · 2 queued");
+    expect(firstUpdate).toContain("0/4 units* · 1 working · 1 starting · 2 queued");
     expect(firstUpdate).toContain("2 active VMs (8 GiB)");
     expect(firstUpdate).toContain("*Working*");
     expect(firstUpdate).toContain("*Starting VM…*");
     expect(firstUpdate).toContain("Queued");
-    expect(firstUpdate).toContain("`u1`");
-    expect(firstUpdate).toContain("`u2`");
-    expect(firstUpdate).toContain("`u3`");
+    expect(firstUpdate).toContain("*u1*");
+    expect(firstUpdate).toContain("*u2*");
+    expect(firstUpdate).toContain("*u3*");
+    /* Every unit sits on its own line (newlines preserved) with zero ugly backtick pills */
+    const firstBlocks = JSON.parse(firstUpdate) as { type?: string; text?: { text?: string } }[];
+    const unitsSection = firstBlocks.find((b) => b.type === "section" && b.text?.text?.includes("*u1*"));
+    expect(unitsSection?.text?.text?.split("\n")).toHaveLength(4);
+    expect(firstUpdate).not.toContain("`");
 
-    /* Completing unit 2 with a PR updates the card with a clickable PR link */
+    /* Completing unit 2 with a PR updates the card with a compact clickable #42 PR link */
     await claim2.complete("Opened https://github.com/acme/web/pull/42");
     const rootAfter = (await team.thread(swarm.id, { limit: 1 })).message;
     expect(await showSwarmCard(cardDeps, rootAfter)).toBe("updated");
     const secondUpdate = String(slackCalls.at(-1)?.body.blocks ?? "");
-    expect(secondUpdate).toContain("1/4 done · 1 starting · 2 queued");
-    expect(secondUpdate).toContain("<https://github.com/acme/web/pull/42|PR acme/web#42>");
+    expect(secondUpdate).toContain("1/4 units* · 1 starting · 2 queued");
+    expect(secondUpdate).toContain("<https://github.com/acme/web/pull/42|#42>");
+
+    /* Settling unit 2 spawns a blind verifier u2:verify, which merges onto u2's row instead of inflating 1/4 to 1/5 */
+    const settled = await recordSwarmJobSettled(team, memDrive, {
+      job: (await team.thread(job2.id, { limit: 1 })).message,
+      spec: decodeJob(job2),
+      state: "completed",
+      result: "Opened https://github.com/acme/web/pull/42",
+      reason: null,
+      epoch: 1,
+    });
+    const verifierJob = settled?.verifierJob;
+    if (!verifierJob) throw new Error("expected blind verifier job");
+    const vClaim = await team.tasks.claim(verifierJob.id, { lease: 300 });
+    const rootVerifying = (await team.thread(swarm.id, { limit: 1 })).message;
+    expect(await showSwarmCard(cardDeps, rootVerifying)).toBe("updated");
+    const verifyingUpdate = String(slackCalls.at(-1)?.body.blocks ?? "");
+    expect(verifyingUpdate).toContain("1/4 units* · 1 starting · 1 verifying · 2 queued");
+    expect(verifyingUpdate).toContain("*u2* — <https://github.com/acme/web/pull/42|#42> · *Verifying…*");
+    expect(verifyingUpdate).not.toContain("u2:verify");
+
+    /* Once verifier settles with verdict=pass, u2 shows Verified pass right on its row */
+    await vClaim.complete("Looks solid");
+    await recordSwarmJobSettled(team, memDrive, {
+      job: (await team.thread(verifierJob.id, { limit: 1 })).message,
+      spec: decodeJob(verifierJob),
+      state: "completed",
+      result: "Looks solid",
+      reason: null,
+      epoch: 1,
+      artifacts: [
+        {
+          name: "verdict.json",
+          bytes: new TextEncoder().encode(JSON.stringify({ verdict: "pass", summary: "All checks pass" })),
+        },
+      ],
+    });
+    const rootVerified = (await team.thread(swarm.id, { limit: 1 })).message;
+    expect(await showSwarmCard(cardDeps, rootVerified)).toBe("updated");
+    const verifiedUpdate = String(slackCalls.at(-1)?.body.blocks ?? "");
+    expect(verifiedUpdate).toContain("*u2* — <https://github.com/acme/web/pull/42|#42> · Verified pass");
+    expect(verifiedUpdate).toContain("1 pass");
   });
 
   it("acks Approve immediately and falls back to ephemeral notice if trigger_id expires during a slow probe", async () => {

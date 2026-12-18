@@ -105,11 +105,41 @@ const PHASE_BADGE: Readonly<Record<SwarmPhase, string>> = {
   canceled: "Canceled",
 };
 
-/** Draws a compact 8-segment ASCII progress bar for Slack mrkdwn. */
+/** Draws a clean neutral progress bar (no backticks, so Slack never renders a pink code pill). */
 function progressBar(done: number, total: number): string {
+  const segments = Math.min(8, Math.max(4, total));
   const safeTotal = Math.max(1, total);
-  const filled = Math.min(8, Math.max(0, Math.round((done / safeTotal) * 8)));
-  return `${"█".repeat(filled)}${"░".repeat(8 - filled)}`;
+  const filled = Math.min(segments, Math.max(0, Math.round((done / safeTotal) * segments)));
+  return `${"▰".repeat(filled)}${"▱".repeat(segments - filled)}`;
+}
+
+/** Shortens a model ID for compact card metadata (e.g. `deepseek/deepseek-v4.1-flash-1214` -> `deepseek-v4.1-flash-1214`). */
+const shortModel = (model: string | undefined, fallback: string): string => {
+  const raw = model ?? fallback;
+  const slash = raw.indexOf("/");
+  return slash > 0 && slash < raw.length - 1 ? raw.slice(slash + 1) : raw;
+};
+
+/** Formats a PR key like `owner/repo#1522` as a compact clickable `#1522` link. */
+function formatPrLink(pr: string | undefined, prUrl: string | undefined): string | undefined {
+  if (!pr) return undefined;
+  const hash = pr.lastIndexOf("#");
+  const label = hash >= 0 ? pr.slice(hash) : pr;
+  return prUrl ? `<${prUrl}|${escapeMrkdwn(label)}>` : escapeMrkdwn(label);
+}
+
+/** Joins newline-separated lines up to `max` chars without collapsing newlines into spaces. */
+function clipLines(lines: readonly string[], max: number): string {
+  let out = "";
+  for (const line of lines) {
+    const next = out ? `${out}\n${line}` : line;
+    if (next.length > max) {
+      if (!out) return `${line.slice(0, Math.max(1, max - 1))}…`;
+      break;
+    }
+    out = next;
+  }
+  return out;
 }
 
 const slackTime = (iso: string): string => {
@@ -262,9 +292,29 @@ export interface LiveSwarmUnitRow {
   readonly detail?: string | undefined;
 }
 
+export interface MergedSwarmUnit {
+  readonly key: string;
+  readonly worker?: LiveSwarmUnitRow | undefined;
+  readonly verifier?: LiveSwarmUnitRow | undefined;
+  readonly icon: string;
+  readonly statusText: string;
+  readonly sortRank: number;
+  readonly pr?: string | undefined;
+  readonly prUrl?: string | undefined;
+  readonly verdict?: SwarmVerdictValue | undefined;
+  readonly verdictSummary?: string | undefined;
+  readonly usd?: number | undefined;
+  readonly tokens?: string | undefined;
+  readonly detail?: string | undefined;
+}
+
 interface LiveSwarmSummary {
+  readonly totalUnits: number;
+  readonly doneUnits: number;
   readonly working: number;
   readonly starting: number;
+  readonly verifying: number;
+  readonly verifyQueued: number;
   readonly queued: number;
   readonly blocked: number;
   readonly completed: number;
@@ -273,6 +323,7 @@ interface LiveSwarmSummary {
   readonly activeVms: number;
   readonly activeGiB: number;
   readonly rows: readonly LiveSwarmUnitRow[];
+  readonly merged: readonly MergedSwarmUnit[];
 }
 
 const shortTokens = (count: number): string =>
@@ -282,7 +333,10 @@ const shortTokens = (count: number): string =>
       ? `${Math.round(count / 1_000)}k`
       : String(count);
 
-/** Derives live per-unit statuses and counts directly from Board child tasks and optional Drive ledger. */
+const parentUnitKey = (unit: string, role: SwarmRole): string =>
+  role === "verifier" && unit.endsWith(":verify") ? unit.slice(0, -":verify".length) : unit;
+
+/** Derives live per-job statuses directly from Board child tasks and optional Drive ledger. */
 export function liveSwarmUnitRows(
   swarm: SwarmView,
   children: readonly MessageView[],
@@ -317,7 +371,11 @@ export function liveSwarmUnitRows(
       : pr && /^([^#\s]+)#(\d+)$/.test(pr)
         ? `https://github.com/${pr.replace("#", "/pull/")}`
         : undefined;
-    const verdict = entry?.verdict?.verdict ?? recent?.verdict;
+    const parent = parentUnitKey(unit, role);
+    const verdict =
+      entry?.verdict?.verdict ??
+      recent?.verdict ??
+      (role === "verifier" ? swarm.unitVerdicts?.[parent] : undefined);
     const verdictSummary = entry?.verdict?.summary;
     const usd = entry?.estimatedUsd ?? recent?.usd;
     const tokens =
@@ -331,7 +389,7 @@ export function liveSwarmUnitRows(
     let detail: string | undefined;
 
     if (state === "claimed") {
-      statusLabel = role === "verifier" ? "*Verifying*" : "*Working*";
+      statusLabel = role === "verifier" ? "*Verifying…*" : "*Working*";
       sortRank = 1;
       activeVm = true;
     } else if (state === "ready") {
@@ -395,11 +453,139 @@ export function liveSwarmUnitRows(
   });
 }
 
-function summarizeLiveSwarm(swarm: SwarmView, children?: readonly MessageView[]): LiveSwarmSummary {
+/** Merges each `:verify` blind verifier job onto its parent worker unit for a clean 1-line-per-unit view. */
+export function mergeSwarmUnits(swarm: SwarmView, rows: readonly LiveSwarmUnitRow[]): MergedSwarmUnit[] {
+  const groups = new Map<string, { worker?: LiveSwarmUnitRow; verifier?: LiveSwarmUnitRow }>();
+  for (const row of rows) {
+    const key = parentUnitKey(row.unit, row.role);
+    const existing = groups.get(key) ?? {};
+    if (row.role === "verifier") existing.verifier = row;
+    else existing.worker = row;
+    groups.set(key, existing);
+  }
+  const merged: MergedSwarmUnit[] = [];
+  for (const [key, { worker, verifier }] of groups) {
+    const pr = worker?.pr ?? verifier?.pr;
+    const prUrl = worker?.prUrl ?? verifier?.prUrl;
+    const verdict = verifier?.verdict ?? swarm.unitVerdicts?.[key] ?? worker?.verdict;
+    const verdictSummary = verifier?.verdictSummary;
+    const totalUsd = (worker?.usd ?? 0) + (verifier?.usd ?? 0);
+    const tokens = worker?.tokens ?? verifier?.tokens;
+
+    let icon = "⚪";
+    let statusText = worker?.statusLabel ?? verifier?.statusLabel ?? "Queued";
+    let sortRank = 5;
+    let detail = worker?.detail ?? verifier?.detail;
+
+    if (worker?.state === "blocked") {
+      icon = "🟠";
+      statusText = worker.statusLabel;
+      sortRank = 0;
+      detail = worker.detail;
+    } else if (verifier?.state === "blocked") {
+      icon = "🟠";
+      statusText = "*Verifier needs input*";
+      sortRank = 0;
+      detail = verifier.detail;
+    } else if (worker?.state === "claimed") {
+      icon = "🔵";
+      statusText = "*Working*";
+      sortRank = 1;
+    } else if (worker?.state === "ready" && worker.activeVm) {
+      icon = "🔵";
+      statusText = worker.statusLabel;
+      sortRank = 2;
+    } else if (worker?.state === "completed") {
+      if (verifier?.state === "claimed") {
+        icon = "🟣";
+        statusText = "*Verifying…*";
+        sortRank = 1;
+      } else if (verifier?.state === "ready" && verifier.activeVm) {
+        icon = "🟣";
+        statusText = "*Starting verifier…*";
+        sortRank = 2;
+      } else if (verifier?.state === "ready" || verifier?.state === "waiting") {
+        icon = "⏳";
+        statusText = "Verify queued";
+        sortRank = 3;
+      } else if (verifier?.state === "failed") {
+        icon = "⚠️";
+        statusText = "Verifier failed";
+        sortRank = 3;
+        detail = verifier.detail;
+      } else if (verdict === "pass") {
+        icon = "✅";
+        statusText = "Verified pass";
+        sortRank = 4;
+      } else if (verdict === "reject") {
+        icon = "❌";
+        statusText = "*Rejected*";
+        sortRank = 3;
+      } else if (verdict === "inconclusive") {
+        icon = "⚠️";
+        statusText = "Inconclusive";
+        sortRank = 4;
+      } else {
+        icon = "✅";
+        statusText = "Done";
+        sortRank = 4;
+      }
+    } else if (worker?.state === "failed") {
+      icon = "❌";
+      statusText = "*Failed*";
+      sortRank = 3;
+    } else if (worker?.state === "canceled") {
+      icon = "⚫";
+      statusText = "Canceled";
+      sortRank = 7;
+    } else if (worker?.state === "waiting") {
+      icon = "⚪";
+      statusText = "Waiting on deps";
+      sortRank = 6;
+    } else if (!worker && verifier) {
+      icon = verifier.activeVm ? "🟣" : verifier.state === "completed" ? "✅" : "⏳";
+      statusText = verifier.statusLabel;
+      sortRank = verifier.sortRank;
+    } else {
+      icon = "⚪";
+      statusText = worker?.statusLabel ?? "Queued";
+      sortRank = 5;
+    }
+
+    merged.push({
+      key,
+      ...(worker ? { worker } : {}),
+      ...(verifier ? { verifier } : {}),
+      icon,
+      statusText,
+      sortRank,
+      ...(pr ? { pr } : {}),
+      ...(prUrl ? { prUrl } : {}),
+      ...(verdict ? { verdict } : {}),
+      ...(verdictSummary ? { verdictSummary } : {}),
+      ...(totalUsd > 0 ? { usd: totalUsd } : {}),
+      ...(tokens ? { tokens } : {}),
+      ...(detail ? { detail } : {}),
+    });
+  }
+  return merged;
+}
+
+function summarizeLiveSwarm(
+  swarm: SwarmView,
+  children?: readonly MessageView[],
+  ledger?: SwarmLedger,
+): LiveSwarmSummary {
   if (!children) {
+    const settled = swarm.counts.completed + swarm.counts.failed + swarm.counts.canceled;
+    const total = Math.max(swarm.dispatchedUnits, swarm.totalUnits, settled, 1);
     return {
+      totalUnits: total,
+      doneUnits: Math.min(settled, total),
       working: swarm.counts.running,
       starting: 0,
+      verifying: 0,
+      verifyQueued: 0,
       queued: swarm.counts.queued,
       blocked: swarm.counts.blocked,
       completed: swarm.counts.completed,
@@ -408,11 +594,15 @@ function summarizeLiveSwarm(swarm: SwarmView, children?: readonly MessageView[])
       activeVms: swarm.counts.running,
       activeGiB: swarm.counts.running * machineSizes[swarm.machine].memoryGiB,
       rows: [],
+      merged: [],
     };
   }
-  const rows = liveSwarmUnitRows(swarm, children);
+  const rows = liveSwarmUnitRows(swarm, children, ledger);
+  const merged = mergeSwarmUnits(swarm, rows);
   let working = 0;
   let starting = 0;
+  let verifying = 0;
+  let verifyQueued = 0;
   let queued = 0;
   let blocked = 0;
   let completed = 0;
@@ -421,6 +611,16 @@ function summarizeLiveSwarm(swarm: SwarmView, children?: readonly MessageView[])
   let activeVms = 0;
   let activeGiB = 0;
   for (const row of rows) {
+    if (row.activeVm) {
+      activeVms++;
+      activeGiB += machineSizes[row.machine].memoryGiB;
+    }
+    if (row.role === "verifier") {
+      if (row.activeVm) verifying++;
+      else if (row.state === "ready" || row.state === "waiting") verifyQueued++;
+      else if (row.state === "blocked") blocked++;
+      continue;
+    }
     if (row.state === "claimed") working++;
     else if (row.state === "ready" && row.activeVm) starting++;
     else if (row.state === "ready" || row.state === "waiting") queued++;
@@ -428,136 +628,155 @@ function summarizeLiveSwarm(swarm: SwarmView, children?: readonly MessageView[])
     else if (row.state === "completed") completed++;
     else if (row.state === "failed") failed++;
     else if (row.state === "canceled") canceled++;
-    if (row.activeVm) {
-      activeVms++;
-      activeGiB += machineSizes[row.machine].memoryGiB;
-    }
   }
-  return { working, starting, queued, blocked, completed, failed, canceled, activeVms, activeGiB, rows };
+  const workerRows = rows.filter((r) => r.role === "worker");
+  const doneUnits = completed + failed + canceled;
+  const totalUnits = Math.max(workerRows.length, swarm.dispatchedUnits, doneUnits, 1);
+  return {
+    totalUnits,
+    doneUnits,
+    working,
+    starting,
+    verifying,
+    verifyQueued,
+    queued,
+    blocked,
+    completed,
+    failed,
+    canceled,
+    activeVms,
+    activeGiB,
+    rows,
+    merged,
+  };
 }
 
-function formatProgressParts(summary: LiveSwarmSummary, settled: number, denominator: number): string {
-  const bar = progressBar(settled, denominator);
-  const parts = [`\`${bar}\` ${settled}/${denominator} done`];
+function formatProgressParts(summary: LiveSwarmSummary): string {
+  const bar = progressBar(summary.doneUnits, summary.totalUnits);
+  const parts = [`${bar}  *${summary.doneUnits}/${summary.totalUnits} units*`];
   if (summary.working > 0) parts.push(`${summary.working} working`);
   if (summary.starting > 0) parts.push(`${summary.starting} starting`);
+  if (summary.verifying > 0) parts.push(`${summary.verifying} verifying`);
   if (summary.blocked > 0) parts.push(`${summary.blocked} needs input`);
   if (summary.queued > 0) parts.push(`${summary.queued} queued`);
+  if (summary.verifyQueued > 0) parts.push(`${summary.verifyQueued} verify queued`);
   if (summary.failed > 0) parts.push(`${summary.failed} failed`);
   return parts.join(" · ");
 }
 
-function formatUnitBullet(row: LiveSwarmUnitRow, verbose = false): string {
-  const prPiece = row.pr
-    ? row.prUrl
-      ? `<${row.prUrl}|PR ${escapeMrkdwn(row.pr)}>`
-      : `PR \`${escapeMrkdwn(row.pr)}\``
-    : undefined;
-  const pieces = [
-    `\`${escapeMrkdwn(row.unit)}\` (#${row.ref})`,
-    row.statusLabel,
+function formatMergedUnitLine(unit: MergedSwarmUnit, verbose = false): string {
+  const prPiece = formatPrLink(unit.pr, unit.prUrl);
+  const refs = verbose
+    ? [unit.worker?.ref ? `#${unit.worker.ref}` : "", unit.verifier?.ref ? `v:#${unit.verifier.ref}` : ""]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+  const statusPieces = [
     ...(prPiece ? [prPiece] : []),
-    ...(row.verdict ? [`verdict: *${row.verdict}*`] : []),
-    ...(row.usd !== undefined ? [`$${row.usd.toFixed(2)}`] : []),
-    ...(verbose && row.tokens ? [row.tokens] : []),
+    unit.statusText,
+    ...(verbose && unit.usd !== undefined ? [`$${unit.usd.toFixed(2)}`] : []),
+    ...(verbose && unit.tokens ? [unit.tokens] : []),
   ];
-  const line = `• ${pieces.join(" · ")}`;
-  if (row.detail) {
-    return `${line} — ${escapeMrkdwn(clip(row.detail, verbose ? 160 : 80))}`;
+  const head = `${unit.icon} *${escapeMrkdwn(unit.key)}*${refs ? ` (${refs})` : ""} — ${statusPieces.join(" · ")}`;
+  if (unit.detail) {
+    return `${head} · _${escapeMrkdwn(clip(unit.detail, verbose ? 160 : 75))}_`;
   }
-  if (verbose && row.verdictSummary) {
-    return `${line} — ${escapeMrkdwn(clip(row.verdictSummary, 160))}`;
+  if (verbose && unit.verdictSummary) {
+    return `${head}\n      _${escapeMrkdwn(clip(unit.verdictSummary, 200))}_`;
   }
-  return line;
+  return head;
+}
+
+/** Splits lines into compact Slack `section` blocks (at most `perBlock` lines) so Slack doesn't fold them under "Show more". */
+function lineSectionBlocks(lines: readonly string[], perBlock = 6): Block[] {
+  const blocks: Block[] = [];
+  for (let i = 0; i < lines.length; i += perBlock) {
+    const chunk = clipLines(lines.slice(i, i + perBlock), 2_800);
+    if (chunk) blocks.push({ type: "section", text: { type: "mrkdwn", text: chunk } });
+  }
+  return blocks;
 }
 
 /** Pure Block Kit renderer for a swarm card in any lifecycle phase. */
 export function renderSwarmCard(swarm: SwarmView, children?: readonly MessageView[]): SwarmCard {
-  const headerText = clip(`${PHASE_HEADER[swarm.phase]} · ${swarm.title}`, 148);
-  const workerText = `${swarm.worker.model ?? "default"} (${swarm.worker.harness}/${swarm.worker.effort})`;
-  const verifyText =
+  const headerText =
+    swarm.phase === "proposed" ? clip(`Swarm Proposal · ${swarm.title}`, 148) : clip(swarm.title, 148);
+  const workerShort = shortModel(swarm.worker.model, swarm.worker.harness);
+  const verifierShort =
     swarm.verify === "blind" && swarm.verifier
-      ? `Blind · ${swarm.verifier.model ?? "default"} (${swarm.verifier.harness})`
-      : swarm.verify === "self"
-        ? "Self-check"
-        : "Off";
+      ? shortModel(swarm.verifier.model, swarm.verifier.harness)
+      : undefined;
 
-  const blocks: Block[] = [
-    { type: "header", text: { type: "plain_text", text: headerText } },
-    {
-      type: "section",
-      text: { type: "mrkdwn", text: escapeMrkdwn(clip(swarm.goal, 600)) },
-    },
-  ];
+  const blocks: Block[] = [{ type: "header", text: { type: "plain_text", text: headerText } }];
 
   const live = swarm.phase === "proposed" ? undefined : summarizeLiveSwarm(swarm, children);
 
   if (swarm.phase === "proposed") {
     blocks.push({
       type: "section",
-      fields: [
-        {
-          type: "mrkdwn",
-          text: `*Repo & Machine*\n\`${escapeMrkdwn(swarm.repo)}\` · ${swarm.kind} · ${describeMachine(swarm.machine)}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Worker Model*\n${escapeMrkdwn(workerText)}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Verification*\n${escapeMrkdwn(verifyText)}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Budget & Scale*\n${swarm.totalUnits} units (pilot ${swarm.pilotCount}) · $${swarm.caps.usd} cap ($${swarm.caps.unitUsd}/unit) · ${swarm.caps.maxConcurrent >= swarm.totalUnits ? "all parallel" : `max ${swarm.caps.maxConcurrent} parallel`}`,
-        },
-      ],
+      text: { type: "mrkdwn", text: escapeMrkdwn(clip(swarm.goal, 400)) },
+    });
+    const scaleText =
+      swarm.caps.maxConcurrent >= swarm.totalUnits
+        ? "All parallel"
+        : `Max ${swarm.caps.maxConcurrent} parallel`;
+    const metaLine1 = [
+      `*${escapeMrkdwn(swarm.repo)}*`,
+      swarm.kind,
+      describeMachine(swarm.machine),
+      `${swarm.totalUnits} units${swarm.pilotCount < swarm.totalUnits ? ` (pilot ${swarm.pilotCount})` : ""}`,
+      scaleText,
+    ].join("  ·  ");
+    const metaLine2 = [
+      `Worker: ${escapeMrkdwn(workerShort)} (${swarm.worker.effort})`,
+      verifierShort ? `Verifier: ${escapeMrkdwn(verifierShort)} (blind)` : `Verify: ${swarm.verify}`,
+      `$${swarm.caps.usd} cap ($${swarm.caps.unitUsd}/unit)`,
+    ].join("  ·  ");
+    blocks.push({
+      type: "context",
+      elements: [{ type: "mrkdwn", text: `${metaLine1}\n${metaLine2}` }],
     });
     if (swarm.unitPreview?.length) {
       const shown = swarm.unitPreview
-        .slice(0, 6)
-        .map((unit) => `• \`${escapeMrkdwn(unit.key)}\` — ${escapeMrkdwn(clip(unit.title, 90))}`);
+        .slice(0, 8)
+        .map((unit) => `• *${escapeMrkdwn(unit.key)}* — ${escapeMrkdwn(clip(unit.title, 85))}`);
       if (swarm.totalUnits > shown.length) {
         shown.push(`_…and ${swarm.totalUnits - shown.length} more units_`);
       }
-      blocks.push({
-        type: "section",
-        text: { type: "mrkdwn", text: `*Planned units*\n${shown.join("\n")}` },
-      });
+      blocks.push({ type: "divider" }, ...lineSectionBlocks(shown, 6));
     }
   } else if (live) {
-    const settled = live.completed + live.failed + live.canceled;
-    const dispatchedJobs = Object.keys(swarm.unitJobs ?? {}).length;
-    const denominator = Math.max(children?.length ?? 0, dispatchedJobs, swarm.dispatchedUnits, settled, 1);
-    const verificationLine =
-      swarm.verify === "blind"
-        ? `${swarm.counts.verifiedPass} pass · ${swarm.counts.verifiedReject} reject · ${swarm.counts.verifiedInconclusive} inconclusive`
-        : `${live.completed} done · ${live.failed} failed`;
+    blocks.push(
+      {
+        type: "context",
+        elements: [{ type: "mrkdwn", text: escapeMrkdwn(clip(swarm.goal, 200)) }],
+      },
+      {
+        type: "section",
+        text: { type: "mrkdwn", text: formatProgressParts(live) },
+      },
+    );
     const vmCapText =
       swarm.caps.maxConcurrent >= MAX_SWARM_CONCURRENT
         ? `${live.activeVms} active ${live.activeVms === 1 ? "VM" : "VMs"} (${live.activeGiB} GiB)`
-        : `${live.activeVms}/${swarm.caps.maxConcurrent} VMs · ${live.activeGiB}/${swarm.caps.maxMemoryGiB} GiB`;
+        : `${live.activeVms}/${swarm.caps.maxConcurrent} VMs (${live.activeGiB}/${swarm.caps.maxMemoryGiB} GiB)`;
+    const modelSummary = verifierShort
+      ? `${escapeMrkdwn(workerShort)} → ${escapeMrkdwn(verifierShort)}`
+      : escapeMrkdwn(workerShort);
+    const verdictParts: string[] = [];
+    if (swarm.counts.verifiedPass > 0) verdictParts.push(`${swarm.counts.verifiedPass} pass`);
+    if (swarm.counts.verifiedReject > 0) verdictParts.push(`${swarm.counts.verifiedReject} reject`);
+    if (swarm.counts.verifiedInconclusive > 0)
+      verdictParts.push(`${swarm.counts.verifiedInconclusive} inconclusive`);
+    const statsParts = [
+      `$${swarm.spentUsd.toFixed(2)} / $${swarm.caps.usd.toFixed(2)}`,
+      vmCapText,
+      modelSummary,
+      ...(verdictParts.length > 0 ? [verdictParts.join(", ")] : []),
+    ];
     blocks.push({
-      type: "section",
-      fields: [
-        {
-          type: "mrkdwn",
-          text: `*Progress*\n${formatProgressParts(live, settled, denominator)}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Spend & Capacity*\n$${swarm.spentUsd.toFixed(2)} / $${swarm.caps.usd.toFixed(2)} · ${vmCapText}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Models*\nWorker: ${escapeMrkdwn(swarm.worker.model ?? swarm.worker.harness)}${swarm.verify === "blind" && swarm.verifier ? `\nVerifier: ${escapeMrkdwn(swarm.verifier.model ?? swarm.verifier.harness)}` : ""}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*${swarm.verify === "blind" ? "Blind Verification" : "Outcomes"}*\n${verificationLine}`,
-        },
-      ],
+      type: "context",
+      elements: [{ type: "mrkdwn", text: statsParts.join("  ·  ") }],
     });
   }
 
@@ -566,7 +785,7 @@ export function renderSwarmCard(swarm: SwarmView, children?: readonly MessageVie
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*Parked:* ${escapeMrkdwn(swarm.parkedReason)}. Click *Raise cap & Resume* to continue or *Cancel* to stop.`,
+        text: `⚠️ *Parked:* ${escapeMrkdwn(swarm.parkedReason)}. Click *Raise cap & Resume* to continue or *Cancel* to stop.`,
       },
     });
   }
@@ -577,49 +796,50 @@ export function renderSwarmCard(swarm: SwarmView, children?: readonly MessageVie
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*${label}:* ${escapeMrkdwn(swarm.hold.message)} Next check around ${slackTime(swarm.hold.until)}.`,
+        text: `⏳ *${label}:* ${escapeMrkdwn(swarm.hold.message)} Next check around ${slackTime(swarm.hold.until)}.`,
       },
     });
   }
 
-  if (swarm.phase !== "proposed" && live && live.rows.length > 0) {
-    const ordered = [...live.rows].sort((a, b) => a.sortRank - b.sortRank);
-    const shown = ordered.slice(0, 8).map((row) => formatUnitBullet(row));
+  if (swarm.phase !== "proposed" && live && live.merged.length > 0) {
+    const ordered = [...live.merged].sort((a, b) => a.sortRank - b.sortRank);
+    const shown = ordered.slice(0, 10).map((unit) => formatMergedUnitLine(unit));
     if (ordered.length > shown.length) {
       shown.push(`_…and ${ordered.length - shown.length} more (click Details)_`);
     }
-    blocks.push({
-      type: "section",
-      text: { type: "mrkdwn", text: clip(`*Units*\n${shown.join("\n")}`, 2_900) },
-    });
+    blocks.push({ type: "divider" }, ...lineSectionBlocks(shown, 6));
   } else if (swarm.phase !== "proposed" && swarm.recentUnits?.length) {
     const lines = swarm.recentUnits.slice(0, 6).map((item) => {
+      const prPiece = formatPrLink(
+        item.pr,
+        item.pr && /^([^#\s]+)#(\d+)$/.test(item.pr)
+          ? `https://github.com/${item.pr.replace("#", "/pull/")}`
+          : undefined,
+      );
       const pieces = [
-        `\`${escapeMrkdwn(item.unit)}\` (#${item.jobRef})`,
+        `*${escapeMrkdwn(item.unit)}*`,
         item.state,
-        ...(item.pr ? [`PR \`${escapeMrkdwn(item.pr)}\``] : []),
+        ...(prPiece ? [prPiece] : []),
         ...(item.verdict ? [`verdict: *${item.verdict}*`] : []),
         ...(item.usd !== undefined && item.usd > 0 ? [`$${item.usd.toFixed(2)}`] : []),
       ];
       return `• ${pieces.join(" · ")}`;
     });
-    blocks.push({
-      type: "section",
-      text: { type: "mrkdwn", text: `*Recent activity*\n${lines.join("\n")}` },
-    });
+    blocks.push({ type: "divider" }, ...lineSectionBlocks(lines, 6));
   }
 
+  const askerId = swarm.origin?.asker?.userId;
   const contextParts = [
     `*#${swarm.ref}*`,
     PHASE_BADGE[swarm.phase],
     escapeMrkdwn(swarm.repo),
     ...(swarm.secrets !== "none" ? [`${swarm.secrets} secrets`] : []),
-    ...(swarm.origin?.asker?.userId ? [`proposed for <@${swarm.origin.asker.userId}>`] : []),
-    ...(swarm.approvedBy ? [`approved by <@${swarm.approvedBy}>`] : []),
+    ...(askerId && askerId !== swarm.approvedBy ? [`Proposed for <@${askerId}>`] : []),
+    ...(swarm.approvedBy ? [`Approved by <@${swarm.approvedBy}>`] : []),
   ];
   blocks.push(
-    { type: "context", elements: [{ type: "mrkdwn", text: contextParts.join(" · ") }] },
     { type: "divider" },
+    { type: "context", elements: [{ type: "mrkdwn", text: contextParts.join("  ·  ") }] },
     ...swarmButtons(swarm),
   );
 
@@ -854,33 +1074,36 @@ export function swarmDetailsModal(
   ledger: SwarmLedger,
   children: readonly MessageView[],
 ): Block {
-  const live = summarizeLiveSwarm(swarm, children);
-  const detailedRows = liveSwarmUnitRows(swarm, children, ledger).sort((a, b) => a.sortRank - b.sortRank);
-  const settled = live.completed + live.failed + live.canceled;
-  const denominator = Math.max(
-    children.length,
-    Object.keys(swarm.unitJobs ?? {}).length,
-    swarm.dispatchedUnits,
-    settled,
-    1,
-  );
+  const live = summarizeLiveSwarm(swarm, children, ledger);
+  const detailedUnits = [...live.merged].sort((a, b) => a.sortRank - b.sortRank);
+  const workerShort = shortModel(swarm.worker.model, swarm.worker.harness);
+  const verifierShort =
+    swarm.verify === "blind" && swarm.verifier
+      ? shortModel(swarm.verifier.model, swarm.verifier.harness)
+      : undefined;
+  const vmSummary =
+    swarm.caps.maxConcurrent >= MAX_SWARM_CONCURRENT
+      ? `${live.activeVms} active ${live.activeVms === 1 ? "VM" : "VMs"} (${live.activeGiB} GiB)`
+      : `${live.activeVms}/${swarm.caps.maxConcurrent} VMs (${live.activeGiB}/${swarm.caps.maxMemoryGiB} GiB)`;
 
   const blocks: Block[] = [
     {
       type: "section",
-      fields: [
-        { type: "mrkdwn", text: `*Phase*\n${PHASE_BADGE[swarm.phase]}` },
+      text: { type: "mrkdwn", text: formatProgressParts(live) },
+    },
+    {
+      type: "context",
+      elements: [
         {
           type: "mrkdwn",
-          text: `*Progress*\n${formatProgressParts(live, settled, denominator)}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Spend & VMs*\n$${swarm.spentUsd.toFixed(2)} / $${swarm.caps.usd.toFixed(2)} · ${swarm.caps.maxConcurrent >= MAX_SWARM_CONCURRENT ? `${live.activeVms} active ${live.activeVms === 1 ? "VM" : "VMs"} (${live.activeGiB} GiB)` : `${live.activeVms}/${swarm.caps.maxConcurrent} VMs (${live.activeGiB}/${swarm.caps.maxMemoryGiB} GiB)`}`,
-        },
-        {
-          type: "mrkdwn",
-          text: `*Models*\nWorker: ${escapeMrkdwn(swarm.worker.model ?? swarm.worker.harness)} (${swarm.worker.effort})${swarm.verify === "blind" && swarm.verifier ? `\nVerifier: ${escapeMrkdwn(swarm.verifier.model ?? swarm.verifier.harness)}` : ""}`,
+          text: [
+            PHASE_BADGE[swarm.phase],
+            `$${swarm.spentUsd.toFixed(2)} / $${swarm.caps.usd.toFixed(2)}`,
+            vmSummary,
+            verifierShort
+              ? `${escapeMrkdwn(workerShort)} → ${escapeMrkdwn(verifierShort)}`
+              : escapeMrkdwn(workerShort),
+          ].join("  ·  "),
         },
       ],
     },
@@ -888,13 +1111,13 @@ export function swarmDetailsModal(
   ];
 
   const rows: string[] = [];
-  if (detailedRows.length > 0) {
-    for (const row of detailedRows.slice(0, 30)) {
-      rows.push(formatUnitBullet(row, true));
+  if (detailedUnits.length > 0) {
+    for (const unit of detailedUnits.slice(0, 30)) {
+      rows.push(formatMergedUnitLine(unit, true));
     }
   } else if (plan?.units.length) {
     for (const unit of plan.units.slice(0, 30)) {
-      rows.push(`• \`${escapeMrkdwn(unit.key)}\` — ${escapeMrkdwn(clip(unit.title, 80))} (not dispatched)`);
+      rows.push(`⚪ *${escapeMrkdwn(unit.key)}* — ${escapeMrkdwn(clip(unit.title, 80))} · Not dispatched`);
     }
   }
 

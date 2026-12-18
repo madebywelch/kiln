@@ -243,6 +243,8 @@ export interface SwarmMeta {
   readonly unitPreview?: readonly { readonly key: string; readonly title: string }[] | undefined;
   /** Maps dispatched unit keys to Board job IDs so later waves and verifiers can wire dependencies. */
   readonly unitJobs?: Readonly<Record<string, string>> | undefined;
+  /** Latest blind verification verdict per parent unit key so cards render verdicts without reading Drive. */
+  readonly unitVerdicts?: Readonly<Record<string, SwarmVerdictValue>> | undefined;
 }
 
 export interface SwarmSpec {
@@ -1494,6 +1496,12 @@ export async function recordSwarmJobSettled(
       ...(current.unitJobs ?? {}),
       ...(verifierJob ? { [verifierUnitKey]: verifierJob.id } : {}),
     };
+    const parentUnit =
+      role === "verifier" && unit.endsWith(":verify") ? unit.slice(0, -":verify".length) : unit;
+    const unitVerdicts: Record<string, SwarmVerdictValue> | undefined =
+      verdict && role === "verifier"
+        ? { ...(current.unitVerdicts ?? {}), [parentUnit]: verdict.verdict }
+        : current.unitVerdicts;
     const recentUnits = [
       recentEntry,
       ...(current.recentUnits ?? []).filter((item) => !(item.unit === unit && item.role === role)),
@@ -1535,6 +1543,7 @@ export async function recordSwarmJobSettled(
         spentUsd,
         counts,
         unitJobs,
+        ...(unitVerdicts ? { unitVerdicts } : {}),
         recentUnits,
         ...(digestReason ? { lastDigestAt: new Date(now).toISOString() } : {}),
       },
