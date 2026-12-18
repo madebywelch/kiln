@@ -21,7 +21,12 @@ const WaveUnitSchema = z.object({
   title: z.string().min(1).max(MAX_TITLE_CHARS),
   kind: z.enum(KINDS).optional(),
   brief: z.string().min(1),
-  machine: z.enum(MACHINE_SIZES).optional(),
+  machine: z
+    .enum(MACHINE_SIZES)
+    .optional()
+    .describe(
+      "Optional per-unit machine override. Omit by default (`small`, 2 vCPU / 4 GiB); only use `medium` (4 vCPU / 8 GiB) if earlier runs hit OOM or performance issues on `small`.",
+    ),
   depends_on: z.array(z.string()).optional(),
   model: z.string().optional(),
 });

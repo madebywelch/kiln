@@ -53,7 +53,12 @@ const UnitInputSchema = z.object({
     .describe(
       "Self-contained brief for this unit: exact scope, files/areas it owns, constraints, and acceptance checks.",
     ),
-  machine: z.enum(MACHINE_SIZES).optional(),
+  machine: z
+    .enum(MACHINE_SIZES)
+    .optional()
+    .describe(
+      "Optional per-unit machine override. Omit by default (`small`, 2 vCPU / 4 GiB); only pass `medium` (4 vCPU / 8 GiB) if a unit hits OOM or build-performance limits on `small`.",
+    ),
   depends_on: z
     .array(z.string())
     .optional()
@@ -86,7 +91,7 @@ export default defineDynamic(() => {
       "Defaults:",
       "- Workers default to a cheap, fast model (`deepseek/deepseek-v4.1-flash-1214` on `pi`), unless you or the user pick another.",
       "- Verification defaults to `blind`: a separate model family (e.g. `sonnet` on `claude`) independently verifies completed units without seeing the worker's narrative and writes a structured verdict.",
-      "- Proposals with 4+ units default to a 2-unit pilot before expanding, and conservative Ring0-friendly concurrency (2 parallel VMs).",
+      "- Proposals with 4+ units default to a 2-unit pilot before expanding, `small` (2 vCPU, 4 GiB) machines, and conservative Ring0-friendly concurrency (2 parallel VMs).",
       "- After calling `propose_swarm`, the interactive card is already posted in Slack — reply concisely in 1-2 sentences explaining why a swarm fits and pointing to the card buttons instead of repeating the whole plan.",
       "",
       "Repos and projects:",
@@ -133,7 +138,11 @@ export default defineDynamic(() => {
       machine: z
         .enum(MACHINE_SIZES)
         .optional()
-        .describe(`Default worker machine size (${MACHINE_SIZES.map(describeMachine).join(" or ")}).`),
+        .describe(
+          `Default worker machine size (${MACHINE_SIZES.map(describeMachine).join(" or ")}). ` +
+            "Leave it out to default to `small` (2 vCPU, 4 GiB) unless the repo config specifies `medium`, " +
+            "the user asks for a larger machine, or earlier runs hit OOM or performance issues on `small`.",
+        ),
       secrets: z.enum(JOB_SECRETS).default("none"),
       pilot_count: z
         .number()
