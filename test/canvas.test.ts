@@ -4,8 +4,11 @@ import {
   canvasIdsIn,
   canvasMarkdown,
   canvasMentioned,
+  canvasPlainText,
   editMarkdownTable,
   isCanvasFile,
+  markdownLookupText,
+  sliceCanvasMarkdown,
 } from "../lib/canvas.ts";
 
 describe("naming a canvas", () => {
@@ -173,6 +176,7 @@ describe("editing one row of a Markdown table", () => {
       }),
     ).toEqual({
       tableIndex: 0,
+      lookupText: "Sandbox",
       tableMarkdown: [
         "| Item | Status |",
         "| --- | --- |",
@@ -215,6 +219,7 @@ describe("editing one row of a Markdown table", () => {
       }),
     ).toEqual({
       tableIndex: 1,
+      lookupText: "Email",
       tableMarkdown: "| Item | Status |\n| --- | --- |\n| Email | Done |",
     });
   });
@@ -228,5 +233,127 @@ describe("editing one row of a Markdown table", () => {
         row: "| Sandbox | Shipped |",
       }),
     ).toThrow(/changed since you read it/);
+  });
+
+  it("normalizes Markdown link and formatting syntax for lookup while keeping literal brackets", () => {
+    const linked = [
+      "| Date | Notes |",
+      "| --- | --- |",
+      "| Dec 14 | Done so far: [PR #1485](https://github.com/acme/web/pull/1485) and **tests** |",
+      "| Dec 15 | [WIP] Launch prep |",
+    ].join("\n");
+
+    expect(
+      editMarkdownTable(linked, {
+        action: "table_row_replace",
+        match: "Done so far: [PR #1485]",
+        expected: "Done so far: [PR #1485]",
+        row: "| Dec 14 | Shipped [PR #1485](https://github.com/acme/web/pull/1485) |",
+      }),
+    ).toMatchObject({
+      tableIndex: 0,
+      lookupText: "Done so far: PR #1485",
+    });
+
+    expect(
+      editMarkdownTable(linked, {
+        action: "table_row_replace",
+        match: "Done so far: PR #1485",
+        expected: "Done so far: PR #1485",
+        row: "| Dec 14 | Shipped |",
+      }),
+    ).toMatchObject({
+      tableIndex: 0,
+      lookupText: "Done so far: PR #1485",
+    });
+
+    expect(() =>
+      editMarkdownTable(linked, {
+        action: "table_row_replace",
+        match: "Done so far: [PR #1485]",
+        expected: "[PR #1485](https://github.com/acme/web/pull/9999)",
+        row: "| Dec 14 | Shipped |",
+      }),
+    ).toThrow(/changed since you read it/);
+
+    expect(
+      editMarkdownTable(linked, {
+        action: "table_row_replace",
+        match: "[WIP] Launch",
+        row: "| Dec 15 | Ready |",
+      }),
+    ).toMatchObject({
+      tableIndex: 0,
+      lookupText: "[WIP] Launch",
+    });
+
+    expect(
+      editMarkdownTable(linked, {
+        action: "table_row_replace",
+        match: "| Dec 14 | Done so far: [PR #1485]",
+        row: "| Dec 14 | Shipped |",
+      }),
+    ).toMatchObject({
+      tableIndex: 0,
+      lookupText: "Done so far: PR #1485 and tests",
+    });
+  });
+
+  it("counts tables containing the plain lookupText so tableIndex stays aligned with Slack", () => {
+    const twoTables = [
+      "| Item | Link |",
+      "| --- | --- |",
+      "| First | [PR #1485](https://github.com/acme/web/pull/1485) |",
+      "",
+      "| Item | Link |",
+      "| --- | --- |",
+      "| Second | [PR #1485](https://github.com/acme/web/pull/1485) |",
+    ].join("\n");
+
+    expect(
+      editMarkdownTable(twoTables, {
+        action: "table_row_replace",
+        match: "[PR #1485]",
+        index: 2,
+        row: "| Second | Merged |",
+      }),
+    ).toEqual({
+      tableIndex: 1,
+      lookupText: "PR #1485",
+      tableMarkdown: "| Item | Link |\n| --- | --- |\n| Second | Merged |",
+    });
+  });
+});
+
+describe("canvasPlainText and markdownLookupText", () => {
+  it("strips inline Markdown while preserving snake_case identifiers", () => {
+    expect(
+      canvasPlainText(
+        "![](@U0BOT1234) See [PR #1485](https://acme.example/1485) for **foo_bar_baz**, _maybe_, ~~old~~, `pnpm check`, a \\| b<br>next",
+      ),
+    ).toBe("See PR #1485 for foo_bar_baz, maybe, old, pnpm check, a | b\nnext");
+    expect(markdownLookupText("Done so far: [PR #1485]")).toBe("Done so far: PR #1485");
+  });
+});
+
+describe("sliceCanvasMarkdown", () => {
+  it("returns raw markdown when the whole canvas fits, and paginates with offset and negative offset", () => {
+    expect(sliceCanvasMarkdown("short")).toEqual({ markdown: "short" });
+    expect(sliceCanvasMarkdown("abcdefghij", { offset: 0, limit: 4 })).toEqual({
+      markdown: "abcd\n[characters 0 to 4 of 10; read on with offset 4]",
+      chars: 10,
+      offset: 0,
+      next: 4,
+    });
+    expect(sliceCanvasMarkdown("abcdefghij", { offset: 4, limit: 6 })).toEqual({
+      markdown: "efghij\n[characters 4 to 10 of 10]",
+      chars: 10,
+      offset: 4,
+    });
+    expect(sliceCanvasMarkdown("abcdefghij", { offset: -3 })).toEqual({
+      markdown: "hij\n[characters 7 to 10 of 10]",
+      chars: 10,
+      offset: 7,
+    });
   });
 });

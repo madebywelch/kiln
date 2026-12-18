@@ -1,6 +1,11 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { editMarkdownTable, type TableRowAction } from "../../lib/canvas.ts";
+import {
+  canvasPlainText,
+  editMarkdownTable,
+  markdownLookupText,
+  type TableRowAction,
+} from "../../lib/canvas.ts";
 import {
   CANVAS_MARKDOWN,
   canvasError,
@@ -86,7 +91,9 @@ export default defineTool({
           text: z
             .string()
             .min(1)
-            .describe("Text the section (or table row) contains, as it reads on the canvas."),
+            .describe(
+              "Text the section (or table row) contains, as it reads on the canvas (plain text works best; Markdown link/style syntax is stripped for Slack lookup).",
+            ),
           type: z
             .enum(SECTION_TYPES)
             .optional()
@@ -138,7 +145,7 @@ export default defineTool({
       if (isTableRowAction(action)) {
         if (!section) throw new Error("table_row_* needs section");
         const { markdown: current } = await readCanvas(id, here?.teamId);
-        const { tableMarkdown, tableIndex } = editMarkdownTable(current, {
+        const { tableMarkdown, tableIndex, lookupText } = editMarkdownTable(current, {
           action,
           match: section.text,
           row: markdown,
@@ -149,7 +156,7 @@ export default defineTool({
           "canvases.sections.lookup",
           {
             canvas_id: id,
-            criteria: { contains_text: section.text, section_types: ["table"] },
+            criteria: { contains_text: lookupText, section_types: ["table"] },
           },
           here?.teamId,
         );
@@ -180,7 +187,9 @@ export default defineTool({
 
       if (expected !== undefined) {
         const { markdown: current } = await readCanvas(id, here?.teamId);
-        if (!current.includes(expected.trim())) {
+        const exp = expected.trim();
+        const matchesPlain = exp === markdownLookupText(exp) && canvasPlainText(current).includes(exp);
+        if (!current.includes(exp) && !matchesPlain) {
           throw new Error(
             "the canvas changed since you read it (expected text was not found); read it again with canvas_read before editing",
           );
@@ -189,20 +198,27 @@ export default defineTool({
 
       let sectionId: string | undefined;
       if (section) {
-        const found = await slackApi(
-          "canvases.sections.lookup",
-          {
-            canvas_id: id,
-            criteria: {
-              contains_text: section.text,
-              ...(section.type ? { section_types: [section.type] } : {}),
+        const lookup = async (text: string): Promise<string[]> => {
+          const found = await slackApi(
+            "canvases.sections.lookup",
+            {
+              canvas_id: id,
+              criteria: {
+                contains_text: text,
+                ...(section.type ? { section_types: [section.type] } : {}),
+              },
             },
-          },
-          here?.teamId,
-        );
-        const ids = ((found.sections ?? []) as { id?: unknown }[]).flatMap((s) =>
-          typeof s.id === "string" ? [s.id] : [],
-        );
+            here?.teamId,
+          );
+          return ((found.sections ?? []) as { id?: unknown }[]).flatMap((s) =>
+            typeof s.id === "string" ? [s.id] : [],
+          );
+        };
+        let ids = await lookup(section.text);
+        if (ids.length === 0) {
+          const plain = markdownLookupText(section.text);
+          if (plain && plain !== section.text) ids = await lookup(plain);
+        }
         if (ids.length === 0)
           throw new Error(`no section of the canvas contains "${section.text}": read it with canvas_read`);
         if (ids.length > 1 && section.index === undefined)

@@ -222,13 +222,154 @@ export function canvasMarkdown(html: string): string {
 
 export type TableRowAction = "table_row_replace" | "table_row_insert_after" | "table_row_delete";
 
+/** The most canvas Markdown one `canvas_read` call returns; longer canvases paginate with `offset`. */
+export const MAX_CANVAS_READ = 60_000;
+
+/** Which part of a canvas to read, in characters: from `offset` (negative counts from the end), up to `limit`. */
+export interface CanvasRange {
+  readonly offset?: number | undefined;
+  readonly limit?: number | undefined;
+}
+
+/**
+ * Slices canvas Markdown by character offset and limit, mirroring `drive_read`: a full read returns the
+ * raw Markdown, while a partial read appends a range footer and returns `chars`, `offset`, and `next`.
+ */
+export function sliceCanvasMarkdown(
+  markdown: string,
+  range: CanvasRange = {},
+): {
+  readonly markdown: string;
+  readonly chars?: number;
+  readonly offset?: number;
+  readonly next?: number;
+} {
+  const limit = Math.min(Math.max(1, Math.floor(range.limit ?? MAX_CANVAS_READ)), MAX_CANVAS_READ);
+  const asked = Math.floor(range.offset ?? 0);
+  const start = asked < 0 ? Math.max(0, markdown.length + asked) : Math.min(asked, markdown.length);
+  const end = Math.min(start + limit, markdown.length);
+  const whole = start === 0 && end === markdown.length;
+  return {
+    markdown: whole
+      ? markdown
+      : `${markdown.slice(start, end)}\n[characters ${start} to ${end} of ${markdown.length}${end < markdown.length ? `; read on with offset ${end}` : ""}]`,
+    ...(whole
+      ? {}
+      : { chars: markdown.length, offset: start, ...(end < markdown.length ? { next: end } : {}) }),
+  };
+}
+
+/**
+ * Turns inline Markdown produced by `canvasMarkdown` into the rendered plain text Slack's
+ * `canvases.sections.lookup` matches against: unwraps links, bold/italic/struck/code spans,
+ * escaped table pipes, and `<br>` line breaks, and drops mention placeholders.
+ */
+export function canvasPlainText(markdown: string): string {
+  return markdown
+    .replace(/!\[\]\(@[UW][A-Z0-9]{6,}\)/g, "")
+    .replace(/!\[\]\(#C[A-Z0-9]{6,}\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(^|[^A-Za-z0-9_])_([^_\n]+)_(?=$|[^A-Za-z0-9_])/g, "$1$2")
+    .replaceAll("\\|", "|")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .trim();
+}
+
+/**
+ * Strips Markdown link and inline formatting syntax—including bare `[label]` fragments copied
+ * from link syntax without their URL—to produce plain text for Slack's `canvases.sections.lookup`.
+ */
+export function markdownLookupText(text: string): string {
+  return canvasPlainText(text)
+    .replace(/\[([^\]]+)\]/g, "$1")
+    .trim();
+}
+
 const TABLE_LINE = /^\|.*\|$/;
 const TABLE_SEPARATOR = /^\|(?:\s*:?-{3,}:?\s*\|)+$/;
 
+function splitTableCells(row: string): string[] {
+  const inner = row.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells: string[] = [];
+  let current = "";
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === "\\" && inner[i + 1] === "|") {
+      current += "\\|";
+      i++;
+    } else if (inner[i] === "|") {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += inner[i];
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function rowPlainLines(row: string): string[] {
+  return splitTableCells(row)
+    .flatMap((cell) => canvasPlainText(cell).split("\n"))
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+function tableHasPlainText(rows: readonly string[], needle: string): boolean {
+  return rows.some((row, rowIdx) => rowIdx !== 1 && rowPlainLines(row).some((line) => line.includes(needle)));
+}
+
+function rowMatchesQuery(
+  row: string,
+  plainCells: readonly string[],
+  rawMatch: string,
+  plainMatch: string,
+): boolean {
+  if (row.includes(rawMatch)) return true;
+  if (!plainMatch) return false;
+  if (plainCells.some((cell) => cell.includes(plainMatch))) return true;
+  return plainCells.join(" ").includes(plainMatch);
+}
+
+function chooseTableLookupText(
+  tables: readonly (readonly string[])[],
+  tableIdx: number,
+  row: string,
+  rawMatch: string,
+  plainMatch: string,
+): string {
+  const lines = rowPlainLines(row);
+  if (rawMatch && !rawMatch.includes("\n") && lines.some((line) => line.includes(rawMatch))) {
+    return rawMatch;
+  }
+  if (plainMatch && !plainMatch.includes("\n") && lines.some((line) => line.includes(plainMatch))) {
+    return plainMatch;
+  }
+  const tableRows = tables[tableIdx] ?? [];
+  const candidates =
+    lines.length > 0
+      ? lines
+      : tableRows.flatMap((tableRow, rowIdx) => (rowIdx === 1 ? [] : rowPlainLines(tableRow)));
+  let best: { text: string; tableCount: number } | undefined;
+  for (const candidate of candidates) {
+    const tableCount = tables.filter((table) => tableHasPlainText(table, candidate)).length;
+    if (
+      !best ||
+      tableCount < best.tableCount ||
+      (tableCount === best.tableCount && candidate.length > best.text.length)
+    ) {
+      best = { text: candidate, tableCount };
+    }
+  }
+  return best?.text ?? (plainMatch || rawMatch);
+}
+
 /**
- * Edits one row of a Markdown table produced by `canvasMarkdown`, returning the updated table's Markdown
- * and which matching table (0-based among tables containing `match`) it belongs to so `canvases.edit`
- * replaces that exact table section.
+ * Edits one row of a Markdown table produced by `canvasMarkdown`, returning the updated table's Markdown,
+ * the plain `lookupText` to pass to Slack's `canvases.sections.lookup`, and which matching table (0-based
+ * among tables containing `lookupText`) it belongs to so `canvases.edit` replaces that exact table section.
  */
 export function editMarkdownTable(
   document: string,
@@ -239,7 +380,7 @@ export function editMarkdownTable(
     readonly index?: number | undefined;
     readonly expected?: string | undefined;
   },
-): { readonly tableMarkdown: string; readonly tableIndex: number } {
+): { readonly tableMarkdown: string; readonly tableIndex: number; readonly lookupText: string } {
   const lines = document.split("\n");
   const tables: string[][] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -256,20 +397,19 @@ export function editMarkdownTable(
     tables.push(rows);
   }
 
-  const tablesContainingMatch: number[] = [];
-  const matches: { tableIdx: number; matchTableOrdinal: number; rowIdx: number }[] = [];
+  const plainMatch = markdownLookupText(options.match);
+  const matches: { tableIdx: number; rowIdx: number }[] = [];
   for (let tableIdx = 0; tableIdx < tables.length; tableIdx++) {
     const rows = tables[tableIdx] as string[];
-    const tableMatches: number[] = [];
     for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
       if (rowIdx === 1) continue;
       if (options.action !== "table_row_insert_after" && rowIdx === 0) continue;
-      if ((rows[rowIdx] as string).includes(options.match)) tableMatches.push(rowIdx);
+      const row = rows[rowIdx] as string;
+      const plainCells = splitTableCells(row).map(canvasPlainText);
+      if (rowMatchesQuery(row, plainCells, options.match, plainMatch)) {
+        matches.push({ tableIdx, rowIdx });
+      }
     }
-    const headerOrDataHasMatch = rows.some((line, rowIdx) => rowIdx !== 1 && line.includes(options.match));
-    if (headerOrDataHasMatch) tablesContainingMatch.push(tableIdx);
-    const matchTableOrdinal = tablesContainingMatch.indexOf(tableIdx);
-    for (const rowIdx of tableMatches) matches.push({ tableIdx, matchTableOrdinal, rowIdx });
   }
 
   if (matches.length === 0) {
@@ -289,10 +429,26 @@ export function editMarkdownTable(
   const chosen = matches[pick] as (typeof matches)[number];
   const updated = [...(tables[chosen.tableIdx] as string[])];
   const currentRow = updated[chosen.rowIdx] as string;
-  if (options.expected !== undefined && !currentRow.includes(options.expected.trim())) {
-    throw new Error(
-      "the table row changed since you read it (expected text was not found); read the canvas again with canvas_read",
-    );
+  if (options.expected !== undefined) {
+    const exp = options.expected.trim();
+    const plainExp = markdownLookupText(exp);
+    const currentPlainCells = splitTableCells(currentRow).map(canvasPlainText);
+    const matchesPlain =
+      exp === plainExp &&
+      plainExp !== "" &&
+      (currentPlainCells.some((cell) => cell.includes(plainExp)) ||
+        currentPlainCells.join(" ").includes(plainExp));
+    if (!currentRow.includes(exp) && !matchesPlain) {
+      throw new Error(
+        "the table row changed since you read it (expected text was not found); read the canvas again with canvas_read",
+      );
+    }
+  }
+
+  const lookupText = chooseTableLookupText(tables, chosen.tableIdx, currentRow, options.match, plainMatch);
+  let tableIndex = 0;
+  for (let t = 0; t < chosen.tableIdx; t++) {
+    if (tableHasPlainText(tables[t] as string[], lookupText)) tableIndex++;
   }
 
   if (options.action === "table_row_delete") {
@@ -305,5 +461,5 @@ export function editMarkdownTable(
     if (options.action === "table_row_replace") updated[chosen.rowIdx] = nextRow;
     else updated.splice(chosen.rowIdx + 1, 0, nextRow);
   }
-  return { tableMarkdown: updated.join("\n"), tableIndex: chosen.matchTableOrdinal };
+  return { tableMarkdown: updated.join("\n"), tableIndex, lookupText };
 }

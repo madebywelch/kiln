@@ -297,6 +297,59 @@ describe("canvas_edit", () => {
       ],
     });
   });
+
+  it("looks up linked table rows and regular sections using plain rendered text", async () => {
+    replies["files.info"] = () => ({
+      ok: true,
+      file: { title: "Roadmap", url_private_download: "https://files.slack.com/files-pri/T1-F0/links" },
+    });
+    files["/files-pri/T1-F0/links"] =
+      '<table><tr><th>Date</th><th>Update</th></tr><tr><td>Dec 14</td><td>Done so far: <a href="https://github.com/acme/web/pull/1485">PR #1485</a></td></tr></table>';
+    replies["canvases.sections.lookup"] = (body) => {
+      const criteria = body.criteria as { contains_text?: string };
+      return {
+        ok: true,
+        sections: criteria.contains_text === "Done so far: PR #1485" ? [{ id: "tbl-links" }] : [],
+      };
+    };
+
+    await run(canvasEdit, {
+      canvas: "F0CANVAS01",
+      action: "table_row_replace",
+      section: { text: "Done so far: [PR #1485]" },
+      expected: "Done so far: [PR #1485]",
+      markdown: "| Dec 14 | Shipped [PR #1485](https://github.com/acme/web/pull/1485) |",
+    });
+    expect(callsTo("canvases.sections.lookup")[0]?.body).toMatchObject({
+      criteria: { contains_text: "Done so far: PR #1485", section_types: ["table"] },
+    });
+    expect(callsTo("canvases.edit")[0]?.body).toMatchObject({
+      changes: [{ operation: "replace", section_id: "tbl-links" }],
+    });
+
+    calls = [];
+    replies["canvases.sections.lookup"] = (body) => {
+      const criteria = body.criteria as { contains_text?: string };
+      return {
+        ok: true,
+        sections: criteria.contains_text === "Done so far: PR #1485" ? [{ id: "sec-1" }] : [],
+      };
+    };
+    await run(canvasEdit, {
+      canvas: "F0CANVAS01",
+      action: "replace",
+      section: { text: "Done so far: [PR #1485]" },
+      markdown: "Shipped",
+    });
+    expect(
+      callsTo("canvases.sections.lookup").map(
+        (c) => (c.body.criteria as { contains_text: string }).contains_text,
+      ),
+    ).toEqual(["Done so far: [PR #1485]", "Done so far: PR #1485"]);
+    expect(callsTo("canvases.edit")[0]?.body).toMatchObject({
+      changes: [{ operation: "replace", section_id: "sec-1" }],
+    });
+  });
 });
 
 describe("canvas_read", () => {
@@ -326,14 +379,45 @@ describe("canvas_read", () => {
     expect(callsTo("download")).toEqual([]);
   });
 
-  it("clips a long canvas", async () => {
+  it("paginates a long canvas with offset, limit, next, and negative offset from the end", async () => {
     replies["files.info"] = () => ({
       ok: true,
       file: { title: "Big", url_private: "https://files.slack.com/files-pri/T1-F0BIG/canvas" },
     });
-    files["/files-pri/T1-F0BIG/canvas"] = `<p>${"word ".repeat(20_000)}</p>`;
-    const out = (await run(canvasRead, { canvas: "F0CANVAS01" })) as { markdown: string };
-    expect(out.markdown).toMatch(/\[canvas clipped at 60000 characters\]$/);
+    const full = `${"word ".repeat(15_000)}TAIL-MARKER`;
+    files["/files-pri/T1-F0BIG/canvas"] = `<p>${full}</p>`;
+
+    const first = (await run(canvasRead, { canvas: "F0CANVAS01" })) as {
+      markdown: string;
+      chars: number;
+      offset: number;
+      next?: number;
+    };
+    expect(first.chars).toBe(full.length);
+    expect(first.offset).toBe(0);
+    expect(first.next).toBe(60_000);
+    expect(first.markdown).toMatch(/\[characters 0 to 60000 of \d+; read on with offset 60000\]$/);
+
+    const rest = (await run(canvasRead, { canvas: "F0CANVAS01", offset: first.next })) as {
+      markdown: string;
+      chars: number;
+      offset: number;
+      next?: number;
+    };
+    expect(rest.offset).toBe(60_000);
+    expect(rest.next).toBeUndefined();
+    expect(rest.markdown).toContain("TAIL-MARKER");
+    expect(rest.markdown).toMatch(/\[characters 60000 to \d+ of \d+\]$/);
+
+    const tail = (await run(canvasRead, { canvas: "F0CANVAS01", offset: -100, limit: 100 })) as {
+      markdown: string;
+      chars: number;
+      offset: number;
+      next?: number;
+    };
+    expect(tail.offset).toBe(full.length - 100);
+    expect(tail.next).toBeUndefined();
+    expect(tail.markdown).toContain("TAIL-MARKER");
   });
 });
 
