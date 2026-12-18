@@ -118,6 +118,7 @@ export async function probeModel(
   const model = selection.model;
   if (!model) return { ok: true };
   const known = resolveModelSpec(model, custom);
+  const wireModel = known?.apiModel ?? model;
   const api =
     known?.api ??
     (selection.harness === "claude"
@@ -145,10 +146,10 @@ export async function probeModel(
         };
   const body =
     api === "anthropic-messages"
-      ? { model, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }
+      ? { model: wireModel, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }
       : api === "openai-completions"
-        ? { model, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }
-        : { model, max_output_tokens: 16, input: "ping" };
+        ? { model: wireModel, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }
+        : { model: wireModel, max_output_tokens: 16, input: "ping" };
   try {
     const response = await fetchFn(url, {
       method: "POST",

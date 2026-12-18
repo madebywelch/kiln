@@ -26,6 +26,8 @@ export interface ModelCost {
 export interface ModelSpec {
   /** Canonical model ID sent to the coding CLI and inference endpoint. */
   readonly id: string;
+  /** Exact wire model ID sent to the inference endpoint when `id` is a CLI alias (such as `sonnet`). */
+  readonly apiModel?: string | undefined;
   /** Short human-friendly label for Slack UI menus and cards. */
   readonly label: string;
   readonly harness: Harness;
@@ -85,6 +87,7 @@ export const BUILTIN_MODELS: readonly ModelSpec[] = [
   },
   {
     id: "sonnet",
+    apiModel: "claude-sonnet-5-5",
     label: "Claude Sonnet",
     harness: "claude",
     api: "anthropic-messages",
@@ -99,6 +102,7 @@ export const BUILTIN_MODELS: readonly ModelSpec[] = [
   },
   {
     id: "haiku",
+    apiModel: "claude-haiku-5-5",
     label: "Claude Haiku (fast)",
     harness: "claude",
     api: "anthropic-messages",
@@ -112,6 +116,7 @@ export const BUILTIN_MODELS: readonly ModelSpec[] = [
   },
   {
     id: "opus",
+    apiModel: "claude-opus-5-5",
     label: "Claude Opus (heavy)",
     harness: "claude",
     api: "anthropic-messages",

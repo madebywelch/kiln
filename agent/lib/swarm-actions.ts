@@ -165,16 +165,28 @@ export async function handleSwarmAction(
   const tell = (text: string) =>
     channel && user ? deps.postEphemeral(channel, user, thread, text) : Promise.resolve(undefined);
 
+  const showNotice = async (title: string, message: string) => {
+    if (payload.trigger_id) {
+      try {
+        await deps.openView(payload.trigger_id, noticeModal(title, message));
+        return;
+      } catch (error) {
+        deps.log("swarm_card.modal_failed", { swarm: id, title, error: messageOf(error) });
+      }
+    }
+    await tell(`*${title}*\n${message}`);
+  };
+
   if (action.action_id === SWARM_CUSTOMIZE_ACTION_ID && payload.trigger_id) {
     let view: Record<string, unknown>;
     try {
       const swarm = await readSwarm(deps.team, id);
       view =
         swarm.phase === "completed" || swarm.phase === "canceled"
-          ? noticeModal("Swarm already finished", `#${swarm.ref} is already ${swarm.phase}.`)
+          ? noticeModal("Swarm already done", `#${swarm.ref} is already ${swarm.phase}.`)
           : customizeSwarmModal(swarm, deps.customModels);
     } catch (error) {
-      view = noticeModal("Cannot customize swarm", escapeMrkdwn(messageOf(error)));
+      view = noticeModal("Cannot customize", escapeMrkdwn(messageOf(error)));
     }
     await deps.openView(payload.trigger_id, view);
     return ack();
@@ -186,7 +198,7 @@ export async function handleSwarmAction(
       const swarm = await readSwarm(deps.team, id);
       view =
         swarm.phase === "completed" || swarm.phase === "canceled"
-          ? noticeModal("Swarm already finished", `#${swarm.ref} is already ${swarm.phase}.`)
+          ? noticeModal("Swarm already done", `#${swarm.ref} is already ${swarm.phase}.`)
           : raiseCapModal(swarm);
     } catch (error) {
       view = noticeModal("Cannot update caps", escapeMrkdwn(messageOf(error)));
@@ -222,27 +234,23 @@ export async function handleSwarmAction(
     try {
       const current = await readSwarm(deps.team, id);
       if (revision !== undefined && current.controlRevision !== revision) {
-        if (payload.trigger_id) {
-          await deps.openView(
-            payload.trigger_id,
-            noticeModal(
-              "Card updated",
-              "This swarm changed since you opened this card. Review the updated card and click again.",
-            ),
-          );
-        }
+        await showNotice(
+          "Card updated",
+          "This swarm changed since you opened this card. Review the updated card and click again.",
+        );
         deps.waitUntil(deps.refreshCard(id));
         return ack();
       }
       if (deps.probeModel) {
-        const workerProbe = await deps.probeModel(current.worker);
+        const [workerProbe, verifierProbe] = await Promise.all([
+          deps.probeModel(current.worker),
+          current.verify === "blind" && current.verifier
+            ? deps.probeModel(current.verifier)
+            : Promise.resolve({ ok: true } as const),
+        ]);
         if (!workerProbe.ok) {
           const msg = `Worker model \`${escapeMrkdwn(current.worker.model ?? current.worker.harness)}\` failed its pre-flight check on your inference endpoint:\n\n\`${escapeMrkdwn(workerProbe.why)}\`\n\nNo machines were launched. Click *Customize* on the swarm card to pick a working model (such as \`gpt-6.2-sol\` or \`sonnet\`), or fix the upstream provider route and try again.`;
-          if (payload.trigger_id) {
-            await deps.openView(payload.trigger_id, noticeModal("Model endpoint check failed", msg));
-          } else {
-            await tell(msg);
-          }
+          await showNotice("Model check failed", msg);
           deps.log("swarm_card.probe_failed", {
             swarm: id,
             role: "worker",
@@ -251,34 +259,20 @@ export async function handleSwarmAction(
           });
           return ack();
         }
-        if (current.verify === "blind" && current.verifier) {
-          const verifierProbe = await deps.probeModel(current.verifier);
-          if (!verifierProbe.ok) {
-            const msg = `Blind verifier model \`${escapeMrkdwn(current.verifier.model ?? current.verifier.harness)}\` failed its pre-flight check:\n\n\`${escapeMrkdwn(verifierProbe.why)}\`\n\nNo machines were launched. Click *Customize* to pick another verifier model or switch verification mode.`;
-            if (payload.trigger_id) {
-              await deps.openView(payload.trigger_id, noticeModal("Verifier model check failed", msg));
-            } else {
-              await tell(msg);
-            }
-            deps.log("swarm_card.probe_failed", {
-              swarm: id,
-              role: "verifier",
-              model: current.verifier.model,
-              why: verifierProbe.why,
-            });
-            return ack();
-          }
+        if (!verifierProbe.ok && current.verifier) {
+          const msg = `Blind verifier model \`${escapeMrkdwn(current.verifier.model ?? current.verifier.harness)}\` failed its pre-flight check:\n\n\`${escapeMrkdwn(verifierProbe.why)}\`\n\nNo machines were launched. Click *Customize* to pick another verifier model or switch verification mode.`;
+          await showNotice("Verifier check failed", msg);
+          deps.log("swarm_card.probe_failed", {
+            swarm: id,
+            role: "verifier",
+            model: current.verifier.model,
+            why: verifierProbe.why,
+          });
+          return ack();
         }
       }
     } catch (error) {
-      if (payload.trigger_id) {
-        await deps.openView(
-          payload.trigger_id,
-          noticeModal("Cannot approve swarm", escapeMrkdwn(messageOf(error))),
-        );
-      } else {
-        await tell(`Cannot approve swarm: ${messageOf(error)}`);
-      }
+      await showNotice("Cannot approve swarm", escapeMrkdwn(messageOf(error)));
       return ack();
     }
 

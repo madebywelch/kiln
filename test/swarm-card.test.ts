@@ -206,7 +206,9 @@ describe("Swarm Slack interactivity handler", () => {
     expect(resp?.status).toBe(200);
     await Promise.all(calls.pending);
     expect(calls.views).toHaveLength(1);
-    expect(JSON.stringify(calls.views[0])).toContain("Model endpoint check failed");
+    const view = calls.views[0] as { title?: { text?: string } };
+    expect(view.title?.text).toBe("Model check failed");
+    expect((view.title?.text ?? "").length).toBeLessThanOrEqual(24);
     expect(JSON.stringify(calls.views[0])).toContain("Customize");
     /* Zero jobs dispatched and zero launches attempted */
     expect(await listSwarmJobs(team, swarm.id)).toHaveLength(0);

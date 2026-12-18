@@ -194,11 +194,13 @@ export function secretModal(context: ModalContext): Record<string, unknown> {
 }
 
 export function noticeModal(title: string, text: string): Record<string, unknown> {
+  const safeTitle = title.length > 24 ? `${title.slice(0, 23)}…` : title;
+  const safeText = text.length > 3_000 ? `${text.slice(0, 2_999)}…` : text;
   return {
     type: "modal",
-    title: { type: "plain_text", text: title },
+    title: { type: "plain_text", text: safeTitle },
     close: { type: "plain_text", text: "Close" },
-    blocks: [{ type: "section", text: { type: "mrkdwn", text } }],
+    blocks: [{ type: "section", text: { type: "mrkdwn", text: safeText } }],
   };
 }
 

@@ -152,16 +152,20 @@ describe("probeModel", () => {
     }
   });
 
-  it("probes /v1/messages for Claude and /v1/responses for GPT models", async () => {
-    const urls: string[] = [];
-    const fetchFn = (async (input: RequestInfo | URL) => {
-      urls.push(String(input));
+  it("probes /v1/messages for Claude (expanding CLI aliases like sonnet) and /v1/responses for GPT models", async () => {
+    const calls: { url: string; model?: string }[] = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = init?.body ? (JSON.parse(String(init.body)) as { model?: string }) : {};
+      calls.push({ url: String(input), model: body.model });
       return new Response("{}", { status: 200 });
     }) as typeof fetch;
 
     await probeModel(inference, { harness: "claude", model: "sonnet" }, undefined, fetchFn);
     await probeModel(inference, { harness: "pi", model: "gpt-6.2-sol" }, undefined, fetchFn);
-    expect(urls).toEqual(["https://llm.example.com/v1/messages", "https://llm.example.com/v1/responses"]);
+    expect(calls).toEqual([
+      { url: "https://llm.example.com/v1/messages", model: "claude-sonnet-5-5" },
+      { url: "https://llm.example.com/v1/responses", model: "gpt-6.2-sol" },
+    ]);
   });
 });
 
