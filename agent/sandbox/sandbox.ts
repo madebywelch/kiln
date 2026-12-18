@@ -25,7 +25,7 @@ const AGENT_TEMPLATE_SLUG = "kiln-agent";
 const NODE_GLOBAL_MODULES = "/usr/local/lib/node_modules";
 
 /** The playwright-core release baked into the agent sandbox for `/usr/local/bin/screenshot`. */
-export const PLAYWRIGHT_CORE_VERSION = "1.65.2";
+export const PLAYWRIGHT_CORE_VERSION = "1.66.0";
 
 /**
  * Headless Chrome screenshot CLI baked into `/usr/local/bin/screenshot` on the `kiln-agent`
