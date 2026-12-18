@@ -107,6 +107,7 @@ export default defineChannel({
               };
             },
             openView: (triggerId, view) => slackApi("views.open", { trigger_id: triggerId, view }),
+            updateView: (viewId, view) => slackApi("views.update", { view_id: viewId, view }),
             postMessage: (channel, thread, text) =>
               slackApi("chat.postMessage", { channel, text, ...(thread ? { thread_ts: thread } : {}) }),
             postEphemeral: (channel, user, thread, text) =>

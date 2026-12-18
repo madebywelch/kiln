@@ -638,4 +638,25 @@ describe("Ring0 resilience: capacity vs plan_limit, size fallback, and no failed
     const reloaded = (await team.thread(ordinary.id, { limit: 1 })).message;
     expect(reloaded.labels[RESUMED_AT_LABEL]).toBeUndefined();
   });
+
+  it("never serializes SwarmView-only fields inside the kiln-swarm JSON fence after edits", async () => {
+    const proposed = await createSwarmProposal(team, memDrive, {
+      repo: "web",
+      kind: "change",
+      title: "Compact metadata fence",
+      goal: "A goal text that should never be duplicated inside the JSON metadata block.",
+      units: units(2),
+      origin,
+    });
+    await customizeSwarm(team, memDrive, proposed.swarm.id, { caps: { usd: 30 } }, "U1");
+    await approveSwarm(team, memDrive, proposed.swarm.id, "full", "U1");
+    const root = (await team.thread(proposed.swarm.id, { limit: 1 })).message;
+    const match = /```kiln-swarm\n([^\n]+)\n```$/.exec(root.text);
+    expect(match?.[1]).toBeDefined();
+    const rawMeta = JSON.parse(match?.[1] ?? "{}") as Record<string, unknown>;
+    for (const forbidden of ["id", "ref", "state", "title", "goal", "createdAt", "revision"]) {
+      expect(rawMeta[forbidden]).toBeUndefined();
+    }
+    expect(rawMeta.phase).toBe("running");
+  });
 });

@@ -11,11 +11,13 @@
 import type { Board } from "@vercel/board";
 import type { Harness, MachineSize, Selection } from "../../lib/config.ts";
 import type { ModelProbeResult } from "../../lib/inference.ts";
+import { jobRef } from "../../lib/jobs.ts";
 import type { Log } from "../../lib/machines.ts";
 import type { CustomModelConfig } from "../../lib/models.ts";
 import {
   customizeSwarmModal,
   decodeSwarmActionValue,
+  loadingModal,
   raiseCapModal,
   SWARM_ACTION_PREFIX,
   SWARM_APPROVE_ACTION_ID,
@@ -55,6 +57,7 @@ export interface SwarmActionDeps {
   readonly team: Board;
   readonly drive: () => Promise<SwarmDrive>;
   readonly openView: (triggerId: string, view: Record<string, unknown>) => Promise<unknown>;
+  readonly updateView?: (viewId: string, view: Record<string, unknown>) => Promise<unknown>;
   readonly postMessage: (channel: string, thread: string | undefined, text: string) => Promise<unknown>;
   readonly postEphemeral: (
     channel: string,
@@ -177,52 +180,111 @@ export async function handleSwarmAction(
     await tell(`*${title}*\n${message}`);
   };
 
-  if (action.action_id === SWARM_CUSTOMIZE_ACTION_ID && payload.trigger_id) {
-    let view: Record<string, unknown>;
-    try {
-      const swarm = await readSwarm(deps.team, id);
-      view =
-        swarm.phase === "completed" || swarm.phase === "canceled"
-          ? noticeModal("Swarm already done", `#${swarm.ref} is already ${swarm.phase}.`)
-          : customizeSwarmModal(swarm, deps.customModels);
-    } catch (error) {
-      view = noticeModal("Cannot customize", escapeMrkdwn(messageOf(error)));
+  /**
+   * Opens a placeholder modal immediately within Slack's 3-second interactivity deadline, returns
+   * `200 OK`, and populates the real modal via `views.update` in `waitUntil`. Falls back to a
+   * synchronous open only when `updateView` is not provided.
+   */
+  const openAsyncModal = async (
+    triggerId: string,
+    loadingTitle: string,
+    loadingText: string,
+    buildView: () => Promise<Record<string, unknown>>,
+  ): Promise<Response> => {
+    if (!deps.updateView) {
+      let view: Record<string, unknown>;
+      try {
+        view = await buildView();
+      } catch (error) {
+        view = noticeModal(loadingTitle, escapeMrkdwn(messageOf(error)));
+      }
+      try {
+        await deps.openView(triggerId, view);
+      } catch (error) {
+        deps.log("swarm_card.modal_open_failed", { swarm: id, title: loadingTitle, error: messageOf(error) });
+        deps.waitUntil(tell(`*${loadingTitle}*\n${escapeMrkdwn(messageOf(error))}`));
+      }
+      return ack();
     }
-    await deps.openView(payload.trigger_id, view);
+    let viewId: string | undefined;
+    try {
+      const opened = (await deps.openView(triggerId, loadingModal(loadingTitle, loadingText))) as
+        | { view?: { id?: string } }
+        | undefined;
+      viewId = opened?.view?.id;
+    } catch (error) {
+      deps.log("swarm_card.modal_open_failed", { swarm: id, title: loadingTitle, error: messageOf(error) });
+      deps.waitUntil(tell(`Could not open ${loadingTitle}: ${escapeMrkdwn(messageOf(error))}`));
+      return ack();
+    }
+    if (!viewId) {
+      deps.log("swarm_card.modal_no_view_id", { swarm: id, title: loadingTitle });
+      return ack();
+    }
+    const targetViewId = viewId;
+    const updateView = deps.updateView;
+    deps.waitUntil(
+      (async () => {
+        let view: Record<string, unknown>;
+        try {
+          view = await buildView();
+        } catch (error) {
+          view = noticeModal(loadingTitle, escapeMrkdwn(messageOf(error)));
+        }
+        try {
+          await updateView(targetViewId, view);
+        } catch (error) {
+          deps.log("swarm_card.modal_update_failed", {
+            swarm: id,
+            title: loadingTitle,
+            viewId: targetViewId,
+            error: messageOf(error),
+          });
+          await tell(`*${loadingTitle}*\nCould not finish loading: ${escapeMrkdwn(messageOf(error))}`);
+        }
+      })(),
+    );
     return ack();
+  };
+
+  const ref = jobRef(id);
+
+  if (action.action_id === SWARM_CUSTOMIZE_ACTION_ID && payload.trigger_id) {
+    return openAsyncModal(payload.trigger_id, `Customize #${ref}`, "Loading swarm settings…", async () => {
+      const swarm = await readSwarm(deps.team, id);
+      return swarm.phase === "completed" || swarm.phase === "canceled"
+        ? noticeModal("Swarm already done", `#${swarm.ref} is already ${swarm.phase}.`)
+        : customizeSwarmModal(swarm, deps.customModels);
+    });
   }
 
   if (action.action_id === SWARM_RAISE_CAP_ACTION_ID && payload.trigger_id) {
-    let view: Record<string, unknown>;
-    try {
+    return openAsyncModal(payload.trigger_id, `Raise cap #${ref}`, "Loading swarm caps…", async () => {
       const swarm = await readSwarm(deps.team, id);
-      view =
-        swarm.phase === "completed" || swarm.phase === "canceled"
-          ? noticeModal("Swarm already done", `#${swarm.ref} is already ${swarm.phase}.`)
-          : raiseCapModal(swarm);
-    } catch (error) {
-      view = noticeModal("Cannot update caps", escapeMrkdwn(messageOf(error)));
-    }
-    await deps.openView(payload.trigger_id, view);
-    return ack();
+      return swarm.phase === "completed" || swarm.phase === "canceled"
+        ? noticeModal("Swarm already done", `#${swarm.ref} is already ${swarm.phase}.`)
+        : raiseCapModal(swarm);
+    });
   }
 
   if (action.action_id === SWARM_DETAILS_ACTION_ID && payload.trigger_id) {
-    let view: Record<string, unknown>;
-    try {
-      const drive = await deps.drive();
-      const [swarm, plan, ledger, children] = await Promise.all([
-        readSwarm(deps.team, id),
-        readSwarmPlan(drive, id),
-        readSwarmLedger(drive, id),
-        listSwarmJobs(deps.team, id),
-      ]);
-      view = swarmDetailsModal(swarm, plan, ledger, children);
-    } catch (error) {
-      view = noticeModal("Cannot load details", escapeMrkdwn(messageOf(error)));
-    }
-    await deps.openView(payload.trigger_id, view);
-    return ack();
+    return openAsyncModal(
+      payload.trigger_id,
+      `Swarm #${ref}`,
+      "Loading live swarm status and units…",
+      async () => {
+        const [swarm, children, driveData] = await Promise.all([
+          readSwarm(deps.team, id),
+          listSwarmJobs(deps.team, id),
+          deps
+            .drive()
+            .then((d) => Promise.all([readSwarmPlan(d, id), readSwarmLedger(d, id)]))
+            .catch(() => [null, { version: 1 as const, entries: {} }] as const),
+        ]);
+        const [plan, ledger] = driveData;
+        return swarmDetailsModal(swarm, plan, ledger, children);
+      },
+    );
   }
 
   if (
@@ -231,65 +293,82 @@ export async function handleSwarmAction(
     action.action_id === SWARM_EXPAND_ACTION_ID
   ) {
     const mode = action.action_id === SWARM_PILOT_ACTION_ID ? "pilot" : "full";
-    try {
-      const current = await readSwarm(deps.team, id);
-      if (revision !== undefined && current.controlRevision !== revision) {
-        await showNotice(
-          "Card updated",
-          "This swarm changed since you opened this card. Review the updated card and click again.",
-        );
-        deps.waitUntil(deps.refreshCard(id));
-        return ack();
-      }
-      if (deps.probeModel) {
-        const [workerProbe, verifierProbe] = await Promise.all([
-          deps.probeModel(current.worker),
-          current.verify === "blind" && current.verifier
-            ? deps.probeModel(current.verifier)
-            : Promise.resolve({ ok: true } as const),
-        ]);
-        if (!workerProbe.ok) {
-          const msg = `Worker model \`${escapeMrkdwn(current.worker.model ?? current.worker.harness)}\` failed its pre-flight check on your inference endpoint:\n\n\`${escapeMrkdwn(workerProbe.why)}\`\n\nNo machines were launched. Click *Customize* on the swarm card to pick a working model (such as \`gpt-6.2-sol\` or \`sonnet\`), or fix the upstream provider route and try again.`;
-          await showNotice("Model check failed", msg);
-          deps.log("swarm_card.probe_failed", {
-            swarm: id,
-            role: "worker",
-            model: current.worker.model,
-            why: workerProbe.why,
-          });
-          return ack();
-        }
-        if (!verifierProbe.ok && current.verifier) {
-          const msg = `Blind verifier model \`${escapeMrkdwn(current.verifier.model ?? current.verifier.harness)}\` failed its pre-flight check:\n\n\`${escapeMrkdwn(verifierProbe.why)}\`\n\nNo machines were launched. Click *Customize* to pick another verifier model or switch verification mode.`;
-          await showNotice("Verifier check failed", msg);
-          deps.log("swarm_card.probe_failed", {
-            swarm: id,
-            role: "verifier",
-            model: current.verifier.model,
-            why: verifierProbe.why,
-          });
-          return ack();
-        }
-      }
-    } catch (error) {
-      await showNotice("Cannot approve swarm", escapeMrkdwn(messageOf(error)));
-      return ack();
-    }
-
+    const isExpand = action.action_id === SWARM_EXPAND_ACTION_ID;
     deps.waitUntil(
       (async () => {
         try {
-          const { dispatched } = await approveSwarm(deps.team, await deps.drive(), id, mode, user, {
+          const current = await readSwarm(deps.team, id);
+          if (revision !== undefined && current.controlRevision !== revision) {
+            await showNotice(
+              "Card updated",
+              "This swarm changed since you opened this card. Review the updated card and click again.",
+            );
+            await deps.refreshCard(id);
+            return;
+          }
+          if (deps.probeModel) {
+            const [workerProbe, verifierProbe] = await Promise.all([
+              deps.probeModel(current.worker),
+              current.verify === "blind" && current.verifier
+                ? deps.probeModel(current.verifier)
+                : Promise.resolve({ ok: true } as const),
+            ]);
+            if (!workerProbe.ok) {
+              const msg = `Worker model \`${escapeMrkdwn(current.worker.model ?? current.worker.harness)}\` failed its pre-flight check on your inference endpoint:\n\n\`${escapeMrkdwn(workerProbe.why)}\`\n\nNo machines were launched. Click *Customize* on the swarm card to pick a working model (such as \`gpt-6.2-sol\` or \`sonnet\`), or fix the upstream provider route and try again.`;
+              await showNotice("Model check failed", msg);
+              deps.log("swarm_card.probe_failed", {
+                swarm: id,
+                role: "worker",
+                model: current.worker.model,
+                why: workerProbe.why,
+              });
+              return;
+            }
+            if (!verifierProbe.ok && current.verifier) {
+              const msg = `Blind verifier model \`${escapeMrkdwn(current.verifier.model ?? current.verifier.harness)}\` failed its pre-flight check:\n\n\`${escapeMrkdwn(verifierProbe.why)}\`\n\nNo machines were launched. Click *Customize* to pick another verifier model or switch verification mode.`;
+              await showNotice("Verifier check failed", msg);
+              deps.log("swarm_card.probe_failed", {
+                swarm: id,
+                role: "verifier",
+                model: current.verifier.model,
+                why: verifierProbe.why,
+              });
+              return;
+            }
+          }
+          const { swarm, dispatched } = await approveSwarm(deps.team, await deps.drive(), id, mode, user, {
             ...(revision !== undefined ? { revision } : {}),
             ...(planHash ? { planHash } : {}),
           });
           deps.log("swarm_card.approved", { swarm: id, mode, user, dispatched: dispatched.length });
-          await deps.refreshCard(id);
+          const targetChannel = channel || swarm.origin?.channelId || "";
+          const targetThread = thread ?? swarm.origin?.threadTs;
+          const actionText =
+            mode === "pilot"
+              ? `started pilot for swarm *#${swarm.ref}* (${dispatched.length} of ${swarm.totalUnits} units)`
+              : isExpand
+                ? `expanded swarm *#${swarm.ref}* (+${dispatched.length} ${dispatched.length === 1 ? "unit" : "units"})`
+                : `approved swarm *#${swarm.ref}* (${dispatched.length} ${dispatched.length === 1 ? "unit" : "units"})`;
+          const maxLaunch = Math.min(swarm.caps.maxConcurrent, dispatched.length);
+          const launchNote =
+            maxLaunch > 0
+              ? ` — launching up to ${maxLaunch} ${maxLaunch === 1 ? "worker" : "workers"} now…`
+              : ".";
+          await Promise.all([
+            deps.refreshCard(id),
+            targetChannel && user
+              ? deps
+                  .postMessage(targetChannel, targetThread, `<@${user}> ${actionText}${launchNote}`)
+                  .catch((error: unknown) => {
+                    deps.log("swarm_card.announce_failed", { swarm: id, error: messageOf(error) });
+                  })
+              : Promise.resolve(),
+          ]);
           await deps.launchNow();
           await deps.refreshCard(id);
         } catch (error) {
           deps.log("swarm_card.approve_failed", { swarm: id, mode, error: messageOf(error) });
-          await tell(`Swarm approval failed: ${messageOf(error)}`);
+          await showNotice("Cannot approve swarm", escapeMrkdwn(messageOf(error)));
           await deps.refreshCard(id);
         }
       })(),

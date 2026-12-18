@@ -392,6 +392,19 @@ export interface EncodedSwarm {
   readonly labels: Record<string, string>;
 }
 
+const SWARM_VIEW_ONLY_KEYS = new Set(["id", "ref", "state", "title", "goal", "createdAt", "revision"]);
+
+/** Strips `SwarmView`-only properties before serializing `SwarmMeta` into the `kiln-swarm` fence. */
+function cleanSwarmMeta(meta: SwarmMeta): SwarmMeta {
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(meta)) {
+    if (value !== undefined && !SWARM_VIEW_ONLY_KEYS.has(key)) {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned as unknown as SwarmMeta;
+}
+
 export function encodeSwarm(spec: SwarmSpec): EncodedSwarm {
   const title = spec.title.trim();
   const goal = spec.goal.trim();
@@ -406,7 +419,7 @@ export function encodeSwarm(spec: SwarmSpec): EncodedSwarm {
   if (!repo || /[\p{Cc}]/u.test(repo) || Buffer.byteLength(repo) > LABEL_VALUE_BYTES) {
     throw new SwarmError("swarm repo label is invalid");
   }
-  const text = `## ${title}\n\n${goal}\n\n\`\`\`kiln-swarm\n${JSON.stringify(spec.meta)}\n\`\`\``;
+  const text = `## ${title}\n\n${goal}\n\n\`\`\`kiln-swarm\n${JSON.stringify(cleanSwarmMeta(spec.meta))}\n\`\`\``;
   if (text.length > MAX_SWARM_TEXT_CHARS) {
     throw new SwarmError(`swarm text is over ${MAX_SWARM_TEXT_CHARS} characters; shorten the goal`);
   }

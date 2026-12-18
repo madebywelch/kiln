@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import type { Board } from "@vercel/board";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleSwarmAction, type SwarmActionDeps } from "../agent/lib/swarm-actions.ts";
+import { LAUNCHES_LABEL } from "../lib/machines.ts";
 import {
   customizeSwarmModal,
   encodeSwarmActionValue,
@@ -24,6 +25,7 @@ import {
   sweepSwarmCards,
 } from "../lib/swarm-card.ts";
 import {
+  approveSwarm,
   createSwarmProposal,
   listSwarmJobs,
   parkSwarm,
@@ -78,6 +80,7 @@ let team: Board;
 let memDrive: MemoryDrive;
 let calls: {
   views: Record<string, unknown>[];
+  updatedViews: { viewId: string; view: Record<string, unknown> }[];
   posts: string[];
   ephemeral: string[];
   refreshed: string[];
@@ -88,7 +91,7 @@ let calls: {
 beforeEach(() => {
   team = testBoard();
   memDrive = new MemoryDrive();
-  calls = { views: [], posts: [], ephemeral: [], refreshed: [], launched: 0, pending: [] };
+  calls = { views: [], updatedViews: [], posts: [], ephemeral: [], refreshed: [], launched: 0, pending: [] };
 });
 
 function actionDeps(extra?: Partial<SwarmActionDeps>): SwarmActionDeps {
@@ -98,6 +101,12 @@ function actionDeps(extra?: Partial<SwarmActionDeps>): SwarmActionDeps {
     drive: async () => memDrive,
     openView: async (_trigger, view) => {
       calls.views.push(view);
+      return { ok: true, view: { id: `V_${calls.views.length}` } };
+    },
+    updateView: async (viewId, view) => {
+      calls.updatedViews.push({ viewId, view });
+      calls.views.push(view);
+      return { ok: true };
     },
     postMessage: async (_ch, _th, text) => {
       calls.posts.push(text);
@@ -229,10 +238,13 @@ describe("Swarm Slack interactivity handler", () => {
     const bad = signed(click(SWARM_CUSTOMIZE_ACTION_ID, encodeSwarmActionValue(swarm)), "wrong");
     expect(await handleSwarmAction(bad.body, bad.headers, actionDeps())).toBeUndefined();
 
-    /* Open Customize modal */
+    /* Open Customize modal: opens placeholder immediately, populates real modal in waitUntil */
     const openCust = signed(click(SWARM_CUSTOMIZE_ACTION_ID, encodeSwarmActionValue(swarm)));
     await handleSwarmAction(openCust.body, openCust.headers, actionDeps());
-    expect(calls.views.at(-1)?.callback_id).toBe(SWARM_CUSTOMIZE_CALLBACK_ID);
+    expect(calls.views.at(-1)?.callback_id).toBeUndefined();
+    expect(JSON.stringify(calls.views.at(-1))).toContain("Loading");
+    await Promise.all(calls.pending.splice(0));
+    expect(calls.updatedViews.at(-1)?.view.callback_id).toBe(SWARM_CUSTOMIZE_CALLBACK_ID);
 
     /* Submit Customize modal switching worker to gpt-6.2-sol and budget to $25 */
     const submitCust = signed({
@@ -275,7 +287,7 @@ describe("Swarm Slack interactivity handler", () => {
     expect(JSON.stringify(calls.views.at(-1))).toContain("Card updated");
     expect((await readSwarm(team, swarm.id)).phase).toBe("proposed");
 
-    /* Fresh click approves pilot */
+    /* Fresh click approves pilot, posts thread confirmation, refreshes card before & after launch */
     const pilotClick = signed(click(SWARM_PILOT_ACTION_ID, encodeSwarmActionValue(customized)));
     await handleSwarmAction(
       pilotClick.body,
@@ -286,6 +298,8 @@ describe("Swarm Slack interactivity handler", () => {
     expect((await readSwarm(team, swarm.id)).phase).toBe("pilot");
     expect(await listSwarmJobs(team, swarm.id)).toHaveLength(2);
     expect(calls.launched).toBe(1);
+    expect(calls.posts.at(-1)).toContain("started pilot for swarm");
+    expect(calls.refreshed.filter((id) => id === swarm.id).length).toBeGreaterThanOrEqual(2);
 
     /* Pause & Resume */
     const afterPilot = await readSwarm(team, swarm.id);
@@ -306,7 +320,8 @@ describe("Swarm Slack interactivity handler", () => {
       click(SWARM_RAISE_CAP_ACTION_ID, encodeSwarmActionValue(await readSwarm(team, swarm.id))),
     );
     await handleSwarmAction(openCap.body, openCap.headers, actionDeps());
-    expect(calls.views.at(-1)?.callback_id).toBe(SWARM_RAISE_CAP_CALLBACK_ID);
+    await Promise.all(calls.pending.splice(0));
+    expect(calls.updatedViews.at(-1)?.view.callback_id).toBe(SWARM_RAISE_CAP_CALLBACK_ID);
 
     const submitCap = signed({
       type: "view_submission",
@@ -331,15 +346,98 @@ describe("Swarm Slack interactivity handler", () => {
     expect(unparked.phase).toBe("pilot");
     expect(unparked.caps.usd).toBe(40);
 
-    /* Open Details modal */
+    /* Open Details modal: returns 200 after placeholder openView, populates units via updateView */
     const detailsClick = signed(click(SWARM_DETAILS_ACTION_ID, encodeSwarmActionValue(unparked)));
     await handleSwarmAction(detailsClick.body, detailsClick.headers, actionDeps());
-    expect(JSON.stringify(calls.views.at(-1))).toContain("u1");
+    expect(JSON.stringify(calls.views.at(-1))).toContain("Loading live swarm status");
+    await Promise.all(calls.pending.splice(0));
+    expect(JSON.stringify(calls.updatedViews.at(-1)?.view)).toContain("u1");
 
     /* Cancel */
     const cancelClick = signed(click(SWARM_CANCEL_ACTION_ID, encodeSwarmActionValue(unparked)));
     await handleSwarmAction(cancelClick.body, cancelClick.headers, actionDeps());
     await Promise.all(calls.pending.splice(0));
     expect((await readSwarm(team, swarm.id)).phase).toBe("canceled");
+  });
+
+  it("renders live starting, working, queued, and PR states directly on the swarm card", async () => {
+    const { swarm } = await createSwarmProposal(team, memDrive, {
+      repo: "web",
+      kind: "change",
+      title: "Live status card",
+      goal: "Show per-unit progress while workers run",
+      units,
+      origin: { channelId: "C0123", threadTs: THREAD },
+    });
+    const slackCalls: { op: string; body: Record<string, unknown> }[] = [];
+    const cardDeps = {
+      team,
+      log: () => {},
+      slack: async (op: string, body: Record<string, unknown>) => {
+        slackCalls.push({ op, body });
+        return { ok: true, ts: "1731712399.000700" };
+      },
+    };
+    await postSwarmCard(cardDeps, swarm, "C0123", THREAD);
+    const { dispatched } = await approveSwarm(team, memDrive, swarm.id, "full", "U999");
+
+    /* Unit 1 has a VM starting (launches=1), unit 2 is actively claimed (Working), units 3-4 are queued */
+    const [job1, job2] = dispatched;
+    if (!job1 || !job2) throw new Error("expected at least two dispatched jobs");
+    await team.label(job1.id, { set: { [LAUNCHES_LABEL]: "1" } });
+    const claim2 = await team.tasks.claim(job2.id, { lease: 300 });
+
+    const root = (await team.thread(swarm.id, { limit: 1 })).message;
+    expect(await showSwarmCard(cardDeps, root)).toBe("updated");
+    const firstUpdate = String(slackCalls.at(-1)?.body.blocks ?? "");
+    expect(firstUpdate).toContain("0/4 done · 1 working · 1 starting · 2 queued");
+    expect(firstUpdate).toContain("8/8 GiB · 2/2 VMs");
+    expect(firstUpdate).toContain("*Working*");
+    expect(firstUpdate).toContain("*Starting VM…*");
+    expect(firstUpdate).toContain("Queued");
+    expect(firstUpdate).toContain("`u1`");
+    expect(firstUpdate).toContain("`u2`");
+    expect(firstUpdate).toContain("`u3`");
+
+    /* Completing unit 2 with a PR updates the card with a clickable PR link */
+    await claim2.complete("Opened https://github.com/acme/web/pull/42");
+    const rootAfter = (await team.thread(swarm.id, { limit: 1 })).message;
+    expect(await showSwarmCard(cardDeps, rootAfter)).toBe("updated");
+    const secondUpdate = String(slackCalls.at(-1)?.body.blocks ?? "");
+    expect(secondUpdate).toContain("1/4 done · 1 starting · 2 queued");
+    expect(secondUpdate).toContain("<https://github.com/acme/web/pull/42|PR acme/web#42>");
+  });
+
+  it("acks Approve immediately and falls back to ephemeral notice if trigger_id expires during a slow probe", async () => {
+    const { swarm } = await createSwarmProposal(team, memDrive, {
+      repo: "web",
+      kind: "investigate",
+      title: "Slow probe fallback",
+      goal: "Never block Slack's 3-second webhook timeout on model probes",
+      units,
+      origin: { channelId: "C0123", threadTs: THREAD },
+    });
+    let resolveProbe!: (result: { ok: false; status: 502; why: string }) => void;
+    const probePromise = new Promise<{ ok: false; status: 502; why: string }>((resolve) => {
+      resolveProbe = resolve;
+    });
+    const req = signed(click(SWARM_APPROVE_ACTION_ID, encodeSwarmActionValue(swarm)));
+    const resp = await handleSwarmAction(
+      req.body,
+      req.headers,
+      actionDeps({
+        probeModel: () => probePromise,
+        openView: async () => {
+          throw new Error("Slack views.open failed: expired_trigger_id");
+        },
+      }),
+    );
+    /* Returned 200 OK before the slow probe even settled */
+    expect(resp?.status).toBe(200);
+    resolveProbe({ ok: false, status: 502, why: "upstream timeout" });
+    await Promise.all(calls.pending.splice(0));
+    expect(calls.ephemeral.at(-1)).toContain("Model check failed");
+    expect(calls.ephemeral.at(-1)).toContain("upstream timeout");
+    expect(calls.launched).toBe(0);
   });
 });
