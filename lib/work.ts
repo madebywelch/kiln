@@ -17,6 +17,8 @@ export const WORK_LABEL = { kiln: "work" } as const;
 export const MAX_WORK_TITLE_CHARS = 120;
 export const MAX_WORK_GOAL_CHARS = 5_000;
 export const MAX_WORK_TEXT_CHARS = 10_000;
+/** Board's `TaskNote` limit for task `result` / `reason` fields (1,000 chars); longer text is saved as a reply first. */
+export const MAX_WORK_NOTE_CHARS = 1_000;
 export const MAX_WORK_NEEDS = 20;
 const WORK_PAGE = 200;
 const LABEL_VALUE_BYTES = 256;
@@ -404,9 +406,24 @@ export async function updateWork(
     }
   }
 
-  if (patch.note?.trim()) {
-    await team.reply(id, patch.note.trim());
+  const postedNote = patch.note?.trim() ?? "";
+  if (postedNote) {
+    await team.reply(id, postedNote);
   }
+
+  /**
+   * Clips a task `result`/`reason` to Board's 1,000-char `TaskNote` limit. If it had to be clipped
+   * (and wasn't already posted via `patch.note`), posts the full untruncated text to the thread first
+   * so no detail is lost and Board never rejects the settle call mid-claim.
+   */
+  const boundedTaskNote = async (raw: string, label: string): Promise<string> => {
+    const trimmed = raw.trim();
+    if (trimmed.length <= MAX_WORK_NOTE_CHARS) return trimmed;
+    if (postedNote !== trimmed) {
+      await team.reply(id, `${label}: ${trimmed}`);
+    }
+    return clip(trimmed, MAX_WORK_NOTE_CHARS);
+  };
 
   let dependents: string[] | undefined;
   if (patch.action) {
@@ -416,9 +433,10 @@ export async function updateWork(
       case "block": {
         if (current.state === "completed" || current.state === "canceled")
           throw new WorkError(`work item #${current.ref} is already ${current.state}`);
+        const reason = await boundedTaskNote(patch.action.reason, "Blocked");
         await team.tasks.block(
           id,
-          patch.action.reason.trim(),
+          reason,
           patch.action.blockKind ? { kind: patch.action.blockKind } : undefined,
         );
         break;
@@ -438,12 +456,27 @@ export async function updateWork(
           );
         }
         if (current.state === "blocked") await team.tasks.unblock(id);
-        const claim = await team.tasks.claim(id);
-        await claim.complete(patch.action.result.trim());
+        const result = await boundedTaskNote(patch.action.result, "Completed");
+        let claim: Awaited<ReturnType<Board["tasks"]["claim"]>>;
+        try {
+          claim = await team.tasks.claim(id, { lease: 60 });
+        } catch (error) {
+          if (error instanceof BoardError) {
+            throw new WorkError(`couldn't complete work item #${current.ref}: ${error.message}`);
+          }
+          throw error;
+        }
+        try {
+          await claim.complete(result);
+        } catch (error) {
+          await claim.release().catch(() => {});
+          throw error;
+        }
         break;
       }
       case "cancel": {
-        await team.tasks.cancel(id, patch.action.reason.trim());
+        const reason = await boundedTaskNote(patch.action.reason, "Canceled");
+        await team.tasks.cancel(id, reason);
         const waiting = await team.tasks.list({
           channel: WORK_CHANNEL,
           state: "waiting",

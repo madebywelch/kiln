@@ -27,7 +27,9 @@ import {
 } from "../lib/swarm-card.ts";
 import {
   approveSwarm,
+  buildSwarmDigest,
   createSwarmProposal,
+  finishSwarm,
   listSwarmJobs,
   parkSwarm,
   readSwarm,
@@ -454,6 +456,22 @@ describe("Swarm Slack interactivity handler", () => {
     const verifiedUpdate = String(slackCalls.at(-1)?.body.blocks ?? "");
     expect(verifiedUpdate).toContain("*u2* — <https://github.com/acme/web/pull/42|#42> · Verified pass");
     expect(verifiedUpdate).toContain("1 pass");
+
+    /* Finishing the swarm persists completedSummary and renders it right on the completed card */
+    const finished = await finishSwarm(
+      team,
+      swarm.id,
+      "Merged #42 (-30% build time); closed competing draft.",
+      "agent",
+    );
+    expect(finished.completedSummary).toBe("Merged #42 (-30% build time); closed competing draft.");
+    const doneCard = renderSwarmCard(finished, await listSwarmJobs(team, swarm.id));
+    expect(doneCard.final).toBe(true);
+    expect(JSON.stringify(doneCard.blocks)).toContain("Merged #42 (-30% build time)");
+
+    /* Completed digest explicitly tells the agent to reply immediately instead of staying silent */
+    const digest = buildSwarmDigest(finished, "completed");
+    expect(digest).toContain("ALWAYS reply to the user right away");
   });
 
   it("acks Approve immediately and falls back to ephemeral notice if trigger_id expires during a slow probe", async () => {

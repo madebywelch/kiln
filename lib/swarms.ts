@@ -236,6 +236,7 @@ export interface SwarmMeta {
   readonly approvedAt?: string | undefined;
   readonly pausedFrom?: "pilot" | "running" | undefined;
   readonly parkedReason?: string | undefined;
+  readonly completedSummary?: string | undefined;
   readonly hold?: SwarmHold | undefined;
   readonly lastDigestAt?: string | undefined;
   readonly recentUnits?: readonly SwarmRecentUnit[] | undefined;
@@ -1131,18 +1132,26 @@ export async function finishSwarm(
   summary: string,
   byUser: string,
 ): Promise<SwarmView> {
+  const cleanSummary = summary.trim();
+  const storedSummary = cleanSummary.length > 1_500 ? `${cleanSummary.slice(0, 1_499)}…` : cleanSummary;
   const updated = await editSwarmMeta(team, id, (current) => ({
     meta: {
       ...current,
       phase: "completed",
       hold: undefined,
+      ...(storedSummary ? { completedSummary: storedSummary } : {}),
       controlRevision: current.controlRevision + 1,
     },
   }));
-  await team.reply(id, `Completed (${byUser}): ${summary}`).catch(() => {});
+  await team.reply(id, `Completed (${byUser}): ${cleanSummary}`).catch(() => {});
   try {
     const claim = await team.tasks.claim(id, { lease: 60 });
-    await claim.complete(summary.slice(0, 900));
+    try {
+      await claim.complete(cleanSummary.slice(0, 900) || "Completed");
+    } catch (error) {
+      await claim.release().catch(() => {});
+      throw error;
+    }
   } catch {}
   return updated;
 }
@@ -1604,11 +1613,11 @@ export function buildSwarmDigest(
     "",
     `Handoffs and verdicts are saved in your drive under ${swarmFolder(swarm.id)}units/.`,
     reason === "pilot_ready"
-      ? "Give the user a crisp summary of the pilot results and verification verdicts. They can click Expand to all in the swarm card above to run the rest, or Customize to adjust settings."
+      ? "ALWAYS reply to the user right away with a crisp summary of the pilot results and verification verdicts (do not use no_reply). Point them to Expand (+N units) or Customize on the swarm card above."
       : reason === "parked"
-        ? "Explain clearly why the swarm parked and what needs attention; a human can click Raise cap or Cancel on the swarm card."
+        ? "ALWAYS reply to the user right away explaining why the swarm parked and what needs attention; they can click Raise cap & Resume or Cancel on the swarm card."
         : reason === "completed"
-          ? "Synthesize the outcomes, PR links, and verification results cleanly in a few short bullets, and call manage_swarm(action: 'finish') if all work is done (or dispatch_wave if follow-up waves are still needed)."
+          ? "All dispatched units and verifiers have finished. ALWAYS reply to the user right away with a concise summary of the outcomes, PR links, and verification verdicts — never end this turn with no_reply, and never spend minutes running follow-up fix or merge workflows before messaging the user. Call manage_swarm(action: 'finish') with a crisp summary (it displays directly on the completed swarm card) or dispatch_wave if another wave is needed, and if you kick off follow-up fixes or sequential merges, tell the user what is queued next in your reply."
           : "Share a brief progress update only if there is notable news (such as a rejected verification or opened PRs); otherwise keep it very short or skip with no_reply since the swarm card already updates live.",
   );
   return lines.join("\n");

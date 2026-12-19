@@ -174,4 +174,47 @@ describe("work item lifecycle on Board", () => {
     expect(context).toContain("acme/web#12");
     expect(context).toContain("merged into main");
   });
+
+  it("clips >1000-char completion results without leaking claims and preserves the full summary in the timeline", async () => {
+    const item = await createWork(team, { title: "Long summary effort", goal: "Ship 5 optimizations." });
+    const longResult = `Shipped 5 winners: ${"x".repeat(1_300)} END_MARKER`;
+    const completed = await updateWork(team, item.id, {
+      action: { kind: "complete", result: longResult },
+    });
+    expect(completed.work.state).toBe("completed");
+    expect(completed.work.result?.length).toBeLessThanOrEqual(1_000);
+    const { log } = await readWork(team, item.id);
+    expect(log.some((entry) => entry.text.includes("END_MARKER"))).toBe(true);
+  });
+
+  it("releases its claim immediately if claim.complete fails so an immediate retry is not blocked", async () => {
+    const item = await createWork(team, { title: "Transient complete failure", goal: "Retry cleanly." });
+    let failOnce = true;
+    const flakyTeam: Board = Object.assign(Object.create(team), {
+      tasks: {
+        ...team.tasks,
+        claim: (async (target: string, opts?: { lease?: number }) => {
+          const claimed = await team.tasks.claim(target, opts);
+          if (!failOnce) return claimed;
+          failOnce = false;
+          return {
+            ...claimed,
+            complete: async () => {
+              throw new Error("transient board 503");
+            },
+          };
+        }) as Board["tasks"]["claim"],
+      },
+    });
+    await expect(
+      updateWork(flakyTeam, item.id, { action: { kind: "complete", result: "Attempt 1" } }),
+    ).rejects.toThrow(/transient board 503/);
+
+    /* Claim was released on error, so an immediate retry succeeds instead of failing with 'claimed until ...' */
+    const retried = await updateWork(team, item.id, {
+      action: { kind: "complete", result: "Attempt 2 succeeded" },
+    });
+    expect(retried.work.state).toBe("completed");
+    expect(retried.work.result).toBe("Attempt 2 succeeded");
+  });
 });

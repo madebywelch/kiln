@@ -780,6 +780,16 @@ export function renderSwarmCard(swarm: SwarmView, children?: readonly MessageVie
     });
   }
 
+  if (swarm.phase === "completed" && swarm.completedSummary) {
+    blocks.push({
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text: `✅ *Summary:* ${escapeMrkdwn(clip(swarm.completedSummary, 600))}`,
+      },
+    });
+  }
+
   if (swarm.phase === "parked" && swarm.parkedReason) {
     blocks.push({
       type: "section",
@@ -1109,6 +1119,19 @@ export function swarmDetailsModal(
     },
     { type: "divider" },
   ];
+
+  if (swarm.phase === "completed" && swarm.completedSummary) {
+    blocks.push(
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `✅ *Summary*\n${escapeMrkdwn(clip(swarm.completedSummary, 1_500))}`,
+        },
+      },
+      { type: "divider" },
+    );
+  }
 
   const rows: string[] = [];
   if (detailedUnits.length > 0) {
