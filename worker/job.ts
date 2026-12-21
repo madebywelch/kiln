@@ -23,6 +23,7 @@ import {
   BRANCH_LABEL,
   decodeJob,
   describeSelection,
+  FULL_BRIEF_FILE,
   FULL_REPORT_FILE,
   INFERENCE_KIND,
   type JobSpec,
@@ -48,6 +49,7 @@ import {
   STEER_PREFIX,
   STEER_WHEN,
   type SteerWhen,
+  SWARM_NOTES_FILE,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
@@ -732,10 +734,19 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
     session || spec.blind ? [] : await readPrerequisites(board, claim.task.task?.needs ?? [], deps.log);
   const workContext =
     session || spec.blind || !spec.work ? undefined : await readWorkContext(board, spec.work, deps.log);
+  const readInput = async (name: string): Promise<string | undefined> => {
+    if (!inputs.includes(name)) return undefined;
+    const text = (await readFile(join(jobDir, INPUTS_DIR, name), "utf8")).trim();
+    return text || undefined;
+  };
+  const fullBrief = session ? undefined : await readInput(FULL_BRIEF_FILE);
+  const sharedNotes = session || spec.blind ? undefined : await readInput(SWARM_NOTES_FILE);
+  const promptSpec = fullBrief ? { ...spec, brief: fullBrief } : spec;
+  const userInputs = inputs.filter((name) => name !== FULL_BRIEF_FILE && name !== SWARM_NOTES_FILE);
   let prompt = session
     ? resumePrompt(sinceLastRun(thread.replies), !single)
     : buildPrompt(
-        spec,
+        promptSpec,
         {
           id,
           github: repos[0]?.github ?? "",
@@ -767,10 +778,10 @@ async function execute(deps: JobDeps, jobDir: string, logFile: string, progress:
         },
         earlier,
         deps.guidance,
-        inputs,
+        userInputs,
         deps.secrets,
         deps.rules,
-        { prerequisites, work: workContext },
+        { prerequisites, work: workContext, ...(sharedNotes ? { sharedNotes } : {}) },
       );
   const endpointEnv =
     spec.harness === "claude" && deps.inference
@@ -1248,6 +1259,7 @@ export function buildPrompt(
   extra?: {
     readonly prerequisites?: readonly PrerequisiteSummary[];
     readonly work?: string | undefined;
+    readonly sharedNotes?: string | undefined;
   },
 ): string {
   const repos = where.repos ?? [];
@@ -1287,6 +1299,9 @@ export function buildPrompt(
         "",
       ];
   lines.push("# The job", "", `## ${spec.title}`, "", spec.brief, "");
+  if (extra?.sharedNotes?.trim()) {
+    lines.push("# Shared swarm guidance", "", extra.sharedNotes.trim(), "");
+  }
   if (extra?.work?.trim()) {
     lines.push("# Work item", "", extra.work.trim(), "");
   }

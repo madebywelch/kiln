@@ -12,6 +12,7 @@ import {
   artifactPath,
   BRANCH_LABEL,
   FAILED_STARTS_LABEL,
+  FULL_BRIEF_FILE,
   FULL_REPORT_FILE,
   INFERENCE_KIND,
   JOBS_CHANNEL,
@@ -24,6 +25,7 @@ import {
   RESUMED_AT_LABEL,
   RUN_LABELS,
   STACKED_ON_LABEL,
+  SWARM_NOTES_FILE,
   WAIT_MODEL_LABEL,
   WAIT_SINCE_LABEL,
   WAIT_UNTIL_LABEL,
@@ -1323,6 +1325,44 @@ describe("artifacts", () => {
     expect(files.some((file) => file.startsWith(".kiln"))).toBe(false);
     const committed = execFileSync("git", ["--git-dir", remote, "show", `${branch}:public/favicon.ico`]);
     expect([...committed]).toEqual([...favicon]);
+  });
+
+  it("loads overflowing full-brief and shared-swarm-notes attachments straight into the CLI prompt", async () => {
+    const longBrief = `Full spec header\n${"Spec detail line.\n".repeat(600)}END_OF_LONG_BRIEF`;
+    const favicon = new Uint8Array([0x00, 0x00, 0x01, 0x00]);
+    const job = await postJob(team, { ...spec, kind: "investigate", brief: longBrief }, [
+      { name: "favicon.ico", bytes: favicon },
+    ]);
+    expect(job.message.attachments.map((file) => file.name)).toEqual(["favicon.ico", FULL_BRIEF_FILE]);
+
+    const { outcome, record } = await work({ mode: "nothing" });
+    expect(outcome).toMatchObject({ kind: "completed" });
+    expect(record.stdin).toContain("Full spec header");
+    expect(record.stdin).toContain("END_OF_LONG_BRIEF");
+    expect(record.stdin).toContain("# Files for this job");
+    expect(record.stdin).toContain("`.kiln/inputs/favicon.ico`");
+    expect(record.stdin).not.toContain(`- \`.kiln/inputs/${FULL_BRIEF_FILE}\``);
+  });
+
+  it("inlines kiln-swarm-notes.md into # Shared swarm guidance and hides it from user files", async () => {
+    const sharedNotes = "Always compile shaders cleanly.\nEND_SHARED_GUIDANCE";
+    await postJob(
+      team,
+      {
+        ...spec,
+        kind: "investigate",
+        swarm: "msg_11223344-0000-4000-8000-000000000000_1",
+        unit: "u1",
+        role: "worker",
+      },
+      [{ name: SWARM_NOTES_FILE, bytes: new Uint8Array(new TextEncoder().encode(sharedNotes)) }],
+    );
+
+    const { outcome, record } = await work({ mode: "nothing" });
+    expect(outcome).toMatchObject({ kind: "completed" });
+    expect(record.stdin).toContain("# Shared swarm guidance\n\nAlways compile shaders cleanly.");
+    expect(record.stdin).toContain("END_SHARED_GUIDANCE");
+    expect(record.stdin).not.toContain("# Files for this job");
   });
 
   it("downloads nothing for a job without files, and says nothing about them", async () => {

@@ -16,6 +16,7 @@
 
 import { createHash } from "node:crypto";
 import {
+  type Attachment,
   type Board,
   BoardError,
   createTasksInChunks,
@@ -36,13 +37,19 @@ import {
 import { driveName } from "./drive.ts";
 import type { JobFile } from "./job-files.ts";
 import {
+  clipBriefForBoard,
   decodeJob,
   encodeJob,
+  FULL_BRIEF_FILE,
   JOBS_CHANNEL,
   type JobSpec,
   jobRef,
+  MAX_JOB_FILE_BYTES,
+  MAX_JOB_NEEDS,
+  maxInlineBriefChars,
   type SlackOrigin,
   SWARM_LABEL,
+  SWARM_NOTES_FILE,
   type SwarmRole,
 } from "./jobs.ts";
 import { type CustomModelConfig, defaultSwarmVerifier, defaultSwarmWorker } from "./models.ts";
@@ -96,6 +103,7 @@ export interface SwarmDrive {
 }
 
 const UTF8 = new TextEncoder();
+const encodeUtf8 = (text: string): Uint8Array<ArrayBuffer> => new Uint8Array(UTF8.encode(text));
 const writeText = (drive: SwarmDrive, path: string, text: string) => drive.write(path, UTF8.encode(text));
 
 export interface SwarmCaps {
@@ -316,8 +324,24 @@ export function validateUnits(
     }
     const brief = raw.brief.trim();
     if (!brief) throw new SwarmError(`unit "${key}" needs a brief`);
+    if (Buffer.byteLength(brief) > MAX_JOB_FILE_BYTES) {
+      throw new SwarmError(`unit "${key}" brief is over ${MAX_JOB_FILE_BYTES / 1024 / 1024} MB`);
+    }
     if (raw.machine && !MACHINE_SIZES.includes(raw.machine)) {
       throw new SwarmError(`unit "${key}" has unknown machine size "${raw.machine}"`);
+    }
+    const model = raw.model?.trim();
+    if (model !== undefined) {
+      if (/\s/.test(model)) throw new SwarmError(`unit "${key}" model name cannot contain spaces`);
+      if (Buffer.byteLength(model) > LABEL_VALUE_BYTES) {
+        throw new SwarmError(`unit "${key}" model name is too long`);
+      }
+    }
+    const dependsOn = raw.dependsOn?.length
+      ? [...new Set(raw.dependsOn.map((d) => d.trim()).filter(Boolean))]
+      : undefined;
+    if (dependsOn && dependsOn.length > MAX_JOB_NEEDS) {
+      throw new SwarmError(`unit "${key}" may depend on at most ${MAX_JOB_NEEDS} units`);
     }
     out.push({
       key,
@@ -325,9 +349,9 @@ export function validateUnits(
       kind: raw.kind,
       brief,
       ...(raw.machine ? { machine: raw.machine } : {}),
-      ...(raw.dependsOn?.length ? { dependsOn: [...new Set(raw.dependsOn.map((d) => d.trim()))] } : {}),
+      ...(dependsOn?.length ? { dependsOn } : {}),
       ...(raw.harness ? { harness: raw.harness } : {}),
-      ...(raw.model ? { model: raw.model.trim() } : {}),
+      ...(model ? { model } : {}),
       ...(raw.effort ? { effort: raw.effort } : {}),
     });
   }
@@ -336,6 +360,21 @@ export function validateUnits(
       if (dep === unit.key) throw new SwarmError(`unit "${unit.key}" cannot depend on itself`);
       if (!seen.has(dep)) throw new SwarmError(`unit "${unit.key}" depends on unknown unit "${dep}"`);
     }
+  }
+  const byKey = new Map(out.map((unit) => [unit.key, unit]));
+  const visitState = new Map<string, 1 | 2>();
+  const visit = (key: string) => {
+    visitState.set(key, 1);
+    for (const dep of byKey.get(key)?.dependsOn ?? []) {
+      if (!batchKeys.has(dep)) continue;
+      const depState = visitState.get(dep);
+      if (depState === 1) throw new SwarmError(`unit dependency cycle involving "${key}" and "${dep}"`);
+      if (depState !== 2) visit(dep);
+    }
+    visitState.set(key, 2);
+  };
+  for (const unit of out) {
+    if (visitState.get(unit.key) !== 2) visit(unit.key);
   }
   return out;
 }
@@ -631,6 +670,9 @@ export async function createSwarmProposal(
   drive: SwarmDrive,
   input: ProposeSwarmInput,
 ): Promise<{ readonly swarm: SwarmView; readonly message: MessageView; readonly plan: SwarmPlan }> {
+  if (input.sharedNotes && Buffer.byteLength(input.sharedNotes.trim()) > MAX_JOB_FILE_BYTES) {
+    throw new SwarmError(`shared_notes is over ${MAX_JOB_FILE_BYTES / 1024 / 1024} MB`);
+  }
   const units = validateUnits(input.units);
   const verify: SwarmVerifyMode = input.verify ?? "blind";
   const worker = input.worker ?? defaultSwarmWorker(input.kind, input.customModels);
@@ -758,17 +800,39 @@ export async function customizeSwarm(
   return updated;
 }
 
-/** Builds the job brief for one swarm worker unit, adding shared swarm notes when present. */
-function unitJobBrief(swarm: SwarmView, unit: SwarmUnitSpec, sharedNotes?: string): string {
-  const parts = [unit.brief.trim()];
-  if (sharedNotes?.trim()) {
-    parts.push(`## Shared swarm guidance\n\n${sharedNotes.trim()}`);
+/** Recovers already-created worker jobs for a wave when a crash happened between batch creation and meta commit. */
+async function recoverEnqueuedWave(
+  team: Board,
+  swarmId: string,
+  units: readonly SwarmUnitSpec[],
+  wave: number,
+): Promise<MessageView[] | undefined> {
+  const existing = await listSwarmJobs(team, swarmId);
+  const byUnit = new Map<string, MessageView>();
+  for (const msg of existing) {
+    try {
+      const spec = decodeJob(msg);
+      if (spec.swarm === swarmId && spec.wave === wave && spec.role === "worker" && spec.unit) {
+        byUnit.set(spec.unit, msg);
+      }
+    } catch {}
   }
-  parts.push(`Swarm #${swarm.ref} · unit \`${unit.key}\` · goal: ${swarm.title}`);
-  return parts.join("\n\n");
+  const ordered: MessageView[] = [];
+  for (const unit of units) {
+    const found = byUnit.get(unit.key);
+    if (!found) return undefined;
+    ordered.push(found);
+  }
+  return ordered;
 }
 
-/** Enqueues a slice of units onto `JOBS_CHANNEL` atomically using `createTasksInChunks`. */
+/**
+ * Enqueues a slice of units onto `JOBS_CHANNEL` atomically using `createTasksInChunks`.
+ *
+ * When a unit's combined brief + shared notes exceed Board's 10,000-character message cap, shared
+ * guidance is uploaded once per batch as `SWARM_NOTES_FILE` and any unit whose own brief still
+ * overflows uploads its full brief as `FULL_BRIEF_FILE`; the worker loads both straight into its prompt.
+ */
 async function enqueueUnits(
   team: Board,
   swarm: SwarmView,
@@ -780,44 +844,103 @@ async function enqueueUnits(
 ): Promise<{ readonly created: MessageView[]; readonly unitJobs: Record<string, string> }> {
   if (units.length === 0) return { created: [], unitJobs: { ...existingUnitJobs } };
   const batchKeys = new Set(units.map((unit) => unit.key));
-  const tasks: TaskInBatch[] = units.map((unit) => {
-    const selection: Selection = {
-      harness: unit.harness ?? swarm.worker.harness,
-      model: unit.model ?? swarm.worker.model,
-      effort: unit.effort ?? swarm.worker.effort,
-    };
-    const spec: JobSpec = {
-      repo: swarm.repo,
-      kind: unit.kind,
-      title: unit.title,
-      brief: unitJobBrief(swarm, unit, sharedNotes),
-      ...selection,
-      machine: unit.machine ?? swarm.machine,
-      secrets: swarm.secrets,
-      origin: swarm.origin,
-      ...(swarm.work ? { work: swarm.work } : {}),
-      swarm: swarm.id,
-      unit: unit.key,
-      role: "worker",
-      wave,
-      planHash: swarm.planHash,
-      unitUsd: swarm.caps.unitUsd,
-    };
-    const encoded = encodeJob(spec);
-    const needs: (string | { key: string })[] = [];
-    for (const dep of unit.dependsOn ?? []) {
-      const existingId = existingUnitJobs[dep];
-      if (existingId) needs.push(existingId);
-      else if (batchKeys.has(dep)) needs.push({ key: dep });
+  const trimmedNotes = sharedNotes?.trim() || undefined;
+  let notesUpload: Promise<Attachment> | undefined;
+  const attachSharedNotes = (): Promise<Attachment> => {
+    notesUpload ??= team.upload({
+      data: encodeUtf8(trimmedNotes as string),
+      name: SWARM_NOTES_FILE,
+      type: "text/markdown",
+    });
+    return notesUpload;
+  };
+  const tasks: TaskInBatch[] = await Promise.all(
+    units.map(async (unit) => {
+      const selection: Selection = {
+        harness: unit.harness ?? swarm.worker.harness,
+        model: unit.model ?? swarm.worker.model,
+        effort: unit.effort ?? swarm.worker.effort,
+      };
+      const baseSpec: Omit<JobSpec, "brief"> = {
+        repo: swarm.repo,
+        kind: unit.kind,
+        title: unit.title,
+        ...selection,
+        machine: unit.machine ?? swarm.machine,
+        secrets: swarm.secrets,
+        origin: swarm.origin,
+        ...(swarm.work ? { work: swarm.work } : {}),
+        swarm: swarm.id,
+        unit: unit.key,
+        role: "worker",
+        wave,
+        planHash: swarm.planHash,
+        unitUsd: swarm.caps.unitUsd,
+      };
+      const maxBrief = maxInlineBriefChars(baseSpec);
+      const footer = `Swarm #${swarm.ref} · unit \`${unit.key}\` · goal: ${swarm.title}`;
+      const unitBody = unit.brief.trim();
+      const unitOnlyBrief = `${unitBody}\n\n${footer}`;
+      const fullInline = trimmedNotes
+        ? `${unitBody}\n\n## Shared swarm guidance\n\n${trimmedNotes}\n\n${footer}`
+        : unitOnlyBrief;
+
+      let brief: string;
+      const attachments: Attachment[] = [];
+
+      if (fullInline.length <= maxBrief) {
+        brief = fullInline;
+      } else {
+        const notesPointer = trimmedNotes
+          ? `\n\n[Shared swarm guidance attached as ${SWARM_NOTES_FILE} (${trimmedNotes.length.toLocaleString("en-US")} chars).]`
+          : "";
+        const inlineWithNotesAttachment = `${unitBody}${notesPointer}\n\n${footer}`;
+        if (trimmedNotes && inlineWithNotesAttachment.length <= maxBrief) {
+          brief = inlineWithNotesAttachment;
+          attachments.push(await attachSharedNotes());
+        } else {
+          const briefSuffix = trimmedNotes
+            ? `\n\n[Full unit brief attached as ${FULL_BRIEF_FILE} (${unitOnlyBrief.length.toLocaleString("en-US")} chars); shared swarm guidance attached as ${SWARM_NOTES_FILE} (${trimmedNotes.length.toLocaleString("en-US")} chars).]\n\n${footer}`
+            : `\n\n[Full unit brief attached as ${FULL_BRIEF_FILE} (${unitOnlyBrief.length.toLocaleString("en-US")} chars).]\n\n${footer}`;
+          brief = clipBriefForBoard(unitBody, maxBrief, briefSuffix);
+          const briefAttachment = await team.upload({
+            data: encodeUtf8(unitOnlyBrief),
+            name: FULL_BRIEF_FILE,
+            type: "text/markdown",
+          });
+          attachments.push(briefAttachment);
+          if (trimmedNotes) attachments.push(await attachSharedNotes());
+        }
+      }
+
+      const encoded = encodeJob({ ...baseSpec, brief });
+      const needs: (string | { key: string })[] = [];
+      for (const dep of unit.dependsOn ?? []) {
+        const existingId = existingUnitJobs[dep];
+        if (existingId) needs.push(existingId);
+        else if (batchKeys.has(dep)) needs.push({ key: dep });
+      }
+      return {
+        key: unit.key,
+        text: encoded.text,
+        labels: encoded.labels,
+        ...(attachments.length ? { attachments } : {}),
+        ...(needs.length ? { needs } : {}),
+      };
+    }),
+  );
+  let created: MessageView[];
+  try {
+    created = await createTasksInChunks(team, JOBS_CHANNEL, tasks, { id: idempotencyId });
+  } catch (error) {
+    if (error instanceof BoardError && error.code === "duplicate_id") {
+      const recovered = await recoverEnqueuedWave(team, swarm.id, units, wave);
+      if (recovered) created = recovered;
+      else throw error;
+    } else {
+      throw error;
     }
-    return {
-      key: unit.key,
-      text: encoded.text,
-      labels: encoded.labels,
-      ...(needs.length ? { needs } : {}),
-    };
-  });
-  const created = await createTasksInChunks(team, JOBS_CHANNEL, tasks, { id: idempotencyId });
+  }
   const unitJobs: Record<string, string> = { ...existingUnitJobs };
   units.forEach((unit, index) => {
     const msg = created[index];
@@ -919,6 +1042,9 @@ export async function dispatchSwarmWave(
   }
   const plan = await readSwarmPlan(drive, id);
   if (!plan) throw new SwarmError(`swarm #${current.ref}'s plan is missing from Drive`);
+  if (options.sharedNotes && Buffer.byteLength(options.sharedNotes.trim()) > MAX_JOB_FILE_BYTES) {
+    throw new SwarmError(`shared_notes is over ${MAX_JOB_FILE_BYTES / 1024 / 1024} MB`);
+  }
   const existingKeys = new Set(plan.units.map((unit) => unit.key));
   const validated = validateUnits(newUnits, existingKeys);
   if (current.dispatchedUnits + validated.length > current.caps.maxUnits) {
@@ -1447,11 +1573,10 @@ export async function recordSwarmJobSettled(
     (swarm.phase === "pilot" || swarm.phase === "running")
   ) {
     const branch = input.job.labels.branch;
-    const verifierSpec: JobSpec = {
+    const verifierBase: Omit<JobSpec, "brief"> = {
       repo: swarm.repo,
       kind: "investigate",
       title: `Verify ${input.spec.title}`.slice(0, MAX_SWARM_TITLE_CHARS),
-      brief: blindVerifierBrief(swarm, unit, input.spec.title, prs, branch, Boolean(handoffBytes)),
       ...swarm.verifier,
       machine: swarm.machine,
       secrets: swarm.secrets,
@@ -1464,8 +1589,30 @@ export async function recordSwarmJobSettled(
       unitUsd: swarm.caps.unitUsd,
       blind: true,
     };
-    const encoded = encodeJob(verifierSpec);
-    const attachments = handoffBytes ? [await team.upload({ data: handoffBytes, name: "handoff.md" })] : [];
+    const fullVerifierBrief = blindVerifierBrief(
+      swarm,
+      unit,
+      input.spec.title,
+      prs,
+      branch,
+      Boolean(handoffBytes),
+    );
+    const maxVerifierBrief = maxInlineBriefChars(verifierBase);
+    const attachments: Attachment[] = [];
+    let verifierBrief = fullVerifierBrief;
+    if (fullVerifierBrief.length > maxVerifierBrief) {
+      const suffix = `\n\n[Full verification brief attached as ${FULL_BRIEF_FILE} (${fullVerifierBrief.length.toLocaleString("en-US")} chars).]`;
+      verifierBrief = clipBriefForBoard(fullVerifierBrief, maxVerifierBrief, suffix);
+      attachments.push(
+        await team.upload({
+          data: encodeUtf8(fullVerifierBrief),
+          name: FULL_BRIEF_FILE,
+          type: "text/markdown",
+        }),
+      );
+    }
+    if (handoffBytes) attachments.push(await team.upload({ data: handoffBytes, name: "handoff.md" }));
+    const encoded = encodeJob({ ...verifierBase, brief: verifierBrief });
     const created = await team.tasks.create(JOBS_CHANNEL, {
       text: encoded.text,
       labels: encoded.labels,

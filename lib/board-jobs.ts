@@ -14,12 +14,14 @@ import {
 import type { JobFile } from "./job-files.ts";
 import {
   artifactPath,
+  clipBriefForBoard,
   compareQueuedJobs,
   decodeJob,
   describeSelection,
   encodeJob,
   encodePriorityTop,
   FAILED_STARTS_LABEL,
+  FULL_BRIEF_FILE,
   FULL_REPORT_FILE,
   hasPriority,
   INFERENCE_KIND,
@@ -28,7 +30,9 @@ import {
   type JobSpec,
   jobRef,
   KEPT_UNTIL_LABEL,
+  MAX_JOB_FILES,
   MAX_JOB_NEEDS,
+  maxInlineBriefChars,
   NEEDS_SECRETS_LABEL,
   OUT_OF_MEMORY,
   PRIORITY_LABEL,
@@ -145,12 +149,30 @@ export async function postJob(
   files: readonly JobFile[] = [],
   options: { readonly needs?: readonly string[] } = {},
 ): Promise<JobView & { readonly message: MessageView }> {
-  const { text, labels } = encodeJob(spec);
   const needs = [...new Set((options.needs ?? []).map((id) => id.trim()).filter(Boolean))];
   if (needs.length > MAX_JOB_NEEDS)
     throw new JobError(`a job may wait on at most ${MAX_JOB_NEEDS} prerequisites`);
+  const fullBrief = spec.brief.trim();
+  const allFiles: JobFile[] = [...files];
+  let jobSpec = spec;
+  if (fullBrief) {
+    const maxBrief = maxInlineBriefChars(spec);
+    if (
+      fullBrief.length > maxBrief &&
+      allFiles.length < MAX_JOB_FILES &&
+      !allFiles.some((file) => file.name === FULL_BRIEF_FILE)
+    ) {
+      const suffix = `\n\n[Full brief attached as ${FULL_BRIEF_FILE} (${fullBrief.length.toLocaleString("en-US")} chars).]`;
+      jobSpec = { ...spec, brief: clipBriefForBoard(fullBrief, maxBrief, suffix) };
+      allFiles.push({
+        name: FULL_BRIEF_FILE,
+        bytes: new Uint8Array(new TextEncoder().encode(fullBrief)),
+      });
+    }
+  }
+  const { text, labels } = encodeJob(jobSpec);
   const attachments = [];
-  for (const file of files) attachments.push(await team.upload({ data: file.bytes, name: file.name }));
+  for (const file of allFiles) attachments.push(await team.upload({ data: file.bytes, name: file.name }));
   try {
     const { task } = await team.tasks.create(JOBS_CHANNEL, {
       text,

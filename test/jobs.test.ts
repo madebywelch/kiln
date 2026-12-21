@@ -5,6 +5,7 @@ import {
   askerAuth,
   askerOf,
   askerOfSession,
+  clipBriefForBoard,
   decodeJob,
   describeSelection,
   encodeJob,
@@ -15,6 +16,9 @@ import {
   jobBranchTaken,
   jobRef,
   jobTitle,
+  MAX_BRIEF_CHARS,
+  MAX_JOB_TEXT_CHARS,
+  maxInlineBriefChars,
   resolveSelection,
 } from "../lib/jobs.ts";
 
@@ -349,6 +353,47 @@ describe("encodeJob and decodeJob", () => {
     expect(() => encodeJob({ ...spec, brief: "x".repeat(9_001) })).toThrow(/brief/);
     expect(() => encodeJob({ ...spec, model: "m".repeat(300) })).toThrow(/too long/);
     expect(() => encodeJob({ ...spec, work: "two words" })).toThrow(/work item ID/);
+  });
+
+  it("computes the exact inline brief budget and clips overflowing briefs cleanly within Board limits", () => {
+    const simpleLimit = maxInlineBriefChars(spec);
+    expect(simpleLimit).toBe(MAX_BRIEF_CHARS);
+    expect(encodeJob({ ...spec, brief: "a".repeat(simpleLimit) }).text.length).toBeLessThanOrEqual(
+      MAX_JOB_TEXT_CHARS,
+    );
+
+    const heavySpec: Omit<JobSpec, "brief"> = {
+      ...spec,
+      title: "T".repeat(120),
+      continues: {
+        repo: "web",
+        number: 42,
+        head: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+        branch: "octocat/very-long-feature-branch-name",
+      },
+      alsoContinues: Array.from({ length: 18 }, (_, i) => ({
+        repo: `service-repo-${i}`,
+        number: 100 + i,
+        head: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+      })),
+      work: "msg_12345678-1234-4000-8000-123456789012_1",
+      swarm: "msg_87654321-1234-4000-8000-123456789012_1",
+      unit: "very-long-unit-key-name",
+      role: "worker",
+      wave: 2,
+      planHash: "abcdef123456",
+    };
+    const heavyLimit = maxInlineBriefChars(heavySpec);
+    expect(heavyLimit).toBeLessThan(MAX_BRIEF_CHARS);
+    const exact = encodeJob({ ...heavySpec, brief: "b".repeat(heavyLimit) });
+    expect(exact.text.length).toBe(MAX_JOB_TEXT_CHARS);
+    expect(() => encodeJob({ ...heavySpec, brief: "b".repeat(heavyLimit + 1) })).toThrow(/10000/);
+
+    const suffix = "\n\n[Full brief attached as kiln-brief.md]";
+    const clipped = clipBriefForBoard(`${"paragraph one.\n\n".repeat(80)}tail`, 200, suffix);
+    expect(clipped.length).toBeLessThanOrEqual(200);
+    expect(clipped.endsWith(suffix)).toBe(true);
+    expect(clipBriefForBoard("short brief", 200, suffix)).toBe("short brief");
   });
 
   it("carries a continued pull request as its branch label and metadata", () => {

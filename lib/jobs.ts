@@ -192,6 +192,16 @@ export const MAX_JOB_FILES = 10;
  */
 export const REPORT_INLINE_CHARS = 6_000;
 export const FULL_REPORT_FILE = "full-report.md";
+/**
+ * When a job's brief exceeds Board's 10,000-character message cap (including heading and metadata fence),
+ * the full brief is attached under this name and loaded into the worker's prompt automatically.
+ */
+export const FULL_BRIEF_FILE = "kiln-brief.md";
+/**
+ * Shared swarm guidance attached once per batch when appending it inline would exceed Board's message cap,
+ * loaded into each unit worker's prompt automatically.
+ */
+export const SWARM_NOTES_FILE = "kiln-swarm-notes.md";
 export const MAX_JOB_FILE_BYTES = 25 * 1024 * 1024;
 
 /**
@@ -606,6 +616,32 @@ export function encodeJob(spec: JobSpec): EncodedJob {
   if (text.length > MAX_JOB_TEXT_CHARS)
     throw new JobError(`job text is over ${MAX_JOB_TEXT_CHARS} characters; shorten the brief`);
   return { text, labels };
+}
+
+/**
+ * Exact maximum characters `spec.brief` may hold while staying within both MAX_BRIEF_CHARS and
+ * MAX_JOB_TEXT_CHARS once the title heading and `kiln-job` JSON metadata fence are accounted for.
+ */
+export function maxInlineBriefChars(spec: Omit<JobSpec, "brief">): number {
+  const probe = encodeJob({ ...spec, brief: "x" });
+  const overhead = probe.text.length - 1;
+  return Math.max(0, Math.min(MAX_BRIEF_CHARS, MAX_JOB_TEXT_CHARS - overhead));
+}
+
+/**
+ * Clips `full` so that `clipped + suffix` fits strictly within `limit` characters, preferring a
+ * paragraph or line break near the cut so the inline Board preview stays readable.
+ */
+export function clipBriefForBoard(full: string, limit: number, suffix: string): string {
+  const text = full.trim();
+  if (text.length <= limit) return text;
+  if (suffix.length >= limit) return suffix.slice(0, limit).trim() || "…";
+  const budget = limit - suffix.length - 1;
+  if (budget <= 0) return suffix.trim() || "…";
+  const slice = text.slice(0, budget);
+  const cut = Math.max(slice.lastIndexOf("\n\n"), slice.lastIndexOf("\n"));
+  const head = (cut > budget * 0.6 ? slice.slice(0, cut) : slice).trimEnd();
+  return `${head}…${suffix}`;
 }
 
 /** Harnesses kiln no longer runs, and the one that runs their jobs now: jobs started on Codex run on Pi. */

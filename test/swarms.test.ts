@@ -3,11 +3,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { postJob, sweepReports } from "../lib/board-jobs.ts";
 import {
   decodeJob,
+  FULL_BRIEF_FILE,
   type JobSpec,
+  MAX_JOB_NEEDS,
+  MAX_JOB_TEXT_CHARS,
   REPORT_LABEL,
   REPORT_PENDING,
   RESUME_LABEL,
   RESUMED_AT_LABEL,
+  SWARM_NOTES_FILE,
 } from "../lib/jobs.ts";
 import {
   type LaunchConfig,
@@ -697,5 +701,149 @@ describe("Ring0 resilience: capacity vs plan_limit, size fallback, and no failed
     expect(fake.machines).toHaveLength(6);
     /* Unit 1 probed alone, then units 2-6 launched concurrently in parallel */
     expect(maxConcurrentCreates).toBe(5);
+  });
+
+  it("offloads shared notes once per batch and full briefs when swarm unit text exceeds Board's 9k/10k limit", async () => {
+    const sharedNotes = `Shared runtime conventions:\n${"Rule line for every unit.\n".repeat(220)}END_SHARED_NOTES`;
+    expect(sharedNotes.length).toBeGreaterThan(5_000);
+    const mediumBrief = `Unit spec:\n${"Detailed requirement for this unit.\n".repeat(150)}END_MEDIUM_UNIT`;
+    expect(mediumBrief.length).toBeGreaterThan(5_000);
+    expect(mediumBrief.length).toBeLessThan(8_000);
+    const hugeBrief = `Huge flagship spec:\n${"Deep architectural requirement.\n".repeat(360)}END_HUGE_UNIT`;
+    expect(hugeBrief.length).toBeGreaterThan(10_000);
+
+    const proposed = await createSwarmProposal(team, memDrive, {
+      repo: "web",
+      kind: "change",
+      title: "Build flagship browser apps",
+      goal: "Fan out detailed specs with rich shared guidance.",
+      sharedNotes,
+      units: [
+        { key: "u-short", title: "Short unit", kind: "change", brief: "Short brief that fits inline." },
+        { key: "u-med-1", title: "Medium unit 1", kind: "change", brief: mediumBrief },
+        { key: "u-med-2", title: "Medium unit 2", kind: "change", brief: mediumBrief },
+        { key: "u-huge", title: "Huge unit", kind: "change", brief: hugeBrief },
+      ],
+      verify: "off",
+      origin,
+    });
+
+    const approved = await approveSwarm(team, memDrive, proposed.swarm.id, "full", "U1");
+    expect(approved.swarm.phase).toBe("running");
+    expect(approved.dispatched).toHaveLength(4);
+
+    const [shortJob, med1Job, med2Job, hugeJob] = approved.dispatched as [
+      MessageView,
+      MessageView,
+      MessageView,
+      MessageView,
+    ];
+    for (const msg of approved.dispatched) {
+      expect(msg.text.length).toBeLessThanOrEqual(MAX_JOB_TEXT_CHARS);
+    }
+
+    /* Short unit fits inline with sharedNotes and needs zero attachments */
+    expect(shortJob.attachments).toHaveLength(0);
+    expect(decodeJob(shortJob).brief).toContain("END_SHARED_NOTES");
+
+    /* Medium units keep full unit brief inline and share a single uploaded SWARM_NOTES_FILE attachment */
+    expect(med1Job.attachments.map((file) => file.name)).toEqual([SWARM_NOTES_FILE]);
+    expect(med2Job.attachments.map((file) => file.name)).toEqual([SWARM_NOTES_FILE]);
+    expect(med1Job.attachments[0]?.id).toBe(med2Job.attachments[0]?.id);
+    expect(decodeJob(med1Job).brief).toContain("END_MEDIUM_UNIT");
+    expect(decodeJob(med1Job).brief).toContain(SWARM_NOTES_FILE);
+    const downloadedNotes = await (await team.download(med1Job.attachments[0]?.id ?? "")).text();
+    expect(downloadedNotes).toBe(sharedNotes.trim());
+
+    /* Huge unit attaches both FULL_BRIEF_FILE and the shared SWARM_NOTES_FILE */
+    expect(hugeJob.attachments.map((file) => file.name)).toEqual([FULL_BRIEF_FILE, SWARM_NOTES_FILE]);
+    expect(hugeJob.attachments[1]?.id).toBe(med1Job.attachments[0]?.id);
+    expect(decodeJob(hugeJob).brief).toContain(FULL_BRIEF_FILE);
+    const downloadedBrief = await (await team.download(hugeJob.attachments[0]?.id ?? "")).text();
+    expect(downloadedBrief).toContain("END_HUGE_UNIT");
+    expect(downloadedBrief).toContain(`Swarm #${proposed.swarm.ref}`);
+  });
+
+  it("rejects dependency cycles and excessive dependencies at proposal time", async () => {
+    await expect(
+      createSwarmProposal(team, memDrive, {
+        repo: "web",
+        kind: "change",
+        title: "Cyclic swarm",
+        goal: "Should fail before posting to Slack",
+        units: [
+          { key: "a", title: "Unit A", kind: "change", brief: "A", dependsOn: ["b"] },
+          { key: "b", title: "Unit B", kind: "change", brief: "B", dependsOn: ["a"] },
+        ],
+        origin,
+      }),
+    ).rejects.toThrow(/cycle/);
+
+    const manyUnits: SwarmUnitSpec[] = [
+      ...Array.from({ length: MAX_JOB_NEEDS + 1 }, (_, i) => ({
+        key: `dep-${i}`,
+        title: `Dep ${i}`,
+        kind: "change" as const,
+        brief: `Dep ${i}`,
+      })),
+      {
+        key: "fan-in",
+        title: "Fan in",
+        kind: "change",
+        brief: "Waits on too many units",
+        dependsOn: Array.from({ length: MAX_JOB_NEEDS + 1 }, (_, i) => `dep-${i}`),
+      },
+    ];
+    await expect(
+      createSwarmProposal(team, memDrive, {
+        repo: "web",
+        kind: "change",
+        title: "Too many deps",
+        goal: "Should fail before posting",
+        units: manyUnits,
+        origin,
+      }),
+    ).rejects.toThrow(/at most/);
+  });
+
+  it("recovers already-enqueued overflow wave tasks if a retry hits duplicate_id before swarm metadata commits", async () => {
+    const sharedNotes = "Shared guidance line.\n".repeat(300);
+    const mediumBrief = "Unit instruction line.\n".repeat(220);
+    const proposed = await createSwarmProposal(team, memDrive, {
+      repo: "web",
+      kind: "change",
+      title: "Crash-safe overflow wave",
+      goal: "Verify idempotent recovery when edit fails after batch creation.",
+      sharedNotes,
+      units: [
+        { key: "u1", title: "Unit 1", kind: "change", brief: mediumBrief },
+        { key: "u2", title: "Unit 2", kind: "change", brief: mediumBrief },
+      ],
+      verify: "off",
+      origin,
+    });
+
+    const failingEditBoard = new Proxy(team, {
+      get(target, prop, receiver) {
+        if (prop === "edit") {
+          return async () => {
+            throw new Error("transient edit failure");
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    await expect(approveSwarm(failingEditBoard, memDrive, proposed.swarm.id, "full", "U1")).rejects.toThrow(
+      /transient edit failure/,
+    );
+    const afterCrashJobs = await listSwarmJobs(team, proposed.swarm.id);
+    expect(afterCrashJobs).toHaveLength(2);
+
+    /* Retrying uploads a new attachment ID, gets duplicate_id from Board, and recovers the existing jobs cleanly */
+    const recovered = await approveSwarm(team, memDrive, proposed.swarm.id, "full", "U1");
+    expect(recovered.swarm.phase).toBe("running");
+    expect(recovered.dispatched).toHaveLength(2);
+    expect(await listSwarmJobs(team, proposed.swarm.id)).toHaveLength(2);
+    expect(Object.keys(recovered.swarm.unitJobs ?? {}).sort()).toEqual(["u1", "u2"]);
   });
 });
