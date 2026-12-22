@@ -43,7 +43,7 @@ import {
 } from "../lib/swarms.ts";
 import { encodeUsageLabel, USAGE_REPLY_LABEL } from "../lib/usage.ts";
 import { buildPrompt } from "../worker/job.ts";
-import { testBoard } from "./fixtures/board.ts";
+import { DUPLICATE_BATCH_ATTACHMENT, REUSED_ATTACHMENT, testBoard } from "./fixtures/board.ts";
 import { FakeRing0 } from "./fixtures/fake-ring0.ts";
 
 class MemoryDrive implements SwarmDrive {
@@ -703,12 +703,15 @@ describe("Ring0 resilience: capacity vs plan_limit, size fallback, and no failed
     expect(maxConcurrentCreates).toBe(5);
   });
 
-  it("offloads shared notes once per batch and full briefs when swarm unit text exceeds Board's 9k/10k limit", async () => {
+  it("offloads shared notes per overflowing unit and full briefs when swarm unit text exceeds Board's 9k/10k limit", async () => {
     const sharedNotes = `Shared runtime conventions:\n${"Rule line for every unit.\n".repeat(220)}END_SHARED_NOTES`;
     expect(sharedNotes.length).toBeGreaterThan(5_000);
     const mediumBrief = `Unit spec:\n${"Detailed requirement for this unit.\n".repeat(150)}END_MEDIUM_UNIT`;
     expect(mediumBrief.length).toBeGreaterThan(5_000);
     expect(mediumBrief.length).toBeLessThan(8_000);
+    const edgeBrief = `${"Boundary detail line.\n".repeat(406)}END_EDGE_UNIT`;
+    expect(edgeBrief.length).toBeGreaterThan(8_900);
+    expect(edgeBrief.length).toBeLessThan(9_000);
     const hugeBrief = `Huge flagship spec:\n${"Deep architectural requirement.\n".repeat(360)}END_HUGE_UNIT`;
     expect(hugeBrief.length).toBeGreaterThan(10_000);
 
@@ -722,6 +725,7 @@ describe("Ring0 resilience: capacity vs plan_limit, size fallback, and no failed
         { key: "u-short", title: "Short unit", kind: "change", brief: "Short brief that fits inline." },
         { key: "u-med-1", title: "Medium unit 1", kind: "change", brief: mediumBrief },
         { key: "u-med-2", title: "Medium unit 2", kind: "change", brief: mediumBrief },
+        { key: "u-edge", title: "Edge unit", kind: "change", brief: edgeBrief },
         { key: "u-huge", title: "Huge unit", kind: "change", brief: hugeBrief },
       ],
       verify: "off",
@@ -730,9 +734,10 @@ describe("Ring0 resilience: capacity vs plan_limit, size fallback, and no failed
 
     const approved = await approveSwarm(team, memDrive, proposed.swarm.id, "full", "U1");
     expect(approved.swarm.phase).toBe("running");
-    expect(approved.dispatched).toHaveLength(4);
+    expect(approved.dispatched).toHaveLength(5);
 
-    const [shortJob, med1Job, med2Job, hugeJob] = approved.dispatched as [
+    const [shortJob, med1Job, med2Job, edgeJob, hugeJob] = approved.dispatched as [
+      MessageView,
       MessageView,
       MessageView,
       MessageView,
@@ -746,22 +751,56 @@ describe("Ring0 resilience: capacity vs plan_limit, size fallback, and no failed
     expect(shortJob.attachments).toHaveLength(0);
     expect(decodeJob(shortJob).brief).toContain("END_SHARED_NOTES");
 
-    /* Medium units keep full unit brief inline and share a single uploaded SWARM_NOTES_FILE attachment */
+    /* Medium units keep full unit brief inline and each carries its own SWARM_NOTES_FILE attachment */
     expect(med1Job.attachments.map((file) => file.name)).toEqual([SWARM_NOTES_FILE]);
     expect(med2Job.attachments.map((file) => file.name)).toEqual([SWARM_NOTES_FILE]);
-    expect(med1Job.attachments[0]?.id).toBe(med2Job.attachments[0]?.id);
+    expect(med1Job.attachments[0]?.id).toBeTruthy();
+    expect(med2Job.attachments[0]?.id).toBeTruthy();
+    expect(med1Job.attachments[0]?.id).not.toBe(med2Job.attachments[0]?.id);
     expect(decodeJob(med1Job).brief).toContain("END_MEDIUM_UNIT");
     expect(decodeJob(med1Job).brief).toContain(SWARM_NOTES_FILE);
-    const downloadedNotes = await (await team.download(med1Job.attachments[0]?.id ?? "")).text();
-    expect(downloadedNotes).toBe(sharedNotes.trim());
+    for (const job of [med1Job, med2Job]) {
+      const downloadedNotes = await (await team.download(job.attachments[0]?.id ?? "")).text();
+      expect(downloadedNotes).toBe(sharedNotes.trim());
+    }
 
-    /* Huge unit attaches both FULL_BRIEF_FILE and the shared SWARM_NOTES_FILE */
+    /* Edge unit (unitBody <= maxBrief, but unitBody + pointer + footer > maxBrief) clips and keeps both notices */
+    expect(edgeJob.attachments.map((file) => file.name)).toEqual([FULL_BRIEF_FILE, SWARM_NOTES_FILE]);
+    expect(decodeJob(edgeJob).brief).toContain(FULL_BRIEF_FILE);
+    expect(decodeJob(edgeJob).brief).toContain(SWARM_NOTES_FILE);
+    expect(decodeJob(edgeJob).brief).toContain(`Swarm #${proposed.swarm.ref}`);
+    const downloadedEdgeBrief = await (await team.download(edgeJob.attachments[0]?.id ?? "")).text();
+    expect(downloadedEdgeBrief).toContain("END_EDGE_UNIT");
+
+    /* Huge unit attaches distinct FULL_BRIEF_FILE and SWARM_NOTES_FILE attachments */
     expect(hugeJob.attachments.map((file) => file.name)).toEqual([FULL_BRIEF_FILE, SWARM_NOTES_FILE]);
-    expect(hugeJob.attachments[1]?.id).toBe(med1Job.attachments[0]?.id);
+    const allAttachmentIds = approved.dispatched.flatMap((msg) => msg.attachments.map((file) => file.id));
+    expect(new Set(allAttachmentIds).size).toBe(allAttachmentIds.length);
     expect(decodeJob(hugeJob).brief).toContain(FULL_BRIEF_FILE);
     const downloadedBrief = await (await team.download(hugeJob.attachments[0]?.id ?? "")).text();
     expect(downloadedBrief).toContain("END_HUGE_UNIT");
     expect(downloadedBrief).toContain(`Swarm #${proposed.swarm.ref}`);
+    const downloadedHugeNotes = await (await team.download(hugeJob.attachments[1]?.id ?? "")).text();
+    expect(downloadedHugeNotes).toBe(sharedNotes.trim());
+  });
+
+  it("enforces production Board's single-use attachment rule in testBoard()", async () => {
+    const shared = await team.upload({
+      data: new Uint8Array(new TextEncoder().encode("shared guidance")),
+      name: SWARM_NOTES_FILE,
+      type: "text/markdown",
+    });
+    await expect(
+      team.tasks.createMany("jobs", [
+        { text: "task one", attachments: [shared] },
+        { text: "task two", attachments: [shared] },
+      ]),
+    ).rejects.toThrow(DUPLICATE_BATCH_ATTACHMENT);
+
+    await team.tasks.create("jobs", { text: "single task", attachments: [shared] });
+    await expect(team.tasks.create("jobs", { text: "second task", attachments: [shared] })).rejects.toThrow(
+      REUSED_ATTACHMENT,
+    );
   });
 
   it("rejects dependency cycles and excessive dependencies at proposal time", async () => {

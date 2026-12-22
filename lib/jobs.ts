@@ -198,8 +198,8 @@ export const FULL_REPORT_FILE = "full-report.md";
  */
 export const FULL_BRIEF_FILE = "kiln-brief.md";
 /**
- * Shared swarm guidance attached once per batch when appending it inline would exceed Board's message cap,
- * loaded into each unit worker's prompt automatically.
+ * Shared swarm guidance attached per overflowing unit task when appending it inline would exceed
+ * Board's message cap, loaded into each unit worker's prompt automatically.
  */
 export const SWARM_NOTES_FILE = "kiln-swarm-notes.md";
 export const MAX_JOB_FILE_BYTES = 25 * 1024 * 1024;

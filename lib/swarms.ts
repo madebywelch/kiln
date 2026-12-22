@@ -91,6 +91,7 @@ const SWARM_PAGE = 100;
 const MAX_EDIT_RETRIES = 4;
 const MAX_RECENT_UNITS = 6;
 const LABEL_VALUE_BYTES = 256;
+const UPLOAD_CONCURRENCY = 8;
 
 export class SwarmError extends Error {
   override readonly name = "SwarmError";
@@ -826,12 +827,33 @@ async function recoverEnqueuedWave(
   return ordered;
 }
 
+/** Maps `items` through `fn` while bounding concurrent in-flight promises to `limit`. */
+async function mapWithConcurrency<T, U>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<U>,
+): Promise<U[]> {
+  const results = new Array<U>(items.length);
+  let next = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await fn(items[index] as T, index);
+      }
+    }),
+  );
+  return results;
+}
+
 /**
  * Enqueues a slice of units onto `JOBS_CHANNEL` atomically using `createTasksInChunks`.
  *
  * When a unit's combined brief + shared notes exceed Board's 10,000-character message cap, shared
- * guidance is uploaded once per batch as `SWARM_NOTES_FILE` and any unit whose own brief still
- * overflows uploads its full brief as `FULL_BRIEF_FILE`; the worker loads both straight into its prompt.
+ * guidance is uploaded as its own `SWARM_NOTES_FILE` attachment for each overflowing unit (Board
+ * requires every attachment to be posted once) and any unit whose own brief still overflows
+ * uploads its full brief as `FULL_BRIEF_FILE`; the worker loads both straight into its prompt.
  */
 async function enqueueUnits(
   team: Board,
@@ -845,90 +867,88 @@ async function enqueueUnits(
   if (units.length === 0) return { created: [], unitJobs: { ...existingUnitJobs } };
   const batchKeys = new Set(units.map((unit) => unit.key));
   const trimmedNotes = sharedNotes?.trim() || undefined;
-  let notesUpload: Promise<Attachment> | undefined;
-  const attachSharedNotes = (): Promise<Attachment> => {
-    notesUpload ??= team.upload({
-      data: encodeUtf8(trimmedNotes as string),
+  const notesBytes = trimmedNotes ? encodeUtf8(trimmedNotes) : undefined;
+  const uploadSharedNotes = (): Promise<Attachment> =>
+    team.upload({
+      data: notesBytes as Uint8Array<ArrayBuffer>,
       name: SWARM_NOTES_FILE,
       type: "text/markdown",
     });
-    return notesUpload;
-  };
-  const tasks: TaskInBatch[] = await Promise.all(
-    units.map(async (unit) => {
-      const selection: Selection = {
-        harness: unit.harness ?? swarm.worker.harness,
-        model: unit.model ?? swarm.worker.model,
-        effort: unit.effort ?? swarm.worker.effort,
-      };
-      const baseSpec: Omit<JobSpec, "brief"> = {
-        repo: swarm.repo,
-        kind: unit.kind,
-        title: unit.title,
-        ...selection,
-        machine: unit.machine ?? swarm.machine,
-        secrets: swarm.secrets,
-        origin: swarm.origin,
-        ...(swarm.work ? { work: swarm.work } : {}),
-        swarm: swarm.id,
-        unit: unit.key,
-        role: "worker",
-        wave,
-        planHash: swarm.planHash,
-        unitUsd: swarm.caps.unitUsd,
-      };
-      const maxBrief = maxInlineBriefChars(baseSpec);
-      const footer = `Swarm #${swarm.ref} · unit \`${unit.key}\` · goal: ${swarm.title}`;
-      const unitBody = unit.brief.trim();
-      const unitOnlyBrief = `${unitBody}\n\n${footer}`;
-      const fullInline = trimmedNotes
-        ? `${unitBody}\n\n## Shared swarm guidance\n\n${trimmedNotes}\n\n${footer}`
-        : unitOnlyBrief;
+  const tasks: TaskInBatch[] = await mapWithConcurrency(units, UPLOAD_CONCURRENCY, async (unit) => {
+    const selection: Selection = {
+      harness: unit.harness ?? swarm.worker.harness,
+      model: unit.model ?? swarm.worker.model,
+      effort: unit.effort ?? swarm.worker.effort,
+    };
+    const baseSpec: Omit<JobSpec, "brief"> = {
+      repo: swarm.repo,
+      kind: unit.kind,
+      title: unit.title,
+      ...selection,
+      machine: unit.machine ?? swarm.machine,
+      secrets: swarm.secrets,
+      origin: swarm.origin,
+      ...(swarm.work ? { work: swarm.work } : {}),
+      swarm: swarm.id,
+      unit: unit.key,
+      role: "worker",
+      wave,
+      planHash: swarm.planHash,
+      unitUsd: swarm.caps.unitUsd,
+    };
+    const maxBrief = maxInlineBriefChars(baseSpec);
+    const footer = `Swarm #${swarm.ref} · unit \`${unit.key}\` · goal: ${swarm.title}`;
+    const unitBody = unit.brief.trim();
+    const unitOnlyBrief = `${unitBody}\n\n${footer}`;
+    const fullInline = trimmedNotes
+      ? `${unitBody}\n\n## Shared swarm guidance\n\n${trimmedNotes}\n\n${footer}`
+      : unitOnlyBrief;
 
-      let brief: string;
-      const attachments: Attachment[] = [];
+    let brief: string;
+    const attachments: Attachment[] = [];
 
-      if (fullInline.length <= maxBrief) {
-        brief = fullInline;
+    if (fullInline.length <= maxBrief) {
+      brief = fullInline;
+    } else {
+      const notesPointer = trimmedNotes
+        ? `\n\n[Shared swarm guidance attached as ${SWARM_NOTES_FILE} (${trimmedNotes.length.toLocaleString("en-US")} chars).]`
+        : "";
+      const inlineWithNotesAttachment = `${unitBody}${notesPointer}\n\n${footer}`;
+      if (trimmedNotes && inlineWithNotesAttachment.length <= maxBrief) {
+        brief = inlineWithNotesAttachment;
+        attachments.push(await uploadSharedNotes());
       } else {
-        const notesPointer = trimmedNotes
-          ? `\n\n[Shared swarm guidance attached as ${SWARM_NOTES_FILE} (${trimmedNotes.length.toLocaleString("en-US")} chars).]`
-          : "";
-        const inlineWithNotesAttachment = `${unitBody}${notesPointer}\n\n${footer}`;
-        if (trimmedNotes && inlineWithNotesAttachment.length <= maxBrief) {
-          brief = inlineWithNotesAttachment;
-          attachments.push(await attachSharedNotes());
-        } else {
-          const briefSuffix = trimmedNotes
-            ? `\n\n[Full unit brief attached as ${FULL_BRIEF_FILE} (${unitOnlyBrief.length.toLocaleString("en-US")} chars); shared swarm guidance attached as ${SWARM_NOTES_FILE} (${trimmedNotes.length.toLocaleString("en-US")} chars).]\n\n${footer}`
-            : `\n\n[Full unit brief attached as ${FULL_BRIEF_FILE} (${unitOnlyBrief.length.toLocaleString("en-US")} chars).]\n\n${footer}`;
-          brief = clipBriefForBoard(unitBody, maxBrief, briefSuffix);
-          const briefAttachment = await team.upload({
+        const briefSuffix = trimmedNotes
+          ? `\n\n[Full unit brief attached as ${FULL_BRIEF_FILE} (${unitOnlyBrief.length.toLocaleString("en-US")} chars); shared swarm guidance attached as ${SWARM_NOTES_FILE} (${trimmedNotes.length.toLocaleString("en-US")} chars).]\n\n${footer}`
+          : `\n\n[Full unit brief attached as ${FULL_BRIEF_FILE} (${unitOnlyBrief.length.toLocaleString("en-US")} chars).]\n\n${footer}`;
+        brief = clipBriefForBoard(`${unitBody}${briefSuffix}`, maxBrief, briefSuffix);
+        const uploads: Promise<Attachment>[] = [
+          team.upload({
             data: encodeUtf8(unitOnlyBrief),
             name: FULL_BRIEF_FILE,
             type: "text/markdown",
-          });
-          attachments.push(briefAttachment);
-          if (trimmedNotes) attachments.push(await attachSharedNotes());
-        }
+          }),
+        ];
+        if (trimmedNotes) uploads.push(uploadSharedNotes());
+        attachments.push(...(await Promise.all(uploads)));
       }
+    }
 
-      const encoded = encodeJob({ ...baseSpec, brief });
-      const needs: (string | { key: string })[] = [];
-      for (const dep of unit.dependsOn ?? []) {
-        const existingId = existingUnitJobs[dep];
-        if (existingId) needs.push(existingId);
-        else if (batchKeys.has(dep)) needs.push({ key: dep });
-      }
-      return {
-        key: unit.key,
-        text: encoded.text,
-        labels: encoded.labels,
-        ...(attachments.length ? { attachments } : {}),
-        ...(needs.length ? { needs } : {}),
-      };
-    }),
-  );
+    const encoded = encodeJob({ ...baseSpec, brief });
+    const needs: (string | { key: string })[] = [];
+    for (const dep of unit.dependsOn ?? []) {
+      const existingId = existingUnitJobs[dep];
+      if (existingId) needs.push(existingId);
+      else if (batchKeys.has(dep)) needs.push({ key: dep });
+    }
+    return {
+      key: unit.key,
+      text: encoded.text,
+      labels: encoded.labels,
+      ...(attachments.length ? { attachments } : {}),
+      ...(needs.length ? { needs } : {}),
+    };
+  });
   let created: MessageView[];
   try {
     created = await createTasksInChunks(team, JOBS_CHANNEL, tasks, { id: idempotencyId });
