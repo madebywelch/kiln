@@ -377,7 +377,9 @@ async function main(): Promise<void> {
   });
 
   process.stdout.write(`installing commit ${commit.slice(0, 7)} onto ${host.id}...\n`);
-  const buildStep = options.build ? "set -a; source /etc/kiln/kiln.env; set +a; pnpm exec eve build" : "true";
+  const buildStep = options.build
+    ? `node --input-type=module -e 'import { readFileSync } from "node:fs"; import { spawnSync } from "node:child_process"; import { parseEnvFile } from "/opt/kiln/scripts/deploy-ring0.ts"; const env = { ...process.env, ...parseEnvFile(readFileSync("/etc/kiln/kiln.env", "utf8")) }; const res = spawnSync("pnpm", ["exec", "eve", "build"], { stdio: "inherit", env }); process.exit(res.status ?? 1);'`
+    : "true";
   const installCmd = [
     "set -euo pipefail",
     `[ "$(pnpm --version 2>/dev/null || true)" = "${PNPM_VERSION}" ] || npm i -g pnpm@${PNPM_VERSION} >/dev/null`,
