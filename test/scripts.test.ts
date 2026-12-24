@@ -64,6 +64,8 @@ describe("deploy-ring0", () => {
         "100.64.0.1/32",
         "--tailscale-allow",
         "100.64.0.2/32",
+        "--public-url",
+        "https://kiln.example.com/",
         "--no-build",
       ]),
     ).toMatchObject({
@@ -71,6 +73,7 @@ describe("deploy-ring0", () => {
       vlan: "ops",
       size: "default",
       idleHibernateSecs: 300,
+      publicUrl: "https://kiln.example.com",
       tailscaleAllow: ["100.64.0.1/32", "100.64.0.2/32"],
       build: false,
     });
