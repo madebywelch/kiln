@@ -1,8 +1,8 @@
 /**
- * The agent's drive in production: files under kiln/drive/ in the same private
- * Vercel Blob store as its memory (EVE_MEMORY_BLOB_STORE_ID), reached with the
- * deployment's OIDC token. Under `eve dev` and in evals there is no store, and
- * the drive lives in memory for the session.
+ * The agent's drive in production: files under kiln/drive/ in Vercel Blob,
+ * authenticated either with `BLOB_READ_WRITE_TOKEN` (self-hosted on Ring0) or
+ * with `EVE_MEMORY_BLOB_STORE_ID` + Vercel OIDC (when deployed on Vercel).
+ * Without either, as under `eve dev` and in evals, the drive lives in memory.
  */
 
 import {
@@ -20,6 +20,19 @@ import { MAX_TRAJECTORY_BYTES } from "../../lib/trajectories.ts";
 
 const ROOT = "kiln/drive/";
 
+export type BlobAuth = { readonly token: string } | { readonly storeId: string };
+
+/** Resolves Vercel Blob auth: explicit read-write token first (self-hosted), else OIDC store ID. */
+export function blobAuth(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): BlobAuth | undefined {
+  const token = env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (token) return { token };
+  const storeId = env.EVE_MEMORY_BLOB_STORE_ID?.trim();
+  if (storeId) return { storeId };
+  return undefined;
+}
+
 /**
  * A blob's version, for a conditional write: its strong ETag. A compressed read (a larger text file)
  * gets the weak form, W/"...", which `ifMatch` never matches.
@@ -28,8 +41,8 @@ export function versionOf(etag: string): string {
   return etag.replace(/^W\//, "");
 }
 
-export function blobDrive(storeId: string, root = ROOT): DriveStore {
-  const options = { storeId };
+export function blobDrive(auth: BlobAuth | string, root = ROOT): DriveStore {
+  const options: BlobAuth = typeof auth === "string" ? { storeId: auth } : auth;
   return {
     async list(prefix) {
       const entries = [];
@@ -105,8 +118,8 @@ let localOnce: DriveStore | undefined;
 
 /** Where `once` keys are claimed (lib/once.ts): beside the drive, not in it, so drive tools never touch them. */
 export function onceStore(): DriveStore {
-  const storeId = process.env.EVE_MEMORY_BLOB_STORE_ID;
-  if (storeId) return blobDrive(storeId, "kiln/once/");
+  const auth = blobAuth();
+  if (auth) return blobDrive(auth, "kiln/once/");
   localOnce ??= memoryDrive();
   return localOnce;
 }
@@ -115,8 +128,8 @@ let localHooks: DriveStore | undefined;
 
 /** Where inbound webhooks and what they received wait (lib/hooks.ts): beside the drive, not in it. */
 export function hookStore(): DriveStore {
-  const storeId = process.env.EVE_MEMORY_BLOB_STORE_ID;
-  if (storeId) return blobDrive(storeId, "kiln/hooks/");
+  const auth = blobAuth();
+  if (auth) return blobDrive(auth, "kiln/hooks/");
   localHooks ??= memoryDrive();
   return localHooks;
 }
@@ -126,8 +139,8 @@ export function hookStore(): DriveStore {
  * the agent's drive tools never edit it.
  */
 export function secretLabelStore(): DriveStore {
-  const storeId = process.env.EVE_MEMORY_BLOB_STORE_ID;
-  if (storeId) return blobDrive(storeId, "kiln/secrets/");
+  const auth = blobAuth();
+  if (auth) return blobDrive(auth, "kiln/secrets/");
   localLabels ??= memoryDrive();
   return localLabels;
 }
@@ -138,11 +151,11 @@ export function secretLabelStore(): DriveStore {
  * Undefined without a store, as under `eve dev`: machines then save none.
  */
 export function trajectoryUploads(): ((pathname: string, validUntil: number) => Promise<string>) | undefined {
-  const storeId = process.env.EVE_MEMORY_BLOB_STORE_ID;
-  if (!storeId) return undefined;
+  const auth = blobAuth();
+  if (!auth) return undefined;
   return async (pathname, validUntil) => {
     const limits = { validUntil, maximumSizeInBytes: MAX_TRAJECTORY_BYTES };
-    const token = await issueSignedToken({ storeId, pathname, operations: ["put"], ...limits });
+    const token = await issueSignedToken({ ...auth, pathname, operations: ["put"], ...limits });
     const { presignedUrl } = await presignUrl(token, {
       operation: "put",
       pathname,
@@ -158,9 +171,9 @@ let defaults: Promise<void> | undefined;
 
 /** The drive, with its default files in place. */
 export async function drive(): Promise<DriveStore> {
-  const storeId = process.env.EVE_MEMORY_BLOB_STORE_ID;
-  if (!storeId) local ??= memoryDrive();
-  const store = storeId ? blobDrive(storeId) : (local as DriveStore);
+  const auth = blobAuth();
+  if (!auth) local ??= memoryDrive();
+  const store = auth ? blobDrive(auth) : (local as DriveStore);
   defaults ??= ensureDefaults(store).catch((error: unknown) => {
     defaults = undefined;
     throw error;

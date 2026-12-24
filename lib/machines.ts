@@ -195,7 +195,6 @@ export const INFERENCE_RECHECK_MS = 15 * 60_000;
 /** Credentials billed per token: each harness's machine gets its own and no other. */
 const KEY_CREDENTIAL: Readonly<Partial<Record<Harness, string>>> = { opencode: "AI_GATEWAY_API_KEY" };
 const KEY_CREDENTIALS = new Set(Object.values(KEY_CREDENTIAL));
-const REQUIRED = ["BOARD_TOKEN", "VERCEL_ORG_ID", "GH_TOKEN"] as const;
 const ENV_PREFIX = "WORKER_";
 export const AGENT_BROWSER_VERSION = "0.45.0";
 export const PNPM_VERSION = "12.29.0";
@@ -252,6 +251,8 @@ export interface LaunchConfig {
   readonly jobTimeoutMinutes: number;
   /** Ring0 custom template slug to boot job machines from, or undefined to boot the stock image. */
   readonly workerTemplate?: string | undefined;
+  /** Optional Ring0 private VLAN slug or ID that worker microVMs join (e.g. for Tailscale peering and local Board). */
+  readonly workerVlan?: string | undefined;
 }
 
 /**
@@ -283,9 +284,12 @@ export function launchConfig(env: Readonly<Record<string, string | undefined>>):
     if (key.startsWith(ENV_PREFIX) && value) settings[key.slice(ENV_PREFIX.length)] = value;
   }
   const code = workerCode(env);
+  const needsOrg = !settings.BOARD_URL && !settings.VERCEL_ORG_ID;
   const missing = [
     ...(code ? [] : ["KILN_WORKER_CODE (deploy with pnpm run deploy)"]),
-    ...REQUIRED.filter((name) => !settings[name]).map((name) => `${ENV_PREFIX}${name}`),
+    ...(!settings.BOARD_TOKEN ? [`${ENV_PREFIX}BOARD_TOKEN`] : []),
+    ...(needsOrg ? ["WORKER_VERCEL_ORG_ID"] : []),
+    ...(!settings.GH_TOKEN ? [`${ENV_PREFIX}GH_TOKEN`] : []),
   ];
   if (missing.length > 0) return `set ${missing.join(", ")} on the agent's Vercel project`;
   const deployment = parseDeployment(env.KILN_CONFIG);
@@ -300,6 +304,7 @@ export function launchConfig(env: Readonly<Record<string, string | undefined>>):
   );
   const rawTemplate = env.KILN_WORKER_TEMPLATE;
   const workerTemplate = rawTemplate === undefined ? WORKER_TEMPLATE_SLUG : rawTemplate.trim() || undefined;
+  const workerVlan = (env.KILN_WORKER_VLAN ?? env.RING0_WORKER_VLAN)?.trim() || undefined;
   return {
     inference,
     enabled: enabledHarnesses,
@@ -309,6 +314,7 @@ export function launchConfig(env: Readonly<Record<string, string | undefined>>):
     settings,
     jobTimeoutMinutes: Number(settings.JOB_TIMEOUT_MINUTES) || 180,
     workerTemplate,
+    workerVlan,
   };
 }
 
@@ -555,6 +561,22 @@ export function workerTokenCheck(
   fetchFn: typeof fetch = fetch,
 ): WorkerTokenCheck {
   const token = settings.BOARD_TOKEN ?? "";
+  const boardUrl = settings.BOARD_URL?.trim();
+  if (boardUrl) {
+    const endpoint = `${boardUrl.replace(/\/+$/, "")}/tasks?channel=${encodeURIComponent(JOBS_CHANNEL)}&limit=1`;
+    return async () => {
+      const response = await fetchFn(endpoint, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (response.ok) return null;
+      const body = (await response.json().catch(() => null)) as {
+        error?: { message?: string };
+      } | null;
+      const message = body?.error?.message ?? `HTTP ${response.status}`;
+      if (response.status === 401 || response.status === 403) return message;
+      throw new Error(`board token check failed (${response.status}): ${message}`);
+    };
+  }
   const client = board({
     ...(settings.VERCEL_ORG_ID ? { team: settings.VERCEL_ORG_ID } : {}),
     fetch: (input, init = {}) => {
@@ -750,6 +772,7 @@ export async function launchMachine(
     name: machineName(spec.harness, job.id),
     size: machineSizes[size].ring0,
     ...(environment ? { environment } : {}),
+    ...(config.workerVlan ? { vlan: config.workerVlan } : {}),
     idle_hibernate_secs: 0,
     hard_ttl_secs: machineLifeSeconds(config),
     network_policy: MACHINE_NETWORK,

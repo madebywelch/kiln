@@ -92,16 +92,22 @@ const MARKER = ".uploaded-at";
 
 async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2));
-  const { EVE_MEMORY_BLOB_STORE_ID: storeId, VERCEL_OIDC_TOKEN: token } = projectEnv([
-    "EVE_MEMORY_BLOB_STORE_ID",
-    "VERCEL_OIDC_TOKEN",
-  ]);
-  process.env.VERCEL_OIDC_TOKEN = token;
+  const rwToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  const auth = rwToken
+    ? { token: rwToken }
+    : (() => {
+        const { EVE_MEMORY_BLOB_STORE_ID: storeId, VERCEL_OIDC_TOKEN: token } = projectEnv([
+          "EVE_MEMORY_BLOB_STORE_ID",
+          "VERCEL_OIDC_TOKEN",
+        ]);
+        process.env.VERCEL_OIDC_TOKEN = token;
+        return { storeId };
+      })();
   const prefix = `${TRAJECTORY_ROOT}${options.repo ? `${options.repo}/` : ""}`;
   const blobs: StoredBlob[] = [];
   let cursor: string | undefined;
   do {
-    const page = await list({ prefix, limit: 1000, storeId, ...(cursor ? { cursor } : {}) });
+    const page = await list({ prefix, limit: 1000, ...auth, ...(cursor ? { cursor } : {}) });
     blobs.push(...page.blobs);
     cursor = page.hasMore ? page.cursor : undefined;
   } while (cursor);
@@ -126,7 +132,7 @@ async function main(): Promise<void> {
       have = "";
     }
     if (have === uploaded) continue;
-    const result = await get(trajectory.pathname, { access: "private", storeId, useCache: false });
+    const result = await get(trajectory.pathname, { access: "private", ...auth, useCache: false });
     if (!result || result.statusCode !== 200) throw new Error(`${trajectory.pathname} could not be read`);
     rmSync(dest, { recursive: true, force: true });
     mkdirSync(dest, { recursive: true });

@@ -16,6 +16,8 @@ export interface FakeMachine {
   size: string;
   /** Custom ring0 template slug passed on create, if any. */
   template?: string;
+  /** Ring0 private VLAN slug or ID passed on create, if any. */
+  vlan?: string;
   /** The environment it was created in, whose variables it keeps for life; undefined for none. */
   environment: string | undefined;
   /** The environment's variables as they were when it was created. */
@@ -121,6 +123,7 @@ export class FakeRing0 {
         created_at: this.now(),
         size: body.size,
         template: body.template,
+        vlan: body.vlan,
         environment: body.environment,
         env: { ...(this.environments.get(body.environment) ?? {}) },
         idle_hibernate_secs: body.idle_hibernate_secs,

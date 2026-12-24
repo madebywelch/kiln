@@ -204,7 +204,7 @@ async function preparePackages(sandbox: SandboxSession): Promise<void> {
 }
 
 const token = agentGitHubToken();
-if (!token && process.env.VERCEL) {
+if (!token && (process.env.VERCEL || process.env.RING0_API_KEY)) {
   console.warn(JSON.stringify({ event: "sandbox.github_token_missing", effect: "gh is unauthenticated" }));
 }
 

@@ -11,6 +11,6 @@
 import { otel } from "eve/instrumentation/otel";
 
 export default otel({
-  resource: { "deployment.environment": process.env.VERCEL_ENV ?? "development" },
+  resource: { "deployment.environment": process.env.KILN_ENV ?? process.env.VERCEL_ENV ?? "development" },
   tracePolicy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
 });

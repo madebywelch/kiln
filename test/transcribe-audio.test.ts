@@ -34,6 +34,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.KILN_TRANSCRIPTION_MODEL;
+  delete process.env.INFERENCE_BASE_URL;
+  delete process.env.INFERENCE_API_KEY;
   vi.restoreAllMocks();
 });
 
@@ -82,5 +84,33 @@ describe("transcribe_audio", () => {
     transcribe.mockResolvedValue({ text: "hi" });
     await run({ path: CLIP }, context().ctx);
     expect(transcribe).toHaveBeenCalledWith(expect.objectContaining({ model: "openai/whisper-1" }));
+  });
+
+  it("routes audio transcription to INFERENCE_BASE_URL (Gemini generateContent) when configured", async () => {
+    process.env.INFERENCE_BASE_URL = "https://inference.example.test";
+    process.env.INFERENCE_API_KEY = "sk-test";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ thought: true, text: "thinking..." }, { text: "  deploy to ring0  " }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await expect(run({ path: CLIP }, context().ctx)).resolves.toEqual({ transcript: "deploy to ring0" });
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "https://inference.example.test/v1beta/models/gemini-3.1-flash-lite:generateContent",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ "x-goog-api-key": "sk-test" }),
+      }),
+    );
   });
 });

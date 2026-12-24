@@ -1,19 +1,41 @@
 /**
  * Tasks people schedule in conversation: "in 5 hours, check the deploy", "every
- * weekday at 9am Eastern, summarize open PRs". eve stores them in Vercel
- * Schedules and fires them; each firing hands the task to the agent in the
- * thread or channel where it was set, as the person who set it, while they are
- * still in the workspace (creatorAccess). Experimental eve API.
+ * weekday at 9am Eastern, summarize open PRs". On a self-hosted Ring0 deployment
+ * (`KILN_SCHEDULES_FILE` or `KILN_DATA_DIR`), tasks persist in a local JSON store
+ * driven by `tasks-runner.ts` + Ring0 `/run/ring0/next-wake`; on Vercel they use
+ * Vercel Schedules. Each firing hands the task to the agent in the thread or
+ * channel where it was set, as the person who set it, while they are still in
+ * the workspace (creatorAccess).
  */
 
 import { defineDynamicSchedules } from "eve/experimental/schedules";
 import { never } from "eve/tools/approval";
 import { z } from "zod";
+import {
+  computeNextWakeMs,
+  earliestNextScheduleMs,
+  fileScheduleProvider,
+  localSchedulesPath,
+  writeRing0NextWake,
+} from "../../lib/local-schedules.ts";
 import slack from "../channels/slack.ts";
 import { creatorAccess, firingMessage, POST_WHERE, prepareTask } from "../lib/scheduled-task.ts";
 
+const schedulesPath = localSchedulesPath();
+const provider = schedulesPath
+  ? fileScheduleProvider({
+      path: schedulesPath,
+      onChange() {
+        const nowMs = Date.now();
+        const nextTaskMs = earliestNextScheduleMs(schedulesPath, nowMs);
+        writeRing0NextWake(computeNextWakeMs({ nowMs, activeWork: false, nextTaskMs }));
+      },
+    })
+  : undefined;
+
 export default defineDynamicSchedules({
   id: "tasks",
+  ...(provider ? { provider } : {}),
   description: [
     "Tasks you do later or on a repeat, set from a Slack conversation; each one comes back to you here when due.",
     'Timing: "in 5 hours" is { type: "delay", minutes: 300 }; "tomorrow at 3pm" is { type: "single", at: "YYYY-MM-DDTHH:mm",',

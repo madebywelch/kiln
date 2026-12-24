@@ -288,6 +288,9 @@ describe("hookUrl", () => {
     expect(hookUrl("hk_0123456789ab", "agent.example.com")).toBe(
       "https://agent.example.com/eve/v1/webhooks/hk_0123456789ab",
     );
+    expect(hookUrl("hk_0123456789ab", "https://sbx-123-3000.on.ring0.run/")).toBe(
+      "https://sbx-123-3000.on.ring0.run/eve/v1/webhooks/hk_0123456789ab",
+    );
     expect(hookUrl("hk_0123456789ab", undefined)).toBe("/eve/v1/webhooks/hk_0123456789ab");
   });
 });

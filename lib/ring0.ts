@@ -64,6 +64,9 @@ export interface Ring0SandboxRecord {
   readonly generation: number;
   readonly node_id: string;
   readonly guest_ip?: string;
+  readonly vlan_id?: string;
+  readonly vlan_slug?: string;
+  readonly vlan_ip?: string;
   readonly ssh_command: string;
   readonly preview_base_url: string;
   readonly idle_hibernate_secs: number;
@@ -80,11 +83,61 @@ export interface CreateRing0SandboxRequest {
   readonly from_snapshot?: string;
   readonly template?: string;
   readonly environment?: string;
+  readonly vlan?: string;
   readonly idle_hibernate_secs?: number;
   readonly hard_ttl_secs?: number;
   readonly env_vars?: Readonly<Record<string, string>>;
   readonly setup_script?: string;
   readonly network_policy?: Ring0NetworkPolicy;
+}
+
+export interface Ring0VlanMember {
+  readonly sandbox_id: string;
+  readonly name?: string;
+  readonly state: string;
+  readonly vlan_ip?: string;
+  readonly internal_dns?: string;
+}
+
+export interface Ring0VlanRecord {
+  readonly id: string;
+  readonly org_id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly cidr: string;
+  readonly is_default: boolean;
+  readonly member_count: number;
+  readonly running_count: number;
+  readonly members: readonly Ring0VlanMember[];
+}
+
+export interface Ring0VlanTailscaleStatus {
+  readonly vlan_id: string;
+  readonly state: string;
+  readonly tailscale_ip?: string | null;
+  readonly hostname?: string | null;
+  readonly advertise_vlan_routes: boolean;
+  readonly accept_tailnet_routes: boolean;
+  readonly allowed_tailnet_cidrs: readonly string[];
+  readonly advertised_routes: readonly string[];
+  readonly peer_count: number;
+  readonly last_error?: string | null;
+}
+
+export interface Ring0VlanTailscaleView {
+  readonly vlan_id: string;
+  readonly vlan_slug: string;
+  readonly vlan_cidr: string;
+  readonly configured: boolean;
+  readonly status: Ring0VlanTailscaleStatus;
+}
+
+export interface ConfigureRing0VlanTailscaleRequest {
+  readonly auth_key?: string;
+  readonly hostname?: string;
+  readonly advertise_vlan_routes?: boolean;
+  readonly accept_tailnet_routes?: boolean;
+  readonly allowed_tailnet_cidrs?: readonly string[];
 }
 
 export interface UpdateRing0SandboxRequest {
@@ -469,6 +522,17 @@ export interface Ring0Client {
     request: PutRing0EnvironmentRequest,
     signal?: AbortSignal,
   ): Promise<Ring0EnvironmentView>;
+  listVlans(signal?: AbortSignal): Promise<Ring0VlanRecord[]>;
+  createVlan(
+    request: { readonly name: string; readonly slug?: string },
+    signal?: AbortSignal,
+  ): Promise<Ring0VlanRecord>;
+  getVlanTailscale(idOrSlug: string, signal?: AbortSignal): Promise<Ring0VlanTailscaleView>;
+  configureVlanTailscale(
+    idOrSlug: string,
+    request: ConfigureRing0VlanTailscaleRequest,
+    signal?: AbortSignal,
+  ): Promise<Ring0VlanTailscaleView>;
   getBalance(signal?: AbortSignal): Promise<Ring0BalanceSummary>;
 }
 
@@ -943,6 +1007,38 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
           },
           signal,
         },
+      ),
+    listVlans: async (signal) => {
+      const data = await jsonRequest<Ring0VlanRecord[] | { readonly vlans?: Ring0VlanRecord[] }>(
+        "listVlans",
+        "GET",
+        "/vlans",
+        { signal, retry: true },
+      );
+      return Array.isArray(data) ? data : (data?.vlans ?? []);
+    },
+    createVlan: async (request, signal) => {
+      const data = await jsonRequest<Ring0VlanRecord | { readonly vlan?: Ring0VlanRecord }>(
+        "createVlan",
+        "POST",
+        "/vlans",
+        { body: stripUndefined({ ...request }), signal },
+      );
+      return "vlan" in data && data.vlan ? data.vlan : (data as Ring0VlanRecord);
+    },
+    getVlanTailscale: (idOrSlug, signal) =>
+      jsonRequest<Ring0VlanTailscaleView>(
+        "getVlanTailscale",
+        "GET",
+        `/vlans/${encodeURIComponent(idOrSlug)}/tailscale`,
+        { signal, retry: true },
+      ),
+    configureVlanTailscale: (idOrSlug, request, signal) =>
+      jsonRequest<Ring0VlanTailscaleView>(
+        "configureVlanTailscale",
+        "PUT",
+        `/vlans/${encodeURIComponent(idOrSlug)}/tailscale`,
+        { body: stripUndefined({ ...request }), signal },
       ),
     getBalance: (signal) =>
       jsonRequest<Ring0BalanceSummary>("getBalance", "GET", "/billing/balance", { signal, retry: true }),

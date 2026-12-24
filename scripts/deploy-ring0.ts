@@ -1,0 +1,426 @@
+/**
+ * Provisions and deploys kiln self-hosted on a Ring0 microVM (zero Vercel hosting, zero Vercel Board,
+ * zero Vercel Schedules, zero Vercel AI Gateway — keeping only optional Vercel Blob storage via
+ * BLOB_READ_WRITE_TOKEN).
+ *
+ *   pnpm run deploy:ring0 [--name kiln-host] [--vlan kiln] [--size small]
+ *                         [--idle-hibernate-secs 180] [--env-file .env.ring0]
+ *                         [--tailscale-allow 100.64.0.10/32] [--status] [--no-build]
+ *
+ * What it provisions on the target Ring0 org (`RING0_API_KEY`):
+ * 1. Ensures the private VLAN (`--vlan`, default `kiln`) exists; peers it to Tailscale when
+ *    `RING0_TAILSCALE_AUTH_KEY` is set or prints the exact `ring0 vlans tailscale connect` command.
+ * 2. Creates or updates the persistent agent microVM on that VLAN (`inbound: open` for Ring0
+ *    Wake-on-HTTP on port 3000, `hard_ttl_secs: 0`, `idle_hibernate_secs: 180`).
+ * 3. Installs kiln at `/opt/kiln`, writes `/etc/kiln/kiln.env` (0600, auto-generating separate
+ *    256-bit agent and worker Board bearer tokens on first boot), runs `eve build`, and configures
+ *    `kiln-board.service` (SQLite Board on 0.0.0.0:4100) + `kiln-agent.service` (Eve on 0.0.0.0:3000).
+ */
+
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { PNPM_VERSION } from "../lib/machines.ts";
+import {
+  createRing0Client,
+  type Ring0Client,
+  type Ring0SandboxRecord,
+  type Ring0SandboxSize,
+} from "../lib/ring0.ts";
+import { configSetting, githubRepo, workerCodeUrl } from "./deploy.ts";
+
+const CONFIG_FILE = join(import.meta.dirname, "..", "kiln.config.yaml");
+const ENV_LOCAL_FILE = join(import.meta.dirname, "..", ".env.local");
+const DEFAULT_HOST_NAME = "kiln-host";
+const DEFAULT_VLAN_SLUG = "kiln";
+const DEFAULT_SIZE: Ring0SandboxSize = "small";
+const DEFAULT_IDLE_HIBERNATE_SECS = 180;
+const AGENT_PORT = 3000;
+const BOARD_PORT = 4100;
+
+export interface Ring0DeployOptions {
+  readonly name: string;
+  readonly vlan: string;
+  readonly size: Ring0SandboxSize;
+  readonly idleHibernateSecs: number;
+  readonly envFile?: string;
+  readonly tailscaleAllow: readonly string[];
+  readonly status: boolean;
+  readonly build: boolean;
+}
+
+const VALID_SIZES: readonly Ring0SandboxSize[] = ["micro", "small", "default", "large", "xlarge"];
+
+export function parseRing0DeployArgs(argv: readonly string[]): Ring0DeployOptions {
+  const { values } = parseArgs({
+    args: [...argv],
+    options: {
+      name: { type: "string", default: process.env.KILN_RING0_HOST_NAME?.trim() || DEFAULT_HOST_NAME },
+      vlan: { type: "string", default: process.env.KILN_WORKER_VLAN?.trim() || DEFAULT_VLAN_SLUG },
+      size: { type: "string", default: DEFAULT_SIZE },
+      "idle-hibernate-secs": { type: "string", default: String(DEFAULT_IDLE_HIBERNATE_SECS) },
+      "env-file": { type: "string" },
+      "tailscale-allow": { type: "string", multiple: true },
+      status: { type: "boolean", default: false },
+      "no-build": { type: "boolean", default: false },
+    },
+    strict: true,
+  });
+  if (!VALID_SIZES.includes(values.size as Ring0SandboxSize)) {
+    throw new Error(`Invalid --size "${values.size}": expected one of ${VALID_SIZES.join(", ")}`);
+  }
+  const idleHibernateSecs = Number(values["idle-hibernate-secs"]);
+  if (!Number.isInteger(idleHibernateSecs) || idleHibernateSecs < 0) {
+    throw new Error(`--idle-hibernate-secs must be a non-negative integer`);
+  }
+  return {
+    name: values.name.trim(),
+    vlan: values.vlan.trim(),
+    size: values.size as Ring0SandboxSize,
+    idleHibernateSecs,
+    ...(values["env-file"] ? { envFile: values["env-file"] } : {}),
+    tailscaleAllow: values["tailscale-allow"] ?? [],
+    status: values.status,
+    build: !values["no-build"],
+  };
+}
+
+/** Parses KEY=VALUE lines from a `.env` or systemd `EnvironmentFile`, unescaping double-quoted values. */
+export function parseEnvFile(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1).replace(/\\(.)/g, (_match, char: string) => (char === "n" ? "\n" : char));
+    } else if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
+      value = value.slice(1, -1);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** Formats a map of environment variables for a systemd `EnvironmentFile` (`KEY=VALUE`, escaped). */
+export function formatSystemdEnv(values: Readonly<Record<string, string>>): string {
+  const lines: string[] = [];
+  for (const key of Object.keys(values).sort()) {
+    const value = values[key];
+    if (value === undefined) continue;
+    const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+    lines.push(`${key}="${escaped}"`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** Systemd unit for the self-hosted SQLite `@vercel/board` server on port 4100. */
+export function boardServiceUnit(): string {
+  return [
+    "[Unit]",
+    "Description=Kiln self-hosted SQLite Board server",
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    "WorkingDirectory=/opt/kiln",
+    "EnvironmentFile=/etc/kiln/kiln.env",
+    "ExecStart=/usr/bin/env node /opt/kiln/scripts/board-server.ts",
+    "Restart=always",
+    "RestartSec=2",
+    "StandardOutput=journal",
+    "StandardError=journal",
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "",
+  ].join("\n");
+}
+
+/** Systemd unit for the self-hosted Eve agent Nitro server on port 3000. */
+export function agentServiceUnit(): string {
+  return [
+    "[Unit]",
+    "Description=Kiln Eve agent server",
+    "After=network-online.target kiln-board.service",
+    "Wants=kiln-board.service",
+    "",
+    "[Service]",
+    "Type=simple",
+    "WorkingDirectory=/opt/kiln",
+    "EnvironmentFile=/etc/kiln/kiln.env",
+    "Environment=HOST=0.0.0.0",
+    `Environment=PORT=${AGENT_PORT}`,
+    "Environment=NODE_ENV=production",
+    "ExecStart=/usr/bin/env node /opt/kiln/.output/server/index.mjs",
+    "Restart=always",
+    "RestartSec=2",
+    "StandardOutput=journal",
+    "StandardError=journal",
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "",
+  ].join("\n");
+}
+
+function readLocalEnv(): Record<string, string> {
+  return existsSync(ENV_LOCAL_FILE) ? parseEnvFile(readFileSync(ENV_LOCAL_FILE, "utf8")) : {};
+}
+
+function sh(command: string, args: readonly string[]): string {
+  return execFileSync(command, [...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+}
+
+async function execOrThrow(ring0: Ring0Client, id: string, cmd: string, timeoutSecs = 300): Promise<string> {
+  const result = await ring0.exec(id, { cmd, timeout_secs: timeoutSecs });
+  if (result.exit_code !== 0) {
+    throw new Error(
+      `remote command failed (${result.exit_code}): ${(result.stderr || result.stdout).slice(-2_000)}`,
+    );
+  }
+  return result.stdout.trim();
+}
+
+async function ensureHostSandbox(
+  ring0: Ring0Client,
+  options: Ring0DeployOptions,
+): Promise<Ring0SandboxRecord> {
+  const existing = (await ring0.listSandboxes()).find(
+    (s) => s.name === options.name && s.state !== "stopped" && s.state !== "error",
+  );
+  if (existing) {
+    if (existing.state === "hibernated") {
+      process.stdout.write(`waking ${existing.id} (${options.name})...\n`);
+      await ring0.wakeSandbox(existing.id);
+    }
+    if (existing.idle_hibernate_secs !== options.idleHibernateSecs || existing.hard_ttl_secs !== 0) {
+      await ring0.updateSandbox(existing.id, {
+        idle_hibernate_secs: options.idleHibernateSecs,
+        hard_ttl_secs: 0,
+      });
+    }
+    return ring0.getSandbox(existing.id);
+  }
+  process.stdout.write(
+    `creating Ring0 host microVM "${options.name}" (${options.size}, vlan=${options.vlan})...\n`,
+  );
+  return ring0.createSandbox({
+    name: options.name,
+    size: options.size,
+    vlan: options.vlan,
+    idle_hibernate_secs: options.idleHibernateSecs,
+    hard_ttl_secs: 0,
+    network_policy: {
+      outbound: "open",
+      inbound: "open",
+      allow_domains: [],
+      credentials: [],
+      budgets: [],
+      approvals: [],
+    },
+  });
+}
+
+async function ensureVlan(ring0: Ring0Client, options: Ring0DeployOptions): Promise<void> {
+  const vlans = await ring0.listVlans();
+  if (!vlans.some((v) => v.slug === options.vlan || v.id === options.vlan)) {
+    process.stdout.write(`creating private VLAN "${options.vlan}"...\n`);
+    await ring0.createVlan({ name: options.vlan === "kiln" ? "Kiln" : options.vlan, slug: options.vlan });
+  }
+  const tsKey = process.env.RING0_TAILSCALE_AUTH_KEY?.trim();
+  const status = await ring0.getVlanTailscale(options.vlan);
+  if (tsKey) {
+    const cidrs =
+      options.tailscaleAllow.length > 0
+        ? options.tailscaleAllow
+        : status.status.allowed_tailnet_cidrs.length > 0
+          ? status.status.allowed_tailnet_cidrs
+          : [];
+    process.stdout.write(`configuring host-side Tailscale peering on VLAN "${options.vlan}"...\n`);
+    await ring0.configureVlanTailscale(options.vlan, {
+      auth_key: tsKey,
+      hostname: `ring0-${options.vlan}`,
+      advertise_vlan_routes: false,
+      accept_tailnet_routes: false,
+      ...(cidrs.length > 0 ? { allowed_tailnet_cidrs: cidrs } : {}),
+    });
+  } else if (!status.configured || status.status.state !== "connected") {
+    const allowFlags =
+      options.tailscaleAllow.length > 0
+        ? options.tailscaleAllow.map((cidr) => `--allow-cidr ${cidr}`).join(" ")
+        : "--allow-cidr <INFERENCE_TAILSCALE_IP>/32";
+    process.stdout.write(
+      `note: VLAN "${options.vlan}" Tailscale peering is "${status.status.state}". Connect it with:\n` +
+        `  ring0 vlans tailscale connect ${options.vlan} --hostname ring0-${options.vlan} ${allowFlags}\n`,
+    );
+  }
+}
+
+async function printStatus(ring0: Ring0Client, options: Ring0DeployOptions): Promise<void> {
+  const host = (await ring0.listSandboxes()).find(
+    (s) => s.name === options.name && s.state !== "stopped" && s.state !== "error",
+  );
+  const vlans = await ring0.listVlans();
+  const vlan = vlans.find((v) => v.slug === options.vlan || v.id === options.vlan);
+  process.stdout.write(`vlan: ${vlan ? `${vlan.slug} (${vlan.id}, ${vlan.cidr})` : "missing"}\n`);
+  if (vlan) {
+    const ts = await ring0.getVlanTailscale(vlan.id);
+    process.stdout.write(
+      `tailscale: ${ts.status.state}${ts.status.tailscale_ip ? ` (${ts.status.tailscale_ip})` : ""} allow=[${ts.status.allowed_tailnet_cidrs.join(", ")}]\n`,
+    );
+  }
+  if (!host) {
+    process.stdout.write(`host "${options.name}": not created\n`);
+    return;
+  }
+  const publicUrl = ring0.previewUrl(host.id, AGENT_PORT);
+  process.stdout.write(
+    `host: ${host.id} (${host.name}, ${host.size}, ${host.state}, vlan=${host.vlan_slug ?? "-"}, idle=${host.idle_hibernate_secs}s)\n`,
+  );
+  process.stdout.write(`public url:          ${publicUrl}\n`);
+  process.stdout.write(`slack events url:    ${publicUrl}/eve/v1/slack\n`);
+  process.stdout.write(`slack interactivity: ${publicUrl}/slack/interactivity\n`);
+  if (host.state === "running") {
+    const out = await ring0.exec(host.id, {
+      cmd: "systemctl is-active kiln-board.service kiln-agent.service || true; echo -n 'next-wake: '; cat /run/ring0/next-wake 2>/dev/null || echo none",
+      timeout_secs: 15,
+    });
+    process.stdout.write(`${out.stdout.trim()}\n`);
+  }
+}
+
+async function main(): Promise<void> {
+  const options = parseRing0DeployArgs(process.argv.slice(2));
+  const localEnv = readLocalEnv();
+  const apiKey = (process.env.RING0_API_KEY ?? localEnv.RING0_API_KEY ?? "").trim();
+  if (!apiKey) throw new Error("Set RING0_API_KEY (in env or .env.local)");
+  const ring0 = createRing0Client({ apiKey, apiUrl: process.env.RING0_API_URL });
+
+  if (options.status) {
+    await printStatus(ring0, options);
+    return;
+  }
+
+  if (sh("git", ["status", "--porcelain"])) {
+    throw new Error("commit or stash your changes first: Ring0 host and workers run the pushed commit");
+  }
+  const commit = sh("git", ["rev-parse", "HEAD"]);
+  if (!sh("git", ["branch", "-r", "--contains", commit])) {
+    throw new Error(`push ${commit.slice(0, 7)} first: Ring0 host and workers download kiln from GitHub`);
+  }
+  const repo = githubRepo(sh("git", ["remote", "get-url", "origin"]));
+  if (!repo) throw new Error("origin is not a GitHub repo");
+  const codeUrl = workerCodeUrl(repo, commit);
+  const probe = await fetch(codeUrl, { method: "HEAD" });
+  if (!probe.ok) {
+    throw new Error(`${codeUrl} answered ${probe.status}; the repo must be public for Ring0 downloads`);
+  }
+
+  const kilnConfig = existsSync(CONFIG_FILE) ? configSetting(readFileSync(CONFIG_FILE, "utf8")) : undefined;
+
+  await ensureVlan(ring0, options);
+  const host = await ensureHostSandbox(ring0, options);
+  const publicUrl = ring0.previewUrl(host.id, AGENT_PORT);
+
+  const existingEnvRes = await ring0.exec(host.id, {
+    cmd: "cat /etc/kiln/kiln.env 2>/dev/null || true",
+    timeout_secs: 15,
+  });
+  const mergedEnv: Record<string, string> = {
+    ...parseEnvFile(existingEnvRes.stdout),
+    ...(options.envFile ? parseEnvFile(readFileSync(options.envFile, "utf8")) : {}),
+  };
+  if (!mergedEnv.RING0_API_KEY) mergedEnv.RING0_API_KEY = apiKey;
+  if (!mergedEnv.KILN_BOARD_AGENT_TOKEN) {
+    mergedEnv.KILN_BOARD_AGENT_TOKEN = mergedEnv.BOARD_TOKEN || randomBytes(32).toString("hex");
+  }
+  if (!mergedEnv.KILN_BOARD_WORKER_TOKEN) {
+    mergedEnv.KILN_BOARD_WORKER_TOKEN = mergedEnv.WORKER_BOARD_TOKEN || randomBytes(32).toString("hex");
+  }
+  mergedEnv.BOARD_TOKEN = mergedEnv.KILN_BOARD_AGENT_TOKEN;
+  mergedEnv.WORKER_BOARD_TOKEN = mergedEnv.KILN_BOARD_WORKER_TOKEN;
+  mergedEnv.BOARD_URL = `http://127.0.0.1:${BOARD_PORT}/api/board`;
+  const workerBoardHost = host.vlan_ip?.trim() || `${options.name}.internal`;
+  mergedEnv.WORKER_BOARD_URL = `http://${workerBoardHost}:${BOARD_PORT}/api/board`;
+  mergedEnv.KILN_BOARD_DIR = "/var/lib/kiln/board";
+  mergedEnv.KILN_BOARD_HOST = "0.0.0.0";
+  mergedEnv.KILN_BOARD_PORT = String(BOARD_PORT);
+  mergedEnv.KILN_DATA_DIR = "/var/lib/kiln";
+  mergedEnv.KILN_WORKER_VLAN = options.vlan;
+  mergedEnv.KILN_WORKER_CODE = codeUrl;
+  mergedEnv.KILN_PUBLIC_URL = publicUrl;
+  mergedEnv.KILN_ENV = "production";
+  if (kilnConfig) mergedEnv.KILN_CONFIG = kilnConfig;
+
+  await execOrThrow(ring0, host.id, "mkdir -p /etc/kiln /opt/kiln /var/lib/kiln/board", 30);
+  await ring0.writeFile(host.id, {
+    path: "/etc/kiln/kiln.env",
+    content: formatSystemdEnv(mergedEnv),
+    mode: 0o600,
+  });
+  await ring0.writeFile(host.id, {
+    path: "/etc/systemd/system/kiln-board.service",
+    content: boardServiceUnit(),
+    mode: 0o644,
+  });
+  await ring0.writeFile(host.id, {
+    path: "/etc/systemd/system/kiln-agent.service",
+    content: agentServiceUnit(),
+    mode: 0o644,
+  });
+
+  process.stdout.write(`installing commit ${commit.slice(0, 7)} onto ${host.id}...\n`);
+  const buildStep = options.build ? "set -a; source /etc/kiln/kiln.env; set +a; pnpm exec eve build" : "true";
+  const installCmd = [
+    "set -euo pipefail",
+    `[ "$(pnpm --version 2>/dev/null || true)" = "${PNPM_VERSION}" ] || npm i -g pnpm@${PNPM_VERSION} >/dev/null`,
+    "mkdir -p /opt/kiln /var/lib/kiln/board /etc/kiln",
+    "rm -rf /tmp/kiln-src && mkdir -p /tmp/kiln-src",
+    `curl -fsSL --retry 3 '${codeUrl}' | tar xz --strip-components=1 -C /tmp/kiln-src`,
+    "if [ -d /opt/kiln/.eve ]; then mv /opt/kiln/.eve /tmp/kiln-eve-preserve; fi",
+    "rm -rf /opt/kiln && mv /tmp/kiln-src /opt/kiln",
+    "if [ -d /tmp/kiln-eve-preserve ]; then mv /tmp/kiln-eve-preserve /opt/kiln/.eve; fi",
+    "cd /opt/kiln",
+    "pnpm install --frozen-lockfile --ignore-scripts",
+    buildStep,
+    "systemctl daemon-reload",
+    "systemctl enable kiln-board.service kiln-agent.service",
+    "systemctl restart kiln-board.service",
+    `for i in $(seq 1 20); do curl -fsS http://127.0.0.1:${BOARD_PORT}/healthz >/dev/null && break; sleep 0.5; done`,
+    "systemctl restart kiln-agent.service",
+    `for i in $(seq 1 30); do curl -fsS http://127.0.0.1:${AGENT_PORT}/eve/v1/info >/dev/null 2>&1 && break; sleep 1; done`,
+    "systemctl is-active kiln-board.service kiln-agent.service",
+  ].join("\n");
+  await execOrThrow(ring0, host.id, installCmd, 600);
+
+  const missingSecrets = [
+    "SLACK_BOT_TOKEN",
+    "SLACK_SIGNING_SECRET",
+    "BLOB_READ_WRITE_TOKEN",
+    "INFERENCE_BASE_URL",
+    "INFERENCE_API_KEY",
+    "WORKER_GH_TOKEN",
+  ].filter((name) => !mergedEnv[name]);
+  process.stdout.write(`\ndeployed ${commit.slice(0, 7)} to Ring0 host ${host.id} (${options.name})\n`);
+  process.stdout.write(`  Public URL:          ${publicUrl}\n`);
+  process.stdout.write(`  Slack Events URL:    ${publicUrl}/eve/v1/slack\n`);
+  process.stdout.write(`  Slack Interactivity: ${publicUrl}/slack/interactivity\n`);
+  process.stdout.write(`  Worker Board URL:    ${mergedEnv.WORKER_BOARD_URL}\n`);
+  if (missingSecrets.length > 0) {
+    process.stdout.write(`  Missing in /etc/kiln/kiln.env: ${missingSecrets.join(", ")}\n`);
+  }
+}
+
+if (import.meta.main) {
+  main().catch((error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  });
+}

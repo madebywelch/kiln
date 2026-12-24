@@ -157,6 +157,29 @@ describe("launchConfig", () => {
     expect(config.inference).toEqual({ baseURL: "https://llm.example.com", apiKey: "sk-endpoint" });
     expect(config.jobTimeoutMinutes).toBe(180);
   });
+
+  it("allows self-hosted WORKER_BOARD_URL without WORKER_VERCEL_ORG_ID and carries KILN_WORKER_VLAN", async () => {
+    const selfHosted = launchConfig({
+      KILN_WORKER_CODE: env.KILN_WORKER_CODE,
+      WORKER_BOARD_URL: "http://10.200.2.10:4100/v1",
+      WORKER_BOARD_TOKEN: "board",
+      WORKER_GH_TOKEN: "ghp_push",
+      INFERENCE_BASE_URL: "https://inference.internal",
+      INFERENCE_API_KEY: "sk-endpoint",
+      KILN_WORKER_VLAN: "kiln",
+      KILN_CONFIG: env.KILN_CONFIG,
+    }) as LaunchConfig;
+    expect(typeof selfHosted).toBe("object");
+    expect(selfHosted.settings).toEqual({
+      BOARD_URL: "http://10.200.2.10:4100/v1",
+      BOARD_TOKEN: "board",
+      GH_TOKEN: "ghp_push",
+    });
+    expect(selfHosted.workerVlan).toBe("kiln");
+    const job = await postJob(team, spec);
+    const launched = await launchMachine({ ...deps, config: selfHosted }, job.message);
+    expect(fake.machine(launched.machine?.id).vlan).toBe("kiln");
+  });
 });
 
 describe("workerCode", () => {
