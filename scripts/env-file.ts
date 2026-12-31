@@ -17,12 +17,27 @@ export function readEnvFile(path: string): Record<string, string> {
   return out;
 }
 
-/** The ring0 API key: from the environment, else `.env.local`, else `.env`. */
+/**
+ * Loads environment variables from `.env`, `.env.local`, and `.env.ring0` in the repo root,
+ * with explicit values from `env` taking precedence.
+ */
+export function loadMergedEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
+  const merged: Record<string, string | undefined> = {};
+  for (const name of [".env", ".env.local", ".env.ring0"]) {
+    Object.assign(merged, readEnvFile(join(ROOT, name)));
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged;
+}
+
+/** The ring0 API key: from the environment, else `.env.ring0`, `.env.local`, or `.env`. */
 export function loadRing0Key(env: NodeJS.ProcessEnv = process.env): string {
   if (env.RING0_API_KEY?.trim()) return env.RING0_API_KEY.trim();
-  for (const name of [".env.local", ".env"]) {
+  for (const name of [".env.ring0", ".env.local", ".env"]) {
     const key = readEnvFile(join(ROOT, name)).RING0_API_KEY?.trim();
     if (key) return key;
   }
-  throw new Error("RING0_API_KEY is not set in the environment, .env.local, or .env");
+  throw new Error("RING0_API_KEY is not set in the environment, .env.ring0, .env.local, or .env");
 }

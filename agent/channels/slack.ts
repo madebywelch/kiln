@@ -2,7 +2,7 @@ import { defaultSlackAuth, defineSlackRenderer, slackChannel } from "eve/channel
 import { agentName } from "../../lib/deployment.ts";
 import { channelHistory, clearlyNotForAgent } from "../lib/ambient.ts";
 import { announcesFailure, ROUTE_ATTRIBUTE, route, withRoute } from "../lib/route.ts";
-import { conversationContext, slackCredentials } from "../lib/slack.ts";
+import { conversationContext } from "../lib/slack.ts";
 
 /**
  * eve posts "I hit an error while handling your request" in the thread of every failed turn. When inference is
@@ -33,7 +33,6 @@ const quietFailures = defineSlackRenderer({
 });
 
 export default slackChannel({
-  credentials: slackCredentials,
   renderers: [quietFailures],
   botName: agentName(),
   threadContext: { since: "last-agent-reply" },

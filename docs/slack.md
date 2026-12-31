@@ -42,7 +42,7 @@ The agent receives Slack's Events API at `https://<deployment>/eve/v1/slack` and
          - users:read
    settings:
      event_subscriptions:
-       request_url: https://YOUR-AGENT.vercel.app/eve/v1/slack
+       request_url: https://YOUR-HOST-3000.on.ring0.run/eve/v1/slack
        bot_events:
          - app_mention
          - message.channels
@@ -51,26 +51,22 @@ The agent receives Slack's Events API at `https://<deployment>/eve/v1/slack` and
          - message.mpim
      interactivity:
        is_enabled: true
-       request_url: https://YOUR-AGENT.vercel.app/slack/interactivity
+       request_url: https://YOUR-HOST-3000.on.ring0.run/slack/interactivity
      org_deploy_enabled: false
      socket_mode_enabled: false
      token_rotation_enabled: false
    ```
 
 3. **Install App** to the workspace. Copy the **Bot User OAuth Token** (`xoxb-...`) and, from **Basic Information**, the **Signing Secret**.
-4. Set both on the project and redeploy:
+4. Put both in `.env.ring0` (gitignored) and deploy:
 
    ```sh
-   vercel env add SLACK_BOT_TOKEN --environment production
-   vercel env add SLACK_SIGNING_SECRET --environment production
-   pnpm run deploy
+   pnpm run deploy --env-file .env.ring0
    ```
 
 5. DM the agent. Invite it to channels with `/invite @eve` (your agent's name).
 
 An app made before the secret form existed has its interactivity at `/eve/v1/slack`. Change it under **Interactivity & Shortcuts**, **Request URL**, to `https://<deployment>/slack/interactivity`.
-
-To let Vercel Connect hold the token instead, create a Slack connector with triggers at `/eve/v1/slack`, give it the scopes and events above, and set `SLACK_CONNECTOR` to its UID in place of the two variables. The secret form still needs `SLACK_SIGNING_SECRET` to verify its requests; without it, the interactivity route forwards everything to eve and the form doesn't open.
 
 After changing scopes or events, reinstall the app from **Install App**.
 
@@ -110,7 +106,7 @@ Every top-level message in a busy channel costs one screening call, and the ones
 A service outside Slack (alerts, CI, a cron somewhere else) reaches the agent through an inbound webhook (`lib/hooks.ts`). Someone asks the agent to set one up in a thread or channel, with instructions for what to do with what arrives; `set_hook` makes it there, running as that person.
 
 - The agent answers with the hook's URL, `https://<agent>/eve/v1/webhooks/hk_<id>`, which is safe to share. kiln shows the token once, as an ephemeral message only that person sees; the agent never sees it, and kiln keeps only its hash. Passing `save_secret` on a new hook (or with `newToken: true`) also writes the new token straight into a repo secret group (subject to `KILN_SECRET_ADMINS`), so a worker can configure the sender without manual copy-paste. A lost token is replaced with `set_hook` and `newToken`.
-- The sender POSTs any body up to 100 KB with `Authorization: Bearer <token>`, or Basic auth with the token as the password (Grafana's and Alertmanager's webhook settings both take one). Never in the URL: Vercel logs every request's path. An `Idempotency-Key` header makes a retry harmless. A wrong token and an unknown hook both get 404.
+- The sender POSTs any body up to 100 KB with `Authorization: Bearer <token>`, or Basic auth with the token as the password (Grafana's and Alertmanager's webhook settings both take one). Never in the URL: proxies and access logs record request paths. An `Idempotency-Key` header makes a retry harmless. A wrong token and an unknown hook both get 404.
 - Within a minute, the `hooks` schedule hands everything a hook received since the last minute to the agent as one message, in its thread or channel, as its person, with its instructions; JSON is shown pretty-printed. The agent answers there, or calls `no_reply`.
 - Each hook starts at most `perDay` turns a day (UTC; default 50). Past that, deliveries are logged (`hooks.capped`) and the conversation is told once that day.
 - Before each hand-over, kiln checks that the hook's person is still in the workspace (`users.info`). Once they've left, the hook is turned off and its conversation told; its URL then answers 410.
@@ -159,8 +155,10 @@ Voice clips and other audio reach the model as a file label, not sound. The agen
 
 ## Watching a conversation
 
-Every turn is traced to Vercel Agent Runs: in the Vercel dashboard, open the project, then **Observability → Agent Runs**. Each Slack thread is a session; open one to see each turn's model calls, the instructions and context the model saw, its reasoning and replies, and every tool call with its input and result. Traces are kept 30 days.
+Agent logs (`slack.route`, `ambient.screen`, `machines.*`, `pull_requests.*`, turn errors) stream to systemd's journal on `kiln-host`:
 
-Tracing needs a sampling rule on the project, set once: `vercel traces config set 100 --environment production`. Content is recorded in every conversation, DMs and private channels included (`agent/instrumentation/otel.ts`); narrow that policy if the workspace is shared with people who shouldn't have their DMs in traces. From the terminal, `vercel traces search --project <project>` lists recent spans and `vercel traces inspect <id>` shows one trace.
+```sh
+ring0 exec <host-id> -- journalctl -u kiln-agent -n 200 --no-pager
+```
 
-The routing decisions before a turn (`slack.route`, `ambient.screen`) are in the function logs, not the traces: `vercel logs --environment production`.
+OpenTelemetry spans are recorded by `agent/instrumentation/otel.ts` (including inputs and outputs by default; exportable to any OTLP collector via standard `OTEL_EXPORTER_OTLP_*` variables).

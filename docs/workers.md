@@ -82,17 +82,16 @@ The agent's own turns run on the same endpoint, so it can't speak in Slack while
 
 ## Set up
 
-Everything lives in the agent's Vercel project; nothing runs on your computer.
+Everything lives in `/etc/kiln/kiln.env` on the Ring0 host microVM (`kiln-host`), written from your local `.env.ring0` by `pnpm run deploy`.
 
-1. **A ring0.run API key**, as `RING0_API_KEY` on the Vercel project: the same key the agent's session sandboxes use (`RING0_API_URL` overrides the API's address). With it the agent creates, hibernates, wakes, and deletes job machines, runs their start scripts, and writes the environments that hold repo secrets. Set it in `.env` or `.env.local` too for the status and logs commands.
+1. **A ring0.run API key**, as `RING0_API_KEY`: the same key the host microVM, the agent's session sandboxes, and job machines use (`RING0_API_URL` overrides the API's address). With it the agent creates, hibernates, wakes, and deletes job machines, runs their start scripts, and writes the environments that hold repo secrets. Keep it in `.env.ring0` or `.env.local` for the operator scripts too.
 
    kiln treats every microVM on the ring0 account named `kiln-job-...` as its own, and deletes one whose job its board doesn't know. Run one kiln deployment per ring0 account. kiln never touches microVMs with other names.
-2. **Worker settings** on the Vercel project. Each `WORKER_<NAME>` is passed to workers as `<NAME>`:
+2. **Worker settings** in `.env.ring0` / `/etc/kiln/kiln.env`. Each `WORKER_<NAME>` is passed to workers as `<NAME>`:
 
    | Setting | What it is |
    |---|---|
-   | `WORKER_BOARD_TOKEN` | A Vercel access token for your account, scoped to the team with **All Projects**: <https://vercel.com/account/tokens>. Workers act on the board with it. A token scoped to a single project, or to another team, is refused (`job.claim_refused`). |
-   | `WORKER_VERCEL_ORG_ID` | The team that owns the agent's project: `orgId` in `.vercel/project.json`. |
+   | `WORKER_BOARD_URL`, `WORKER_BOARD_TOKEN` | Wired automatically by `pnpm run deploy` to `http://<host-vlan-ip>:4100/api/board` and a distinct 256-bit worker bearer token for `kiln-board.service`. |
    | `WORKER_GH_TOKEN` | A GitHub token with Contents and Pull requests read/write on the repos in `kiln.config.yaml`. |
    | `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | Not `WORKER_`-prefixed: the agent's model uses them too. The endpoint Claude and Pi jobs run on; only their machines get them. See Inference below. |
    | `WORKER_AI_GATEWAY_API_KEY` | Only if you enable OpenCode (`enabledHarnesses`): an AI Gateway key for its per-token models. Only OpenCode machines get it. |
@@ -100,7 +99,7 @@ Everything lives in the agent's Vercel project; nothing runs on your computer.
    | `WORKER_KILN_GIT_NAME`, `WORKER_KILN_GIT_EMAIL` | Optional commit identity. Default: the owner of `WORKER_GH_TOKEN`, as their login and GitHub noreply address, since that token pushes the commits. Claude Code adds no co-author trailer or "Generated with" line (`CLAUDE_SETTINGS` in `worker/harness.ts`). |
    | `WORKER_JOB_TIMEOUT_MINUTES` | Optional. Default 180. |
 
-3. **Deploy** with `pnpm run deploy`. It refuses a dirty tree or an unpushed commit, writes the commit's tarball URL to the project as `KILN_WORKER_CODE`, sends `kiln.config.yaml`, and runs `eve deploy`. Machines run the commit the agent was built from: Vercel's `VERCEL_GIT_COMMIT_SHA` when the project is connected to its GitHub repo, so a push to `main` that Vercel deploys on its own keeps agent and workers on the same commit, else `KILN_WORKER_CODE`. Changes to `kiln.config.yaml` still need `pnpm run deploy`.
+3. **Deploy** with `pnpm run deploy`. It refuses a dirty tree or an unpushed commit, builds the commit on `kiln-host`, writes `KILN_WORKER_CODE` and `KILN_CONFIG` into `/etc/kiln/kiln.env`, and restarts `kiln-board.service` and `kiln-agent.service`. Changes to `kiln.config.yaml` or code take `pnpm run deploy`.
 
 ```sh
 pnpm workers:status              # every job machine: harness, size, state, age, job
@@ -114,7 +113,7 @@ Machines are deleted with their jobs, so the logs of a finished job are gone; it
 
 ## Inference
 
-Claude jobs run Claude Code against the deployment's inference endpoint, `INFERENCE_BASE_URL` and `INFERENCE_API_KEY` on the agent's Vercel project. The agent puts both in a Claude machine's settings file; the worker hands them to Claude Code as `ANTHROPIC_BASE_URL` (the host without `/v1`) and `ANTHROPIC_API_KEY`, and the machine's log records the endpoint's host at `job.harness`. `maxRunningJobs` caps how many jobs run at once, Claude and Pi together. Without both settings, Claude jobs fail at once with the reason, and a worker refuses to start (`config.invalid`). A job's model never changes after it starts.
+Claude jobs run Claude Code against the deployment's inference endpoint, `INFERENCE_BASE_URL` and `INFERENCE_API_KEY` in the agent's environment. The agent puts both in a Claude machine's settings file; the worker hands them to Claude Code as `ANTHROPIC_BASE_URL` (the host without `/v1`) and `ANTHROPIC_API_KEY`, and the machine's log records the endpoint's host at `job.harness`. `maxRunningJobs` caps how many jobs run at once, Claude and Pi together. Without both settings, Claude jobs fail at once with the reason, and a worker refuses to start (`config.invalid`). A job's model never changes after it starts.
 
 Claude Code runs with settings kiln passes on its command line (`claudeSettings` in `worker/harness.ts`): no co-author trailer or "Generated with" line, idle compaction off, and a prompt cache TTL for the session and its subagents. The TTL is `promptCacheTtl` in `kiln.config.yaml`, `5m` (the default, `defaultPromptCacheTtl` in `lib/config.ts`) or `1h`; the agent sends it to Claude machines as `KILN_PROMPT_CACHE_TTL`, and `job.harness` logs it. A job's model calls come seconds apart, so 5 minutes keeps a run's cache warm; an hour doubles the price of each cache write, and pays off only for a deployment whose jobs routinely wait more than 5 minutes between calls. Idle compaction is Claude Code summarizing a long session by itself as a one-hour cache nears expiry; it never ran on a 5-minute cache, and kiln keeps it off so that choosing an hour doesn't start it. Pi has no TTL setting; it asks for OpenAI's prompt caching itself.
 
@@ -193,7 +192,7 @@ The worker does its own part before a stacked job's pull request exists. When th
 
 ## GitHub credentials
 
-The agent has GitHub too: `gh` and `git` in its sandbox, for checking PRs and CI and for merging when you ask, and its function watches job pull requests. Its token is `KILN_GH_TOKEN` on the Vercel project, or `WORKER_GH_TOKEN` when that is unset. The token never enters the sandbox: ring0's Safe YOLO egress proxy adds it to requests to `api.github.com` and `github.com` (`agent/sandbox/sandbox.ts`), and the sandbox's own `GH_TOKEN` is a placeholder. Merging and restacking need Contents and Pull requests write; reading CI needs Actions, Checks, and Commit statuses read. A session's sandbox keeps the token it was created with, so a new token reaches new threads.
+The agent has GitHub too: `gh` and `git` in its sandbox, for checking PRs and CI and for merging when you ask, and its schedule watches job pull requests. Its token is `KILN_GH_TOKEN` in `/etc/kiln/kiln.env`, or `WORKER_GH_TOKEN` when that is unset. The token never enters the sandbox: ring0's Safe YOLO egress proxy adds it to requests to `api.github.com` and `github.com` (`agent/sandbox/sandbox.ts`), and the sandbox's own `GH_TOKEN` is a placeholder. Merging and restacking need Contents and Pull requests write; reading CI needs Actions, Checks, and Commit statuses read. A session's sandbox keeps the token it was created with, so a new token reaches new threads.
 
 The coding CLI runs with permission prompts off, so it gets none of the worker's credentials. Its environment has no `GH_TOKEN` and no `BOARD_TOKEN`, and the settings file is deleted before it starts. Only the worker pushes and opens pull requests. Set `WORKER_HARNESS_GH_TOKEN` to a read-only token (Actions, Contents, Pull requests, Issues: read) if jobs should read CI runs and issues with `gh`. The CLI sees it as its `GH_TOKEN`.
 
@@ -206,7 +205,7 @@ Planned, not built: replace the personal token with a GitHub App.
 - Installation tokens last an hour and can be minted per job for one repo with only the permissions it needs: a write token for the worker's push and PR, a read token for the CLI.
 - PRs come from the App instead of you, so you can approve them. With a personal token you author them and can't.
 - Rulesets can target the App, for example to allow it to push only its job branches.
-- The App's private key would stay on Vercel, with the agent minting tokens per job, out of the CLI's reach.
+- The App's private key would stay on the Ring0 host, with the agent minting tokens per job, out of the CLI's reach.
 
 ## Trajectories
 
@@ -218,19 +217,19 @@ Every run's trajectory is kept after its machine is gone, for analysis outside k
 | `output.log` | The CLI's output, as the worker logged it |
 | `.claude/projects/...`, `work/pi/sessions/...` | The CLI's own session files, at their paths under the home directory: every message, its reasoning where the CLI records it, every tool call and result. Each subagent's file too. |
 
-It goes to the agent's private Blob store at `kiln/trajectories/<repo>/<job id>/<start>.tar.gz`, one path per machine start: launch and every resume. A run that continues on the same start (an answer within the wait) replaces the bundle with a fuller one, since the session files hold every run so far. Values of the job's secrets are `[NAME hidden]`, as everywhere a job leaves; nothing else is removed, so a bundle holds the repo's code and the whole conversation. Bundles never expire, and the agent never reads them: they live beside its drive, not in it.
+It goes to the agent's private R2/S3 bucket at `kiln/trajectories/<repo>/<job id>/<start>.tar.gz`, one path per machine start: launch and every resume. A run that continues on the same start (an answer within the wait) replaces the bundle with a fuller one, since the session files hold every run so far. Values of the job's secrets are `[NAME hidden]`, as everywhere a job leaves; nothing else is removed, so a bundle holds the repo's code and the whole conversation. Bundles never expire, and the agent never reads them: they live beside its drive, not in it.
 
-The machine holds no Blob credential. When the agent launches or resumes a machine, it presigns a URL that can upload that one path, up to 512 MB, until the machine's deadline, and puts it in the worker's settings file (`KILN_TRAJECTORY_URL`). The coding CLI never sees it (`harnessEnv`). If Blob won't presign one, the machine starts anyway and saves nothing (`machines.trajectory_url_failed`). A bundle that fails to upload is logged in the machine's log (`trajectory.save_failed`, `trajectory.too_large`), never a reason the job fails; `trajectory.saved` gives its size.
+The machine holds no storage credential. When the agent launches or resumes a machine, it presigns a SigV4 PUT URL that can upload that one path until the machine's deadline, and puts it in the worker's settings file (`KILN_TRAJECTORY_URL`). The coding CLI never sees it (`harnessEnv`). If presigning fails, the machine starts anyway and saves nothing (`machines.trajectory_url_failed`). A bundle that fails to upload is logged in the machine's log (`trajectory.save_failed`, `trajectory.too_large`), never a reason the job fails; `trajectory.saved` gives its size.
 
-`pnpm trajectories` downloads them and unpacks each into `trajectories/<repo>/<job ref>/<start>/` (gitignored): `--days N` (default 7) by upload time, `--repo <key>`, `--job <ref>`, `--out <dir>`. It skips one already unpacked unless it was uploaded again since. It reaches the store as the Vercel project, through `vercel env pull` into a temporary file, so it needs the Vercel CLI logged in and linked; `.env.local` is left alone.
+`pnpm trajectories` downloads them and unpacks each into `trajectories/<repo>/<job ref>/<start>/` (gitignored): `--days N` (default 7) by upload time, `--repo <key>`, `--job <ref>`, `--out <dir>`. It skips one already unpacked unless it was uploaded again since. It reads `R2_*` / `S3_*` credentials from the environment, `.env.ring0`, `.env.local`, or `.env`.
 
 ## Troubleshooting
 
-Agent logs (`pnpm exec vercel logs`) carry the `machines.*` and `pull_requests.*` events. A machine's own log is `pnpm workers:logs <job id>`, or ask the agent: it reads it with `machine_log`.
+Agent logs (`ring0 exec <host-id> -- journalctl -u kiln-agent -n 200 --no-pager`) carry the `machines.*` and `pull_requests.*` events. A machine's own log is `pnpm workers:logs <job id>`, or ask the agent: it reads it with `machine_log`.
 
 | Log | Means |
 |---|---|
-| `machines.unconfigured` | The Vercel project lacks a setting; the message names it. Jobs wait as `ready` until it's set. |
+| `machines.unconfigured` | The agent environment lacks a setting; the message names it. Jobs wait as `ready` until it's set. |
 | `machines.launch_failed` | ring0 refused the machine; the error says why. The next minute retries. |
 | `machines.action_failed` | ring0 refused what the check asked of one machine (`act`: `start`, `hibernate`, `delete`, or `keep` for a deadline it couldn't move); the error says why. The machine is left as it is, and the next minute tries again. |
 | `machines.job_unreadable` | The board couldn't be asked about a machine's job, so the machine was left alone. |
@@ -244,7 +243,7 @@ Agent logs (`pnpm exec vercel logs`) carry the `machines.*` and `pull_requests.*
 | `machines.token_refused` | The board refuses `WORKER_BOARD_TOKEN`, so kiln holds the queue: before launching, it asks the board for a job with the workers' token, and while that is refused it launches and resumes nothing, deletes machines still waiting to claim a job (without counting a failed start), and labels each held job `token-held`. Each held job's asker gets one DM, edited when the token works again (`machines.token_accepted`). `error` is the board's refusal; the fix is below. A check that fails for another reason holds nothing (`machines.token_check_failed`). |
 | `job.claim_refused` in a machine's log | The board refused the worker's token, so no machine can claim any job. Its `error` says which: "Trying to access resource under scope" is a token for another team or account; "You don't have permission to list the messageboard" is a token scoped to one project. Set `WORKER_BOARD_TOKEN` to a token scoped to the team with All Projects, then `pnpm run deploy`. |
 | `pull_requests.failed` | The watch couldn't read GitHub, most often a token without GraphQL or Checks access; the next minute tries again. Nobody is told anything meanwhile. |
-| A job lacks a server every job should get | The agent logged `machines.server_left_out` with the unset `MCP_` variables. Set them on the agent's Vercel project and `pnpm run deploy`; the next job gets the server. |
+| A job lacks a server every job should get | The agent logged `machines.server_left_out` with the unset `MCP_` variables. Set them in `.env.ring0` and run `pnpm run deploy --env-file .env.ring0`; the next job gets the server. |
 | A job failed with `invalid_json_schema` | The model's provider refused one of the repo's MCP tool schemas. OpenAI models reject regex lookaround, which zod's `.email()` produces. Run that repo's jobs on claude (`defaults` in `kiln.config.yaml`), or loosen the schema in the MCP server. |
 | `config.invalid` in a machine's log | A worker setting is missing or malformed; the field is named. |
 | `job.unavailable` in a machine's log | Another machine had the job, or it was canceled before this one came up. Harmless. |

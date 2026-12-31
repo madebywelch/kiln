@@ -1,5 +1,5 @@
 /**
- * Downloads job trajectories (lib/trajectories.ts) from the agent's Blob store and unpacks each into
+ * Downloads job trajectories (lib/trajectories.ts) from the S3 / Cloudflare R2 bucket and unpacks each into
  * `<out>/<repo>/<job ref>/<start>/`: `summary.json`, `output.log`, and the CLI's session folders under
  * their home-relative paths (`.claude/projects/...`, `work/pi/sessions/...`).
  *
@@ -10,19 +10,18 @@
  * again since (a later run on the same machine start replaces it with a fuller one). The default
  * output folder is gitignored.
  *
- * Reaches the store as the Vercel project, with the store ID and an OIDC token from `vercel env pull`
- * into a temporary file (`.env.local` is left alone), or from EVE_MEMORY_BLOB_STORE_ID and
- * VERCEL_OIDC_TOKEN when both are already set.
+ * Reads R2/S3 credentials (`R2_ENDPOINT`/`R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`,
+ * `R2_SECRET_ACCESS_KEY`, or `S3_*` aliases) from the environment, `.env.ring0`, `.env.local`, or `.env`.
  */
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { get, list } from "@vercel/blob";
 import { jobRef } from "../lib/jobs.ts";
+import { s3ConfigFrom, s3GetObject, s3ListObjects } from "../lib/s3-drive.ts";
 import { parseTrajectoryPath, TRAJECTORY_ROOT, type TrajectoryAddress } from "../lib/trajectories.ts";
-import { projectEnv } from "./vercel-env.ts";
+import { loadMergedEnv } from "./env-file.ts";
 
 export interface Options {
   readonly days: number;
@@ -92,25 +91,19 @@ const MARKER = ".uploaded-at";
 
 async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2));
-  const rwToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-  const auth = rwToken
-    ? { token: rwToken }
-    : (() => {
-        const { EVE_MEMORY_BLOB_STORE_ID: storeId, VERCEL_OIDC_TOKEN: token } = projectEnv([
-          "EVE_MEMORY_BLOB_STORE_ID",
-          "VERCEL_OIDC_TOKEN",
-        ]);
-        process.env.VERCEL_OIDC_TOKEN = token;
-        return { storeId };
-      })();
+  const config = s3ConfigFrom(loadMergedEnv());
+  if (!config) {
+    throw new Error(
+      "Set R2_ENDPOINT (or R2_ACCOUNT_ID), R2_BUCKET, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY in env, .env.ring0, or .env.local",
+    );
+  }
   const prefix = `${TRAJECTORY_ROOT}${options.repo ? `${options.repo}/` : ""}`;
-  const blobs: StoredBlob[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await list({ prefix, limit: 1000, ...auth, ...(cursor ? { cursor } : {}) });
-    blobs.push(...page.blobs);
-    cursor = page.hasMore ? page.cursor : undefined;
-  } while (cursor);
+  const listed = await s3ListObjects(config, prefix);
+  const blobs: StoredBlob[] = listed.map((entry) => ({
+    pathname: entry.key,
+    size: entry.size,
+    uploadedAt: new Date(entry.updatedAt),
+  }));
 
   const selected = selectTrajectories(blobs, options, Date.now());
   if (selected.length === 0) {
@@ -132,12 +125,12 @@ async function main(): Promise<void> {
       have = "";
     }
     if (have === uploaded) continue;
-    const result = await get(trajectory.pathname, { access: "private", ...auth, useCache: false });
-    if (!result || result.statusCode !== 200) throw new Error(`${trajectory.pathname} could not be read`);
+    const file = await s3GetObject(config, trajectory.pathname);
+    if (!file) throw new Error(`${trajectory.pathname} could not be read`);
     rmSync(dest, { recursive: true, force: true });
     mkdirSync(dest, { recursive: true });
     const bundle = join(dest, "..", `${trajectory.start}.tar.gz`);
-    writeFileSync(bundle, new Uint8Array(await new Response(result.stream).arrayBuffer()));
+    writeFileSync(bundle, file.bytes);
     try {
       execFileSync("tar", ["-xzf", bundle, "-C", dest]);
     } finally {

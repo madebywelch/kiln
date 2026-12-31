@@ -1,17 +1,9 @@
 /**
  * Slack access shared by the channel, tools, and schedules.
- *
- * Credentials: with SLACK_CONNECTOR set (a Vercel Connect connector UID, e.g.
- * `slack/<your app>`), Connect holds the bot token and verifies requests. Without
- * it, the channel reads SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET.
+ * Uses `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` directly from the environment.
  */
 
-import { connectSlackCredentials } from "@vercel/connect/eve";
 import { callSlackApi, resolveSlackBotToken } from "eve/channels/slack";
-
-const connector = process.env.SLACK_CONNECTOR;
-
-export const slackCredentials = connector ? connectSlackCredentials(connector) : undefined;
 
 export class SlackApiError extends Error {
   override readonly name = "SlackApiError";
@@ -34,7 +26,7 @@ export async function slackApi(
   teamId?: string,
 ): Promise<SlackResponse> {
   const response = (await callSlackApi({
-    botToken: slackCredentials?.botToken,
+    botToken: undefined,
     ...(teamId ? { context: { teamId } } : {}),
     operation,
     body,
@@ -56,7 +48,7 @@ export async function downloadSlackFile(url: string, teamId?: string): Promise<R
   const { protocol, hostname } = new URL(url);
   if (protocol !== "https:" || (hostname !== "slack.com" && !hostname.endsWith(".slack.com")))
     throw new Error(`not a Slack file URL: ${hostname}`);
-  const token = await resolveSlackBotToken(slackCredentials?.botToken, teamId ? { teamId } : {});
+  const token = await resolveSlackBotToken(undefined, teamId ? { teamId } : {});
   const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
   if (!response.ok) throw new Error(`Slack refused the file download: HTTP ${response.status}`);
   return response;

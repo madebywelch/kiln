@@ -14,7 +14,7 @@
  * marker on the machine.
  */
 
-import { type Board, BoardError, board, type MessageView } from "@vercel/board";
+import { type Board, BoardError, type MessageView } from "@vercel/board";
 import {
   BOARD_TOKEN_FIX,
   CLAUDE_CODE_VERSION,
@@ -256,21 +256,11 @@ export interface LaunchConfig {
 }
 
 /**
- * The kiln code job machines run: the commit this deployment was built from, when Vercel says which
- * (VERCEL_GIT_*: a Git-connected project, whether it deployed from a push or `pnpm run deploy`), else
- * KILN_WORKER_CODE, which `pnpm run deploy` writes. So agent and workers always run the same commit.
+ * The kiln code job machines run: the commit tarball URL pinned in `KILN_WORKER_CODE`
+ * by `pnpm run deploy`.
  */
 export function workerCode(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const { VERCEL_GIT_PROVIDER, VERCEL_GIT_REPO_OWNER, VERCEL_GIT_REPO_SLUG, VERCEL_GIT_COMMIT_SHA } = env;
-  if (
-    VERCEL_GIT_PROVIDER === "github" &&
-    VERCEL_GIT_REPO_OWNER &&
-    VERCEL_GIT_REPO_SLUG &&
-    VERCEL_GIT_COMMIT_SHA
-  ) {
-    return `https://codeload.github.com/${VERCEL_GIT_REPO_OWNER}/${VERCEL_GIT_REPO_SLUG}/tar.gz/${VERCEL_GIT_COMMIT_SHA}`;
-  }
-  return env.KILN_WORKER_CODE || undefined;
+  return env.KILN_WORKER_CODE?.trim() || undefined;
 }
 
 /**
@@ -284,18 +274,17 @@ export function launchConfig(env: Readonly<Record<string, string | undefined>>):
     if (key.startsWith(ENV_PREFIX) && value) settings[key.slice(ENV_PREFIX.length)] = value;
   }
   const code = workerCode(env);
-  const needsOrg = !settings.BOARD_URL && !settings.VERCEL_ORG_ID;
   const missing = [
     ...(code ? [] : ["KILN_WORKER_CODE (deploy with pnpm run deploy)"]),
+    ...(!settings.BOARD_URL ? [`${ENV_PREFIX}BOARD_URL`] : []),
     ...(!settings.BOARD_TOKEN ? [`${ENV_PREFIX}BOARD_TOKEN`] : []),
-    ...(needsOrg ? ["WORKER_VERCEL_ORG_ID"] : []),
     ...(!settings.GH_TOKEN ? [`${ENV_PREFIX}GH_TOKEN`] : []),
   ];
-  if (missing.length > 0) return `set ${missing.join(", ")} on the agent's Vercel project`;
+  if (missing.length > 0) return `set ${missing.join(", ")} in the agent's environment`;
   const deployment = parseDeployment(env.KILN_CONFIG);
   if (typeof deployment === "string") return deployment;
   const inference = inferenceFrom(env);
-  if (typeof inference === "string") return `${inference} on the agent's Vercel project`;
+  if (typeof inference === "string") return `${inference} in the agent's environment`;
   const everyJobSecrets = Object.fromEntries(
     secretsNamedBy(everyJobServers(deployment)).flatMap((name) => {
       const value = env[name];
@@ -562,37 +551,21 @@ export function workerTokenCheck(
 ): WorkerTokenCheck {
   const token = settings.BOARD_TOKEN ?? "";
   const boardUrl = settings.BOARD_URL?.trim();
-  if (boardUrl) {
-    const endpoint = `${boardUrl.replace(/\/+$/, "")}/tasks?channel=${encodeURIComponent(JOBS_CHANNEL)}&limit=1`;
-    return async () => {
-      const response = await fetchFn(endpoint, {
-        headers: { authorization: `Bearer ${token}` },
-      });
-      if (response.ok) return null;
-      const body = (await response.json().catch(() => null)) as {
-        error?: { message?: string };
-      } | null;
-      const message = body?.error?.message ?? `HTTP ${response.status}`;
-      if (response.status === 401 || response.status === 403) return message;
-      throw new Error(`board token check failed (${response.status}): ${message}`);
-    };
+  if (!boardUrl) {
+    return async () => "BOARD_URL is not configured for workers";
   }
-  const client = board({
-    ...(settings.VERCEL_ORG_ID ? { team: settings.VERCEL_ORG_ID } : {}),
-    fetch: (input, init = {}) => {
-      const headers = new Headers(init.headers);
-      headers.set("authorization", `Bearer ${token}`);
-      return fetchFn(input, { ...init, headers });
-    },
-  });
+  const endpoint = `${boardUrl.replace(/\/+$/, "")}/tasks?channel=${encodeURIComponent(JOBS_CHANNEL)}&limit=1`;
   return async () => {
-    try {
-      await client.tasks.list({ channel: JOBS_CHANNEL, limit: 1 });
-      return null;
-    } catch (error) {
-      if (error instanceof BoardError && (error.status === 401 || error.status === 403)) return error.message;
-      throw error;
-    }
+    const response = await fetchFn(endpoint, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (response.ok) return null;
+    const body = (await response.json().catch(() => null)) as {
+      error?: { message?: string };
+    } | null;
+    const message = body?.error?.message ?? `HTTP ${response.status}`;
+    if (response.status === 401 || response.status === 403) return message;
+    throw new Error(`board token check failed (${response.status}): ${message}`);
   };
 }
 

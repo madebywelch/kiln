@@ -2,13 +2,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { githubRepo, workerCodeUrl } from "../scripts/deploy.ts";
 import {
   agentServiceUnit,
   boardServiceUnit,
   formatSystemdEnv,
+  githubRepo,
   parseEnvFile,
   parseRing0DeployArgs,
+  workerCodeUrl,
 } from "../scripts/deploy-ring0.ts";
 import { loadRing0Key, readEnvFile } from "../scripts/env-file.ts";
 

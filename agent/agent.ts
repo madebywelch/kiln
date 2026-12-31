@@ -31,7 +31,7 @@ function reasoning(): (typeof REASONING)[number] {
 export default defineAgent({
   model: defineDynamic(() => {
     const inference = inferenceFrom(process.env);
-    if (typeof inference === "string") throw new Error(`${inference} on the agent's Vercel project`);
+    if (typeof inference === "string") throw new Error(`${inference} in the agent's environment`);
     if (inference) {
       return {
         model: inferenceModel(inference, process.env.KILN_MODEL),

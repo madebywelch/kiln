@@ -15,7 +15,7 @@ import {
 import { resolveMachine } from "../lib/jobs.ts";
 import { PNPM_VERSION } from "../lib/machines.ts";
 import { environmentName, SECRET_GROUPS } from "../lib/secrets.ts";
-import { configSetting } from "../scripts/deploy.ts";
+import { configSetting } from "../scripts/deploy-ring0.ts";
 
 const yaml = `
 repos:
@@ -274,12 +274,11 @@ describe("the agent's name", () => {
   });
 });
 
-describe("what pnpm run deploy uploads", () => {
-  it("leaves out everything git ignores: the Vercel CLI reads .vercelignore and never .gitignore", () => {
-    const read = (name: string) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
-    expect(read(".vercelignore")).toBe(read(".gitignore"));
-    expect(read(".vercelignore").split("\n")).toEqual(
-      expect.arrayContaining([".env", "kiln.config.yaml", "notes.local.md", "trajectories/"]),
+describe("what stays out of git and deployed tarballs", () => {
+  it("keeps local secrets and deployment config ignored by git", () => {
+    const ignored = readFileSync(new URL("../.gitignore", import.meta.url), "utf8").split("\n");
+    expect(ignored).toEqual(
+      expect.arrayContaining([".env", ".env.*", "kiln.config.yaml", "notes.local.md", "trajectories/"]),
     );
   });
 });

@@ -19,7 +19,19 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const TARBALL = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef]);
 
 beforeAll(async () => {
-  delete process.env.EVE_MEMORY_BLOB_STORE_ID;
+  for (const key of [
+    "R2_ENDPOINT",
+    "R2_ACCOUNT_ID",
+    "R2_BUCKET",
+    "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY",
+    "S3_ENDPOINT",
+    "S3_BUCKET",
+    "S3_ACCESS_KEY_ID",
+    "S3_SECRET_ACCESS_KEY",
+  ]) {
+    delete process.env[key];
+  }
   const store = await drive();
   await writeFile(store, "jobs/b906a40d/page.png", PNG);
   await writeFile(store, "jobs/b906a40d/huge.png", new Uint8Array(3 * 1024 * 1024 + 1));

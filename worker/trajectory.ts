@@ -15,7 +15,7 @@ import type { Exec } from "./exec.ts";
 const TAR_TIMEOUT_MS = 2 * 60_000;
 const UPLOAD_TIMEOUT_MS = 2 * 60_000;
 
-/** Uploads a bundle to its presigned URL. Throws with Blob's answer when it refuses. */
+/** Uploads a bundle to its presigned URL. Throws with storage's answer when it refuses. */
 export type PutTrajectory = (url: string, body: Uint8Array<ArrayBuffer>) => Promise<void>;
 
 export const putTrajectory: PutTrajectory = async (url, body) => {
@@ -26,7 +26,9 @@ export const putTrajectory: PutTrajectory = async (url, body) => {
     signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
   });
   if (!response.ok)
-    throw new Error(`Blob refused the upload: ${response.status} ${(await response.text()).slice(0, 300)}`);
+    throw new Error(
+      `Storage refused the upload: ${response.status} ${(await response.text()).slice(0, 300)}`,
+    );
 };
 
 export interface TrajectoryInput {

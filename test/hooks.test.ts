@@ -301,7 +301,15 @@ describe("set_hook save_secret", () => {
     KILN_CONFIG: process.env.KILN_CONFIG,
     RING0_API_KEY: process.env.RING0_API_KEY,
     KILN_SECRET_ADMINS: process.env.KILN_SECRET_ADMINS,
-    EVE_MEMORY_BLOB_STORE_ID: process.env.EVE_MEMORY_BLOB_STORE_ID,
+    R2_ENDPOINT: process.env.R2_ENDPOINT,
+    R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
+    R2_BUCKET: process.env.R2_BUCKET,
+    R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
+    R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
+    S3_ENDPOINT: process.env.S3_ENDPOINT,
+    S3_BUCKET: process.env.S3_BUCKET,
+    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
   };
 
   afterEach(() => {
@@ -313,8 +321,20 @@ describe("set_hook save_secret", () => {
   });
 
   it("saves a newly generated webhook token directly into a repo secret group without revealing it to the model", async () => {
-    delete process.env.EVE_MEMORY_BLOB_STORE_ID;
-    delete process.env.KILN_SECRET_ADMINS;
+    for (const key of [
+      "R2_ENDPOINT",
+      "R2_ACCOUNT_ID",
+      "R2_BUCKET",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY",
+      "S3_ENDPOINT",
+      "S3_BUCKET",
+      "S3_ACCESS_KEY_ID",
+      "S3_SECRET_ACCESS_KEY",
+      "KILN_SECRET_ADMINS",
+    ]) {
+      delete process.env[key];
+    }
     process.env.SLACK_BOT_TOKEN = "xoxb-test";
     process.env.RING0_API_KEY = "ring0_test";
     process.env.KILN_CONFIG = JSON.stringify({

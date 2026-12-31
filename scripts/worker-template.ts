@@ -21,7 +21,7 @@ import {
   syncWorkerTemplate,
   workerTemplateSpec,
 } from "../lib/worker-template.ts";
-import { githubRepo, workerCodeUrl } from "./deploy.ts";
+import { githubRepo, workerCodeUrl } from "./deploy-ring0.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 

@@ -63,8 +63,8 @@ class MemoryDrive implements SwarmDrive {
 
 const env = {
   KILN_WORKER_CODE: "https://codeload.github.com/acme/kiln/tar.gz/abc123",
+  WORKER_BOARD_URL: "http://10.200.1.10:4100/api/board",
   WORKER_BOARD_TOKEN: "board",
-  WORKER_VERCEL_ORG_ID: "team_x",
   WORKER_GH_TOKEN: "ghp_push",
   INFERENCE_BASE_URL: "https://llm.example.com",
   INFERENCE_API_KEY: "sk-endpoint",

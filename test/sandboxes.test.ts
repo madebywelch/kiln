@@ -3,7 +3,6 @@ import type { Ring0SandboxRecord, Ring0SnapshotRecord } from "../lib/ring0.ts";
 import { RING0_SESSION_PREFIX, RING0_TEMPLATE_PREFIX } from "../lib/ring0-sandbox.ts";
 import { prunePlan, pruneStaleSandboxes, summarize } from "../lib/sandboxes.ts";
 import { parseCommand, report } from "../scripts/sandboxes.ts";
-import { projectEnv } from "../scripts/vercel-env.ts";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 const DAY = 86_400_000;
@@ -164,25 +163,5 @@ describe("summarize & pnpm sandboxes", () => {
     expect(text).toContain("sandboxes: 2 for sessions (0 running, 2 hibernated, 0 stopped)");
     expect(text).toContain("ring0 balance: $496.50 remaining, $0.0090/hr active burn rate");
     expect(text).toContain("prune: deletes 1 session sandboxes");
-  });
-});
-
-describe("projectEnv", () => {
-  it("names what a pull lacked instead of running without it", () => {
-    expect(() => projectEnv(["VERCEL_OIDC_TOKEN"], {}, () => ({ OTHER: "x" }))).toThrow(
-      "vercel env pull gave no VERCEL_OIDC_TOKEN: is this the agent's project?",
-    );
-  });
-
-  it("reads the environment when every setting is there, and pulls only when one isn't", () => {
-    let pulls = 0;
-    const pull = () => {
-      pulls++;
-      return { A: "pulled-a", B: "pulled-b" };
-    };
-    expect(projectEnv(["A", "B"], { A: "a", B: "b" }, pull)).toEqual({ A: "a", B: "b" });
-    expect(pulls).toBe(0);
-    expect(projectEnv(["A", "B"], { A: "a" }, pull)).toEqual({ A: "pulled-a", B: "pulled-b" });
-    expect(pulls).toBe(1);
   });
 });

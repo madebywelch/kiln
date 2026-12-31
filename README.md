@@ -3,15 +3,15 @@
 kiln runs an AI teammate in Slack. It thinks through ideas with you, keeps one drive of notes and files across every channel and DM, and hands work on your repos to coding agents running on your own inference endpoint. You name it; out of the box it is eve.
 
 ```
-Slack ──> agent (eve on Vercel) ──start_job──> Vercel Board "jobs" <──claim── one ring0.run microVM per job
-  ^          drive, skills, tools   │                 │                         Claude Code on your endpoint     
-  │                                 └─ launches ──────┼───────────────────────> one group of the repo's secrets, or none
-  │                                                   │ report=pending          clone, run, push, draft PR, files
-  └───── job-reports schedule, every minute ──────────┘                         hibernated while paused, deleted when done
+Slack ──> agent (eve on ring0.run) ──start_job──> SQLite Board "jobs" <──claim── one ring0.run microVM per job
+  ^          drive (R2/S3), skills  │                 │                             Claude Code / Pi on your endpoint
+  │                                 └─ launches ──────┼───────────────────────────> one group of the repo's secrets, or none
+  │                                                   │ report=pending              clone, run, push, draft PR, files
+  └───── job-reports schedule, every minute ──────────┘                             hibernated while paused, deleted when done
 ```
 
-- **The agent** is an [eve](https://vercel.com/docs/eve) agent hosted either on Vercel or self-hosted on a [ring0.run](https://ring0.run) microVM (`pnpm run deploy:ring0`) with Wake-on-HTTP and automatic timer wake-sync. It hears Slack, decides when to speak, react, or start a job, and follows the jobs it starts.
-- **Jobs** are tasks on a [Vercel Board](https://vercel.com/docs/board) — or, when self-hosted on ring0, kiln's local SQLite `@vercel/board` HTTP server (`scripts/board-server.ts`) — (`jobs` channel): the title, brief, and static job spec in the text, runtime state in labels, and optional dependencies (`depends_on`) via Board's native `needs` DAG so queued jobs wait for prerequisites and start automatically with their outcomes.
+- **The agent** is an [eve](https://vercel.com/docs/eve) agent self-hosted on a [ring0.run](https://ring0.run) microVM (`pnpm run deploy`) with Wake-on-HTTP and automatic timer wake-sync. It hears Slack, decides when to speak, react, or start a job, and follows the jobs it starts.
+- **Jobs** are tasks on kiln's self-hosted SQLite `@vercel/board` HTTP server (`scripts/board-server.ts`) (`jobs` channel): the title, brief, and static job spec in the text, runtime state in labels, and optional dependencies (`depends_on`) via Board's native `needs` DAG so queued jobs wait for prerequisites and start automatically with their outcomes.
 - **Work items** are durable efforts on the same board (`work` channel) for multi-step or multi-PR work that outlives a single job or Slack thread: goal, decisions, next step, blockers, dependencies on other work items, linked jobs and pull requests, and a timeline updated automatically as jobs start, settle, and merge.
 - **Swarms** fan out ambitious multi-unit objectives across multiple parallel workers (`swarms` channel) with an interactive Slack Block Kit approval card (`Run pilot`, `Approve all`, `Customize`, `Decline`), cheap default swarm workers (`deepseek/deepseek-v4.1-flash-1214` on Pi), blind cross-model verification (`sonnet` on Claude), budget/concurrency/memory caps, failure circuit breakers, Ring0 capacity hold resilience, and coalesced progress digests. Proposals never launch machines until a human clicks approve in Slack.
 - **Workers** run on [ring0.run](https://ring0.run) microVMs, one per job, launched by the agent when it starts the job and deleted when the job settles, or hibernated with the work on them while it is paused. A hibernated machine costs nothing; with no jobs running, nothing is billed. A worker claims its job, runs the coding CLI headless in a fresh clone, pushes a branch and opens a draft PR for a change, attaches any files the CLI saved, and settles the job.
@@ -74,53 +74,50 @@ What you ask for wins over the repo's defaults for that kind of job, which win o
 | Repos, projects, their default models, machine size (`machine`), and their MCP servers; Claude jobs' prompt cache TTL (`promptCacheTtl`, default `5m`) | `kiln.config.yaml`, gitignored; copy [kiln.config.example.yaml](kiln.config.example.yaml) | `pnpm run deploy` |
 | Global default models | `defaultSelection` in [lib/config.ts](lib/config.ts) | `pnpm run deploy` |
 | How many jobs run at once, across every harness, and the size of a job's machine when nothing names one | `maxRunningJobs` and `defaultMachine` in [lib/config.ts](lib/config.ts) | `pnpm run deploy` |
-| The agent's identity, rules, and what it knows about people | `AGENTS.md` in its drive (Blob, `kiln/drive/`); the starter for a new drive is [lib/agents-starter.ts](lib/agents-starter.ts) | nothing: read fresh every turn |
+| The agent's identity, rules, and what it knows about people | `AGENTS.md` in its drive (R2/S3, `kiln/drive/`); the starter for a new drive is [lib/agents-starter.ts](lib/agents-starter.ts) | nothing: read fresh every turn |
 | The agent's skills | [agent/skills/](agent/skills) | `pnpm run deploy` |
 | The workers' house rules | [worker/instructions.md](worker/instructions.md) | `pnpm run deploy` |
 | The workers' skills | [skills/workers/](skills/workers) | `pnpm run deploy` |
-| Worker credentials | `WORKER_*` on the Vercel project; see [docs/workers.md](docs/workers.md) | `pnpm run deploy` |
+| Worker credentials | `WORKER_*` in `.env.ring0` / `/etc/kiln/kiln.env`; see [docs/workers.md](docs/workers.md) | `pnpm run deploy` |
 | A repo's secrets | Ask the agent in Slack, naming the group | nothing: the next job with that group gets them |
 
-`pnpm run deploy` deploys the agent and pins the code job machines download to the same commit, so commit and push first. It also checks `kiln.config.yaml` and sends it to the Vercel project as `KILN_CONFIG`; a broken file stops the deploy before anything changes. It uploads what a push would: `.vercelignore` is a link to `.gitignore`, so no file git ignores (`.env`, `notes.local.md`) is uploaded.
+`pnpm run deploy` (`scripts/deploy-ring0.ts`) provisions/updates the `kiln-host` Ring0 microVM, builds the commit pushed to GitHub, checks `kiln.config.yaml` and writes it as `KILN_CONFIG`, and pins `KILN_WORKER_CODE` to the same commit so agent and workers always match. Commit and push first.
 
 Third-party skills are vendored unmodified under their own licenses; [skills/vendor.json](skills/vendor.json) records each one's source, hash, and license, and [skills/LICENSES/](skills/LICENSES) holds the texts. A skill for one repo belongs in that repo's `.claude/skills/`.
 
-## Set it up
+## Set it up (self-hosted on ring0.run + Cloudflare R2 / S3)
 
-1. **Agent.** `pnpm install`, then `pnpm exec eve link`. Use Vercel Pro: the report schedule runs every minute, and Hobby allows one run per 15 minutes.
-2. **Storage.** `pnpm exec eve integration setup file-memory`. It provisions the private Blob store the drive lives in (`EVE_MEMORY_BLOB_STORE_ID`); kiln uses the store, not eve's memory.
-3. **Board.** A team's default grants let every project read, post, and label. If yours were narrowed: `pnpm exec vb grants create --project <project> --environment production --can 'jobs=read,post,label;work=read,post,label'`.
-4. **Slack.** Create the app from the manifest in [docs/slack.md](docs/slack.md), then set `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` on the Vercel project.
-5. **Repos.** `cp kiln.config.example.yaml kiln.config.yaml` and list your repos. kiln ships naming none, and the file is gitignored.
-6. **Workers.** Set the worker credentials on the Vercel project; job machines use the same `RING0_API_KEY` as the agent's sandboxes. See [docs/workers.md](docs/workers.md#set-up).
-7. **Deploy.** Commit, push, and `pnpm run deploy`.
+kiln runs with zero Vercel hosting, zero Vercel Workflows, zero Vercel Board, zero Vercel Schedules, zero Vercel Blob, and zero AI Gateway:
 
-### Self-hosting on ring0.run (no Vercel hosting or Board required)
-
-To run kiln completely off Vercel hosting, Vercel Board, Vercel Schedules, and AI Gateway (keeping only Vercel Blob via `BLOB_READ_WRITE_TOKEN` for durable drive, hooks, secret labels, and trajectories):
+1. **Object storage (Cloudflare R2 or S3).** Create a private bucket and an S3 API token with read/write access to it (`R2_ACCOUNT_ID` or `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`).
+2. **Repos.** `cp kiln.config.example.yaml kiln.config.yaml` and list your repos. kiln ships naming none, and the file is gitignored.
+3. **Secrets.** Put `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `INFERENCE_BASE_URL`, `INFERENCE_API_KEY`, `WORKER_GH_TOKEN`, `RING0_API_KEY`, and your `R2_*` keys in a gitignored `.env.ring0`.
+4. **Deploy.** Commit, push, and run:
 
 ```sh
-pnpm run deploy:ring0 --tailscale-allow <inference-tailnet-ip>/32
+pnpm run deploy --env-file .env.ring0 --tailscale-allow <inference-tailnet-ip>/32
 ```
 
-`deploy:ring0` provisions a private Ring0 VLAN (`kiln` by default, with optional host-side Tailscale peering to reach a private inference endpoint), creates or updates a persistent `kiln-host` microVM with Ring0 Wake-on-HTTP (`inbound: open`, `idle_hibernate_secs: 180`, `hard_ttl_secs: 0`), builds the Eve Node server, and installs two systemd services: `kiln-board.service` (SQLite `@vercel/board` HTTP server on port 4100 with distinct 256-bit agent and worker bearer tokens) and `kiln-agent.service` (Eve on port 3000 with file-backed dynamic schedules and adaptive `/run/ring0/next-wake` timer sync). Worker microVMs join the same private VLAN (`KILN_WORKER_VLAN`), so both agent and workers reach the local Board and Tailscale-peered inference endpoint privately while the agent hibernates to `$0/sec` when idle and wakes automatically on Slack events, webhooks, and due schedules.
+5. **Slack.** Create or update the Slack app from [docs/slack.md](docs/slack.md) pointing Events to `https://<host-id>-3000.on.ring0.run/eve/v1/slack` and Interactivity to `https://<host-id>-3000.on.ring0.run/slack/interactivity`.
+
+`deploy` provisions a private Ring0 VLAN (`kiln` by default, with optional host-side Tailscale peering to reach a private inference endpoint), creates or updates a persistent `kiln-host` microVM with Ring0 Wake-on-HTTP (`inbound: open`, `idle_hibernate_secs: 180`, `hard_ttl_secs: 0`), builds the Eve Node server, and installs two systemd services: `kiln-board.service` (SQLite `@vercel/board` HTTP server on port 4100 with distinct 256-bit agent and worker bearer tokens) and `kiln-agent.service` (Eve on port 3000 with file-backed dynamic schedules and adaptive `/run/ring0/next-wake` timer sync). Worker microVMs join the same private VLAN (`KILN_WORKER_VLAN`), so both agent and workers reach the local Board and Tailscale-peered inference endpoint privately while the agent hibernates to `$0/sec` when idle and wakes automatically on Slack events, webhooks, and due schedules.
 
 | Agent setting | Default | |
 |---|---|---|
-| `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | required | The Slack app's credentials, or `SLACK_CONNECTOR` for a Vercel Connect connector. |
+| `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | required | The Slack app's credentials. |
 | `INFERENCE_BASE_URL`, `INFERENCE_API_KEY` | unset | Your inference endpoint, with or without `/v1`: the agent's model, ambient screening, voice transcription, and every Claude Code and Pi job run on it, up to `maxRunningJobs` jobs at once. Responses uses a bearer token; Messages uses `x-api-key`; Gemini `/v1beta` uses `x-goog-api-key`. Required for jobs; set both or neither. |
-| `KILN_MODEL` | `google/gemini-4-neon` | The agent's own model: an AI Gateway ID, or on your inference endpoint its model ID (default `gemini-4-neon-xhigh`). No key is needed on Vercel for AI Gateway. |
+| `KILN_MODEL` | `google/gemini-4-neon` | The agent's own model on your inference endpoint (default `gemini-4-neon-xhigh`). |
 | `KILN_REASONING` | `xhigh` | Its reasoning level: `low`, `medium`, `high`, or `xhigh`. |
 | `KILN_AMBIENT_MODEL` | `gemini-3.1-flash-lite` | Model on `INFERENCE_BASE_URL` used to screen ambient channel messages. |
-| `KILN_TRANSCRIPTION_MODEL` | `gemini-3.1-flash-lite` (endpoint) / `openai/gpt-4o-mini-transcribe` (Gateway) | Model used to transcribe voice notes: routed through Gemini `/v1beta` on `INFERENCE_BASE_URL` when configured, else AI Gateway. |
-| `BLOB_READ_WRITE_TOKEN` | unset | Direct Vercel Blob read-write token for self-hosted deployments off Vercel (replaces `EVE_MEMORY_BLOB_STORE_ID` + Vercel OIDC). |
-| `KILN_PUBLIC_URL` / `KILN_PUBLIC_HOST` | `VERCEL_PROJECT_PRODUCTION_URL` | Public HTTPS origin used for inbound webhook URLs (e.g. `https://<sandbox>-3000.on.ring0.run`). |
-| `KILN_SCHEDULES_FILE` / `KILN_DATA_DIR` | unset | Enables disk-backed Eve dynamic schedules (`lib/local-schedules.ts`) and `/run/ring0/next-wake` timer sync when self-hosting off Vercel. |
-| `KILN_WORKER_VLAN` | unset | Ring0 private VLAN slug or ID attached to worker microVMs (for private Board and Tailscale-peered inference access). |
-| `RING0_API_KEY` | required on Vercel | API key for ring0.run: the agent's microVM sandboxes (needed both at `eve build` time to cache the template snapshot and at runtime), and the job machines and the environments that hold repo secrets. Off Vercel without it, eve uses local Docker or just-bash and no job can start. `RING0_API_URL` overrides the API's address. |
+| `KILN_TRANSCRIPTION_MODEL` | `gemini-3.1-flash-lite` | Model used to transcribe voice notes via Gemini `/v1beta` on `INFERENCE_BASE_URL`. |
+| `R2_ACCOUNT_ID` / `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | unset (in-memory in dev/tests) | Cloudflare R2 (or `S3_*` with optional `S3_REGION`, default `auto`) bucket for `kiln/drive/`, `kiln/hooks/`, `kiln/secrets/`, `kiln/once/`, and presigned `kiln/trajectories/` uploads. |
+| `KILN_PUBLIC_URL` / `KILN_PUBLIC_HOST` | written by `pnpm run deploy` | Public HTTPS origin used for inbound webhook URLs (e.g. `https://<sandbox>-3000.on.ring0.run`). |
+| `KILN_SCHEDULES_FILE` / `KILN_DATA_DIR` | `/var/lib/kiln` | Enables disk-backed Eve dynamic schedules (`lib/local-schedules.ts`) and `/run/ring0/next-wake` timer sync. |
+| `KILN_WORKER_VLAN` | `kiln` | Ring0 private VLAN slug or ID attached to worker microVMs (for private Board and Tailscale-peered inference access). |
+| `RING0_API_KEY` | required | API key for ring0.run: the host microVM, the agent's session sandboxes, job machines, and repo secret environments. Without it locally, eve uses local Docker or just-bash and no job can start. `RING0_API_URL` overrides the API's address. |
 | `KILN_GH_TOKEN` | `WORKER_GH_TOKEN` | The agent's GitHub token, for `gh` and `git` in its sandbox (PRs, CI, merging; injected at ring0's Safe YOLO egress proxy so it never enters the microVM) and for watching job pull requests. See [docs/workers.md](docs/workers.md#github-credentials) for its permissions. |
-| `WORKER_*` | required for jobs | The workers' credentials, passed to each machine without the prefix (`WORKER_BOARD_URL` removes the need for `WORKER_VERCEL_ORG_ID`). See [docs/workers.md](docs/workers.md). |
-| `KILN_WORKER_CODE` | written by `pnpm run deploy` / `deploy:ring0` | The kiln commit job machines run. |
+| `WORKER_*` | required for jobs | The workers' credentials, passed to each machine without the prefix (`WORKER_BOARD_URL` and `WORKER_BOARD_TOKEN` are wired automatically by `pnpm run deploy`). See [docs/workers.md](docs/workers.md). |
+| `KILN_WORKER_CODE` | written by `pnpm run deploy` | The kiln commit job machines run. |
 | `KILN_SECRET_ADMINS` | anyone | Slack user IDs, comma-separated, allowed to set repo secrets. Unset, anyone in the workspace can. |
 
 ## Operate it
@@ -143,7 +140,7 @@ pnpm exec vb inspect             # the board's UI, served from your machine
 - Coding CLIs run with permission prompts off, alone on their job's machine, without the worker's GitHub or Board credentials. Protect each repo's default branch: workers push only `<login>/*` branches, `<login>` being the account behind their `GH_TOKEN`, and never one that existed before their job, except an open pull request's branch that a job was asked to continue, which they push to without force.
 - A job's machine has one group of its own repo's secrets, or none, and none of another repo's or group's, and none of your ring0, GitHub, or agent logins. The coding CLI can read the secrets it was given; that is what they are for.
 - Secret values go from a Slack form to ring0, and kiln never reads one back. They never reach the agent's model, its logs, or the board. A worker hides them as `[NAME hidden]` in everything a job posts or keeps, and never pushes a commit that holds one. Anyone in the workspace can set them until `KILN_SECRET_ADMINS` lists who may.
-- Every run's trajectory (the coding CLI's sessions and output, with secret values hidden) is kept without expiry in the agent's private Blob store, for the operator's analysis. It holds the repo's code and the whole conversation. A machine uploads it through a URL that can write that one file and nothing else.
+- Every run's trajectory (the coding CLI's sessions and output, with secret values hidden) is kept without expiry in the agent's private R2/S3 bucket, for the operator's analysis. It holds the repo's code and the whole conversation. A machine uploads it through a SigV4 presigned URL that can write that one file and nothing else.
 
 ## Develop it
 
@@ -160,7 +157,7 @@ pnpm eval         # the agent's real model on scripted conversations, on the inf
 | `lib/` | Shared by agent and workers: config, the job contract, Board operations |
 | `worker/` | The worker: claim loop, one job's run, harness adapters, skill sync, house rules |
 | `skills/workers/` | Skills installed into every worker's coding CLIs |
-| `scripts/deploy.ts` | Deploys the agent and pins the job machines' code to the same commit |
+| `scripts/deploy-ring0.ts` | Provisions/updates the Ring0 host microVM and pins the job machines' code to the same commit |
 | `scripts/workers.ts` | Shows the job machines and their logs (the agent has the same view: `list_machines`, `machine_log`) |
 | `evals/`, `test/` | Model evals and the test suite |
 | `docs/` | Slack and worker setup; the [decisions](docs/decisions.md) kiln rests on, [field notes](docs/field-notes.md) on the services it runs on, [open questions](docs/open-questions.md), and the [plan](docs/plan.md) of work decided and not yet built |

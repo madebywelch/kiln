@@ -1,16 +1,16 @@
 /**
  * Job trajectories: what the coding CLI did on a run, kept after its machine is gone. When a run
  * ends, the worker packs the CLI's session files (masked, as everything a job leaves is), its output
- * log, and a summary into one gzipped tarball and uploads it to the agent's private Blob store, at a
- * path the agent chose when it launched or resumed the machine. The machine never holds a Blob
- * credential: the agent gives it a presigned URL that can write that one path and nothing else, until
- * the machine's own deadline. Kept without expiry, for analysis outside kiln; the agent doesn't read
- * them. `scripts/trajectories.ts` downloads them.
+ * log, and a summary into one gzipped tarball and uploads it to the agent's S3 / Cloudflare R2 bucket,
+ * at a path the agent chose when it launched or resumed the machine. The machine never holds storage
+ * credentials: the agent gives it a SigV4 presigned PUT URL that can write that one path and nothing
+ * else, until the machine's own deadline. Kept without expiry, for analysis outside kiln; the agent
+ * doesn't read them. `scripts/trajectories.ts` downloads them.
  */
 
 import type { UsageSummary } from "./usage.ts";
 
-/** Where trajectories live in the Blob store: never under the drive, so the agent's drive tools don't see them. */
+/** Where trajectories live in the bucket: never under the drive, so the agent's drive tools don't see them. */
 export const TRAJECTORY_ROOT = "kiln/trajectories/";
 
 /** The worker setting that carries the upload URL. A credential for one path: the coding CLI never gets it. */
@@ -19,7 +19,7 @@ export const TRAJECTORY_URL_SETTING = "KILN_TRAJECTORY_URL";
 /** The largest bundle a run may upload. Session files compress about tenfold; a long job comes to a few MB. */
 export const MAX_TRAJECTORY_BYTES = 512 * 1024 * 1024;
 
-/** Blob refuses a presigned URL that outlives its request by more than this. */
+/** AWS SigV4 refuses a presigned URL that outlives its request by more than 7 days. */
 export const MAX_PRESIGN_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**

@@ -1,12 +1,11 @@
 /**
  * Provisions and deploys kiln self-hosted on a Ring0 microVM (zero Vercel hosting, zero Vercel Board,
- * zero Vercel Schedules, zero Vercel AI Gateway — keeping only optional Vercel Blob storage via
- * BLOB_READ_WRITE_TOKEN).
+ * zero Vercel Schedules, zero Vercel AI Gateway, zero Vercel Blob — backed by Cloudflare R2 / S3).
  *
- *   pnpm run deploy:ring0 [--name kiln-host] [--vlan kiln] [--size small]
- *                         [--idle-hibernate-secs 180] [--env-file .env.ring0]
- *                         [--public-url https://kiln.example.com]
- *                         [--tailscale-allow 100.64.0.10/32] [--status] [--no-build]
+ *   pnpm run deploy [--name kiln-host] [--vlan kiln] [--size small]
+ *                   [--idle-hibernate-secs 180] [--env-file .env.ring0]
+ *                   [--public-url https://kiln.example.com]
+ *                   [--tailscale-allow 100.64.0.10/32] [--status] [--no-build]
  *
  * What it provisions on the target Ring0 org (`RING0_API_KEY`):
  * 1. Ensures the private VLAN (`--vlan`, default `kiln`) exists; peers it to Tailscale when
@@ -23,6 +22,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { parse } from "yaml";
+import { connectionNameIssues } from "../lib/agent-connections.ts";
+import { DeploymentSchema, describeIssues } from "../lib/deployment.ts";
 import { PNPM_VERSION } from "../lib/machines.ts";
 import {
   createRing0Client,
@@ -30,7 +32,34 @@ import {
   type Ring0SandboxRecord,
   type Ring0SandboxSize,
 } from "../lib/ring0.ts";
-import { configSetting, githubRepo, workerCodeUrl } from "./deploy.ts";
+import { s3ConfigFrom } from "../lib/s3-drive.ts";
+
+/** Reads and checks kiln.config.yaml; returns KILN_CONFIG's value, or throws naming every problem. */
+export function configSetting(yaml: string): string {
+  let raw: unknown;
+  try {
+    raw = parse(yaml) ?? {};
+  } catch (error) {
+    throw new Error(
+      `kiln.config.yaml is not valid YAML: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const parsed = DeploymentSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`kiln.config.yaml: ${describeIssues(parsed.error)}`);
+  const names = connectionNameIssues(parsed.data);
+  if (names.length > 0) throw new Error(`kiln.config.yaml: ${names.join("; ")}`);
+  return JSON.stringify(parsed.data);
+}
+
+/** The GitHub `owner/name` of a remote URL, or null when it isn't GitHub. */
+export function githubRepo(remote: string): string | null {
+  const match = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(remote.trim());
+  return match?.[1] ?? null;
+}
+
+export function workerCodeUrl(repo: string, commit: string): string {
+  return `https://codeload.github.com/${repo}/tar.gz/${commit}`;
+}
 
 const CONFIG_FILE = join(import.meta.dirname, "..", "kiln.config.yaml");
 const ENV_LOCAL_FILE = join(import.meta.dirname, "..", ".env.local");
@@ -362,14 +391,24 @@ async function main(): Promise<void> {
   mergedEnv.KILN_ENV = "production";
   if (kilnConfig) mergedEnv.KILN_CONFIG = kilnConfig;
 
+  let storageReady = false;
+  try {
+    storageReady = Boolean(s3ConfigFrom(mergedEnv));
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : String(error));
+  }
   const missingSecrets = [
-    "SLACK_BOT_TOKEN",
-    "SLACK_SIGNING_SECRET",
-    "BLOB_READ_WRITE_TOKEN",
-    "INFERENCE_BASE_URL",
-    "INFERENCE_API_KEY",
-    "WORKER_GH_TOKEN",
-  ].filter((name) => !mergedEnv[name]);
+    ...[
+      "SLACK_BOT_TOKEN",
+      "SLACK_SIGNING_SECRET",
+      "INFERENCE_BASE_URL",
+      "INFERENCE_API_KEY",
+      "WORKER_GH_TOKEN",
+    ].filter((name) => !mergedEnv[name]),
+    ...(storageReady
+      ? []
+      : ["R2_ENDPOINT/R2_ACCOUNT_ID + R2_BUCKET + R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY"]),
+  ];
   const readyToStartAgent = Boolean(mergedEnv.SLACK_BOT_TOKEN && mergedEnv.SLACK_SIGNING_SECRET);
 
   await execOrThrow(ring0, host.id, "mkdir -p /etc/kiln /opt/kiln /var/lib/kiln/board", 30);

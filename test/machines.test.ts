@@ -73,8 +73,8 @@ import { type FakeMachine, FakeRing0 } from "./fixtures/fake-ring0.ts";
 
 const env = {
   KILN_WORKER_CODE: "https://codeload.github.com/acme/kiln/tar.gz/abc123",
+  WORKER_BOARD_URL: "http://10.200.1.10:4100/api/board",
   WORKER_BOARD_TOKEN: "board",
-  WORKER_VERCEL_ORG_ID: "team_x",
   WORKER_GH_TOKEN: "ghp_push",
   INFERENCE_BASE_URL: "https://llm.example.com",
   INFERENCE_API_KEY: "sk-endpoint",
@@ -141,16 +141,16 @@ const machineFor = (jobId: string) => fake.machines.find((machine) => machine.na
 const jobsWithMachines = () => fake.machines.map((machine) => machine.name.replace(/^kiln-job-[a-z]+-/, ""));
 
 describe("launchConfig", () => {
-  it("names what the agent's project is missing", () => {
+  it("names what the agent's environment is missing", () => {
     expect(launchConfig({})).toBe(
-      "set KILN_WORKER_CODE (deploy with pnpm run deploy), WORKER_BOARD_TOKEN, WORKER_VERCEL_ORG_ID, WORKER_GH_TOKEN on the agent's Vercel project",
+      "set KILN_WORKER_CODE (deploy with pnpm run deploy), WORKER_BOARD_URL, WORKER_BOARD_TOKEN, WORKER_GH_TOKEN in the agent's environment",
     );
   });
 
   it("passes WORKER_ settings to workers under their own names, and nothing else", () => {
     expect(config.settings).toEqual({
+      BOARD_URL: "http://10.200.1.10:4100/api/board",
       BOARD_TOKEN: "board",
-      VERCEL_ORG_ID: "team_x",
       GH_TOKEN: "ghp_push",
       AI_GATEWAY_API_KEY: "gateway",
     });
@@ -158,7 +158,7 @@ describe("launchConfig", () => {
     expect(config.jobTimeoutMinutes).toBe(180);
   });
 
-  it("allows self-hosted WORKER_BOARD_URL without WORKER_VERCEL_ORG_ID and carries KILN_WORKER_VLAN", async () => {
+  it("carries KILN_WORKER_VLAN onto launched worker machines", async () => {
     const selfHosted = launchConfig({
       KILN_WORKER_CODE: env.KILN_WORKER_CODE,
       WORKER_BOARD_URL: "http://10.200.2.10:4100/v1",
@@ -183,23 +183,12 @@ describe("launchConfig", () => {
 });
 
 describe("workerCode", () => {
-  it("runs the commit this deployment was built from when Vercel names it, else the one deploy pinned", () => {
-    const git = {
-      VERCEL_GIT_PROVIDER: "github",
-      VERCEL_GIT_REPO_OWNER: "acme",
-      VERCEL_GIT_REPO_SLUG: "kiln",
-      VERCEL_GIT_COMMIT_SHA: "73f3805",
-    };
-    expect(workerCode({ ...git, KILN_WORKER_CODE: "https://old" })).toBe(
+  it("reads the pinned tarball URL from KILN_WORKER_CODE", () => {
+    expect(workerCode({ KILN_WORKER_CODE: "https://codeload.github.com/acme/kiln/tar.gz/73f3805" })).toBe(
       "https://codeload.github.com/acme/kiln/tar.gz/73f3805",
     );
-    expect(workerCode({ ...git, VERCEL_GIT_PROVIDER: "gitlab", KILN_WORKER_CODE: "https://pinned" })).toBe(
-      "https://pinned",
-    );
+    expect(workerCode({ KILN_WORKER_CODE: "  " })).toBeUndefined();
     expect(workerCode({})).toBeUndefined();
-    expect((launchConfig({ ...env, KILN_WORKER_CODE: "", ...git }) as LaunchConfig).code).toContain(
-      "73f3805",
-    );
   });
 });
 
@@ -2302,7 +2291,7 @@ describe("startError", () => {
 });
 
 describe("workerTokenCheck", () => {
-  function vercelApi(status: number, body: unknown) {
+  function boardApi(status: number, body: unknown) {
     const seen: { url: string; auth: string | null }[] = [];
     const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
       seen.push({ url: String(input), auth: new Headers(init.headers).get("authorization") });
@@ -2312,18 +2301,26 @@ describe("workerTokenCheck", () => {
   }
 
   it("returns the board's refusal of the workers' token, asked with that token", async () => {
-    const api = vercelApi(403, {
+    const api = boardApi(403, {
       error: { code: "forbidden", message: "You don't have permission to list the messageboard." },
     });
-    const check = workerTokenCheck({ BOARD_TOKEN: "vcp_worker", VERCEL_ORG_ID: "team_x" }, api.fetchFn);
+    const check = workerTokenCheck(
+      { BOARD_URL: "http://10.200.1.10:4100/api/board", BOARD_TOKEN: "worker_tok" },
+      api.fetchFn,
+    );
     expect(await check()).toContain("You don't have permission to list the messageboard.");
     expect(api.seen.length).toBeGreaterThan(0);
-    expect(api.seen.every((call) => call.auth === "Bearer vcp_worker")).toBe(true);
-    expect(api.seen[0]?.url).toContain("teamId=team_x");
+    expect(api.seen.every((call) => call.auth === "Bearer worker_tok")).toBe(true);
+    expect(api.seen[0]?.url).toBe("http://10.200.1.10:4100/api/board/tasks?channel=jobs&limit=1");
   });
 
-  it("throws rather than call the token refused when Vercel's API itself fails", async () => {
-    const api = vercelApi(500, { error: { code: "internal_server_error", message: "boom" } });
-    await expect(workerTokenCheck({ BOARD_TOKEN: "vcp_worker" }, api.fetchFn)()).rejects.toThrow();
+  it("throws rather than call the token refused when the board API itself fails", async () => {
+    const api = boardApi(500, { error: { code: "internal_server_error", message: "boom" } });
+    await expect(
+      workerTokenCheck(
+        { BOARD_URL: "http://10.200.1.10:4100/api/board", BOARD_TOKEN: "worker_tok" },
+        api.fetchFn,
+      )(),
+    ).rejects.toThrow();
   });
 });

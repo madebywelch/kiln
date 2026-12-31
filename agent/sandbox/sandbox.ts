@@ -204,11 +204,11 @@ async function preparePackages(sandbox: SandboxSession): Promise<void> {
 }
 
 const token = agentGitHubToken();
-if (!token && (process.env.VERCEL || process.env.RING0_API_KEY)) {
+if (!token && process.env.RING0_API_KEY) {
   console.warn(JSON.stringify({ event: "sandbox.github_token_missing", effect: "gh is unauthenticated" }));
 }
 
-const useRing0 = Boolean(process.env.VERCEL?.trim() || process.env.RING0_API_KEY?.trim());
+const useRing0 = Boolean(process.env.RING0_API_KEY?.trim());
 const agentWarmPool = parseWarmPoolSize(process.env.RING0_AGENT_WARM_POOL);
 
 const ring0 = useRing0
