@@ -358,6 +358,9 @@ async function main(): Promise<void> {
 
   await ensureVlan(ring0, options);
   const host = await ensureHostSandbox(ring0, options);
+  await ring0.setPreviewPorts(host.id, [
+    { port: AGENT_PORT, auth_mode: "public_webhook", label: "kiln-agent" },
+  ]);
   const edgeOrigin = `https://${host.id}-${AGENT_PORT}.on.ring0.run`;
 
   const existingEnvRes = await ring0.exec(host.id, {

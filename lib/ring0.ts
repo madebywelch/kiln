@@ -327,6 +327,26 @@ export interface Ring0PreviewTokenResponse {
   readonly expires_at_unix: number;
 }
 
+export type Ring0PreviewPortAuthMode = "private" | "password" | "key" | "public_webhook";
+
+export interface Ring0PreviewPortInput {
+  readonly port: number;
+  readonly auth_mode: Ring0PreviewPortAuthMode;
+  readonly label?: string;
+}
+
+export interface Ring0PreviewPortRecord {
+  readonly port: number;
+  readonly auth_mode: Ring0PreviewPortAuthMode;
+  readonly label?: string;
+  readonly preview_url?: string;
+}
+
+export interface Ring0PreviewPortsResponse {
+  readonly sandbox_id: string;
+  readonly preview_ports: readonly Ring0PreviewPortRecord[];
+}
+
 export interface Ring0BalanceSummary {
   readonly credits_remaining_usd?: number;
   readonly remaining_credits_usd?: number;
@@ -430,6 +450,11 @@ export interface Ring0Client {
     request: Ring0PreviewTokenRequest,
     signal?: AbortSignal,
   ): Promise<Ring0PreviewTokenResponse>;
+  setPreviewPorts(
+    id: string,
+    ports: readonly Ring0PreviewPortInput[],
+    signal?: AbortSignal,
+  ): Promise<Ring0PreviewPortsResponse>;
   listSandboxes(signal?: AbortSignal): Promise<Ring0SandboxRecord[]>;
   getSandbox(id: string, signal?: AbortSignal): Promise<Ring0SandboxRecord>;
   createSandbox(request: CreateRing0SandboxRequest, signal?: AbortSignal): Promise<Ring0SandboxRecord>;
@@ -746,6 +771,17 @@ export function createRing0Client(options: Ring0ClientOptions): Ring0Client {
           }),
           signal,
           retry: true,
+        },
+      );
+    },
+    setPreviewPorts(id, ports, signal) {
+      return jsonRequest<Ring0PreviewPortsResponse>(
+        "setPreviewPorts",
+        "PUT",
+        `/sandboxes/${encodeURIComponent(id)}/preview-ports`,
+        {
+          body: { ports: ports.map((port) => stripUndefined({ ...port })) },
+          signal,
         },
       );
     },
