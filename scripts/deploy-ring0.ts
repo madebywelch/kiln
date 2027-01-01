@@ -73,6 +73,7 @@ const BOARD_PORT = 4100;
 export interface Ring0DeployOptions {
   readonly name: string;
   readonly vlan: string;
+  readonly vlanExplicit: boolean;
   readonly size: Ring0SandboxSize;
   readonly idleHibernateSecs: number;
   readonly envFile?: string;
@@ -84,12 +85,17 @@ export interface Ring0DeployOptions {
 
 const VALID_SIZES: readonly Ring0SandboxSize[] = ["micro", "small", "default", "large", "xlarge"];
 
-export function parseRing0DeployArgs(argv: readonly string[]): Ring0DeployOptions {
+export function parseRing0DeployArgs(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Ring0DeployOptions {
+  const normalizedArgv = argv[0] === "--" ? argv.slice(1) : [...argv];
+  const envVlan = env.KILN_WORKER_VLAN?.trim();
   const { values } = parseArgs({
-    args: [...argv],
+    args: normalizedArgv,
     options: {
-      name: { type: "string", default: process.env.KILN_RING0_HOST_NAME?.trim() || DEFAULT_HOST_NAME },
-      vlan: { type: "string", default: process.env.KILN_WORKER_VLAN?.trim() || DEFAULT_VLAN_SLUG },
+      name: { type: "string", default: env.KILN_RING0_HOST_NAME?.trim() || DEFAULT_HOST_NAME },
+      vlan: { type: "string" },
       size: { type: "string", default: DEFAULT_SIZE },
       "idle-hibernate-secs": { type: "string", default: String(DEFAULT_IDLE_HIBERNATE_SECS) },
       "env-file": { type: "string" },
@@ -107,9 +113,12 @@ export function parseRing0DeployArgs(argv: readonly string[]): Ring0DeployOption
   if (!Number.isInteger(idleHibernateSecs) || idleHibernateSecs < 0) {
     throw new Error(`--idle-hibernate-secs must be a non-negative integer`);
   }
+  const cliVlan = values.vlan?.trim();
+  const vlanExplicit = Boolean(cliVlan || envVlan);
   return {
     name: values.name.trim(),
-    vlan: values.vlan.trim(),
+    vlan: cliVlan || envVlan || DEFAULT_VLAN_SLUG,
+    vlanExplicit,
     size: values.size as Ring0SandboxSize,
     idleHibernateSecs,
     ...(values["env-file"] ? { envFile: values["env-file"] } : {}),
@@ -118,6 +127,51 @@ export function parseRing0DeployArgs(argv: readonly string[]): Ring0DeployOption
     status: values.status,
     build: !values["no-build"],
   };
+}
+
+/** Resolves the target VLAN: explicit `--vlan`/`KILN_WORKER_VLAN` wins, else an existing host's VLAN, else default. */
+export function resolveTargetVlan(
+  options: Pick<Ring0DeployOptions, "vlan" | "vlanExplicit">,
+  existingHost?: { readonly vlan_slug?: string | null },
+): string {
+  if (options.vlanExplicit) return options.vlan;
+  const existingSlug = existingHost?.vlan_slug?.trim();
+  return existingSlug || options.vlan;
+}
+
+/** Builds the remote install/build shell script, preserving `.eve` and (on `--no-build`) `.output`. */
+export function buildInstallCommand(input: {
+  readonly codeUrl: string;
+  readonly build: boolean;
+  readonly readyToStartAgent: boolean;
+  readonly agentLifecycle: readonly string[];
+}): string {
+  const buildStep = input.build
+    ? `node --input-type=module -e 'import { readFileSync } from "node:fs"; import { spawnSync } from "node:child_process"; import { parseEnvFile } from "/opt/kiln/scripts/deploy-ring0.ts"; const env = { ...process.env, ...parseEnvFile(readFileSync("/etc/kiln/kiln.env", "utf8")) }; const res = spawnSync("pnpm", ["exec", "eve", "build"], { stdio: "inherit", env }); process.exit(res.status ?? 1);'`
+    : input.readyToStartAgent
+      ? 'test -f /opt/kiln/.output/server/index.mjs || { echo "missing /opt/kiln/.output/server/index.mjs; rerun without --no-build" >&2; exit 1; }'
+      : "true";
+  return [
+    "set -euo pipefail",
+    `[ "$(pnpm --version 2>/dev/null || true)" = "${PNPM_VERSION}" ] || npm i -g pnpm@${PNPM_VERSION} >/dev/null`,
+    "mkdir -p /opt/kiln /var/lib/kiln/board /etc/kiln",
+    "rm -rf /tmp/kiln-src /tmp/kiln-eve-preserve /tmp/kiln-output-preserve && mkdir -p /tmp/kiln-src",
+    `curl -fsSL --retry 3 '${input.codeUrl}' | tar xz --strip-components=1 -C /tmp/kiln-src`,
+    "if [ -d /opt/kiln/.eve ]; then mv /opt/kiln/.eve /tmp/kiln-eve-preserve; fi",
+    ...(input.build
+      ? []
+      : ["if [ -d /opt/kiln/.output ]; then mv /opt/kiln/.output /tmp/kiln-output-preserve; fi"]),
+    "rm -rf /opt/kiln && mv /tmp/kiln-src /opt/kiln",
+    "if [ -d /tmp/kiln-eve-preserve ]; then mv /tmp/kiln-eve-preserve /opt/kiln/.eve; fi",
+    ...(input.build
+      ? []
+      : ["if [ -d /tmp/kiln-output-preserve ]; then mv /tmp/kiln-output-preserve /opt/kiln/.output; fi"]),
+    "cd /opt/kiln",
+    "pnpm install --frozen-lockfile --ignore-scripts",
+    buildStep,
+    "systemctl daemon-reload",
+    ...input.agentLifecycle,
+  ].join("\n");
 }
 
 /** Parses KEY=VALUE lines from a `.env` or systemd `EnvironmentFile`, unescaping double-quoted values. */
@@ -224,22 +278,25 @@ async function execOrThrow(ring0: Ring0Client, id: string, cmd: string, timeoutS
 async function ensureHostSandbox(
   ring0: Ring0Client,
   options: Ring0DeployOptions,
+  existing?: Ring0SandboxRecord,
 ): Promise<Ring0SandboxRecord> {
-  const existing = (await ring0.listSandboxes()).find(
-    (s) => s.name === options.name && s.state !== "stopped" && s.state !== "error",
-  );
-  if (existing) {
-    if (existing.state === "hibernated") {
-      process.stdout.write(`waking ${existing.id} (${options.name})...\n`);
-      await ring0.wakeSandbox(existing.id);
+  const host =
+    existing ??
+    (await ring0.listSandboxes()).find(
+      (s) => s.name === options.name && s.state !== "stopped" && s.state !== "error",
+    );
+  if (host) {
+    if (host.state === "hibernated") {
+      process.stdout.write(`waking ${host.id} (${options.name})...\n`);
+      await ring0.wakeSandbox(host.id);
     }
-    if (existing.idle_hibernate_secs !== options.idleHibernateSecs || existing.hard_ttl_secs !== 0) {
-      await ring0.updateSandbox(existing.id, {
+    if (host.idle_hibernate_secs !== options.idleHibernateSecs || host.hard_ttl_secs !== 0) {
+      await ring0.updateSandbox(host.id, {
         idle_hibernate_secs: options.idleHibernateSecs,
         hard_ttl_secs: 0,
       });
     }
-    return ring0.getSandbox(existing.id);
+    return ring0.getSandbox(host.id);
   }
   process.stdout.write(
     `creating Ring0 host microVM "${options.name}" (${options.size}, vlan=${options.vlan})...\n`,
@@ -276,12 +333,16 @@ async function ensureVlan(ring0: Ring0Client, options: Ring0DeployOptions): Prom
         : status.status.allowed_tailnet_cidrs.length > 0
           ? status.status.allowed_tailnet_cidrs
           : [];
+    const hostname =
+      status.configured && status.status.hostname ? status.status.hostname : `ring0-${options.vlan}`;
+    const advertiseVlanRoutes = status.configured ? status.status.advertise_vlan_routes : false;
+    const acceptTailnetRoutes = status.configured ? status.status.accept_tailnet_routes : false;
     process.stdout.write(`configuring host-side Tailscale peering on VLAN "${options.vlan}"...\n`);
     await ring0.configureVlanTailscale(options.vlan, {
       auth_key: tsKey,
-      hostname: `ring0-${options.vlan}`,
-      advertise_vlan_routes: false,
-      accept_tailnet_routes: false,
+      hostname,
+      advertise_vlan_routes: advertiseVlanRoutes,
+      accept_tailnet_routes: acceptTailnetRoutes,
       ...(cidrs.length > 0 ? { allowed_tailnet_cidrs: cidrs } : {}),
     });
   } else if (!status.configured || status.status.state !== "connected") {
@@ -300,8 +361,9 @@ async function printStatus(ring0: Ring0Client, options: Ring0DeployOptions): Pro
   const host = (await ring0.listSandboxes()).find(
     (s) => s.name === options.name && s.state !== "stopped" && s.state !== "error",
   );
+  const targetVlan = resolveTargetVlan(options, host);
   const vlans = await ring0.listVlans();
-  const vlan = vlans.find((v) => v.slug === options.vlan || v.id === options.vlan);
+  const vlan = vlans.find((v) => v.slug === targetVlan || v.id === targetVlan);
   process.stdout.write(`vlan: ${vlan ? `${vlan.slug} (${vlan.id}, ${vlan.cidr})` : "missing"}\n`);
   if (vlan) {
     const ts = await ring0.getVlanTailscale(vlan.id);
@@ -356,8 +418,16 @@ async function main(): Promise<void> {
 
   const kilnConfig = existsSync(CONFIG_FILE) ? configSetting(readFileSync(CONFIG_FILE, "utf8")) : undefined;
 
-  await ensureVlan(ring0, options);
-  const host = await ensureHostSandbox(ring0, options);
+  const existingHost = (await ring0.listSandboxes()).find(
+    (s) => s.name === options.name && s.state !== "stopped" && s.state !== "error",
+  );
+  const effectiveOptions: Ring0DeployOptions = {
+    ...options,
+    vlan: resolveTargetVlan(options, existingHost),
+  };
+
+  await ensureVlan(ring0, effectiveOptions);
+  const host = await ensureHostSandbox(ring0, effectiveOptions, existingHost);
   await ring0.setPreviewPorts(host.id, [
     { port: AGENT_PORT, auth_mode: "public_webhook", label: "kiln-agent" },
   ]);
@@ -387,7 +457,7 @@ async function main(): Promise<void> {
   mergedEnv.KILN_BOARD_HOST = "0.0.0.0";
   mergedEnv.KILN_BOARD_PORT = String(BOARD_PORT);
   mergedEnv.KILN_DATA_DIR = "/var/lib/kiln";
-  mergedEnv.KILN_WORKER_VLAN = options.vlan;
+  mergedEnv.KILN_WORKER_VLAN = effectiveOptions.vlan;
   mergedEnv.KILN_WORKER_CODE = codeUrl;
   const publicUrl = options.publicUrl || mergedEnv.KILN_PUBLIC_URL || edgeOrigin;
   mergedEnv.KILN_PUBLIC_URL = publicUrl;
@@ -432,9 +502,6 @@ async function main(): Promise<void> {
   });
 
   process.stdout.write(`installing commit ${commit.slice(0, 7)} onto ${host.id}...\n`);
-  const buildStep = options.build
-    ? `node --input-type=module -e 'import { readFileSync } from "node:fs"; import { spawnSync } from "node:child_process"; import { parseEnvFile } from "/opt/kiln/scripts/deploy-ring0.ts"; const env = { ...process.env, ...parseEnvFile(readFileSync("/etc/kiln/kiln.env", "utf8")) }; const res = spawnSync("pnpm", ["exec", "eve", "build"], { stdio: "inherit", env }); process.exit(res.status ?? 1);'`
-    : "true";
   const agentLifecycle = readyToStartAgent
     ? [
         "systemctl enable kiln-board.service kiln-agent.service",
@@ -451,21 +518,12 @@ async function main(): Promise<void> {
         `for i in $(seq 1 20); do curl -fsS http://127.0.0.1:${BOARD_PORT}/healthz >/dev/null && break; sleep 0.5; done`,
         "systemctl is-active kiln-board.service",
       ];
-  const installCmd = [
-    "set -euo pipefail",
-    `[ "$(pnpm --version 2>/dev/null || true)" = "${PNPM_VERSION}" ] || npm i -g pnpm@${PNPM_VERSION} >/dev/null`,
-    "mkdir -p /opt/kiln /var/lib/kiln/board /etc/kiln",
-    "rm -rf /tmp/kiln-src && mkdir -p /tmp/kiln-src",
-    `curl -fsSL --retry 3 '${codeUrl}' | tar xz --strip-components=1 -C /tmp/kiln-src`,
-    "if [ -d /opt/kiln/.eve ]; then mv /opt/kiln/.eve /tmp/kiln-eve-preserve; fi",
-    "rm -rf /opt/kiln && mv /tmp/kiln-src /opt/kiln",
-    "if [ -d /tmp/kiln-eve-preserve ]; then mv /tmp/kiln-eve-preserve /opt/kiln/.eve; fi",
-    "cd /opt/kiln",
-    "pnpm install --frozen-lockfile --ignore-scripts",
-    buildStep,
-    "systemctl daemon-reload",
-    ...agentLifecycle,
-  ].join("\n");
+  const installCmd = buildInstallCommand({
+    codeUrl,
+    build: effectiveOptions.build,
+    readyToStartAgent,
+    agentLifecycle,
+  });
   await execOrThrow(ring0, host.id, installCmd, 600);
 
   process.stdout.write(`\ndeployed ${commit.slice(0, 7)} to Ring0 host ${host.id} (${options.name})\n`);

@@ -5,10 +5,12 @@ import { describe, expect, it } from "vitest";
 import {
   agentServiceUnit,
   boardServiceUnit,
+  buildInstallCommand,
   formatSystemdEnv,
   githubRepo,
   parseEnvFile,
   parseRing0DeployArgs,
+  resolveTargetVlan,
   workerCodeUrl,
 } from "../scripts/deploy-ring0.ts";
 import { loadRing0Key, readEnvFile } from "../scripts/env-file.ts";
@@ -42,9 +44,10 @@ describe("deploy", () => {
 
 describe("deploy-ring0", () => {
   it("parses flags with defaults and validates size and idle hibernate seconds", () => {
-    expect(parseRing0DeployArgs([])).toMatchObject({
+    expect(parseRing0DeployArgs([], {})).toMatchObject({
       name: "kiln-host",
       vlan: "kiln",
+      vlanExplicit: false,
       size: "small",
       idleHibernateSecs: 180,
       tailscaleAllow: [],
@@ -52,34 +55,74 @@ describe("deploy-ring0", () => {
       build: true,
     });
     expect(
-      parseRing0DeployArgs([
-        "--name",
-        "my-host",
-        "--vlan",
-        "ops",
-        "--size",
-        "default",
-        "--idle-hibernate-secs",
-        "300",
-        "--tailscale-allow",
-        "100.64.0.1/32",
-        "--tailscale-allow",
-        "100.64.0.2/32",
-        "--public-url",
-        "https://kiln.example.com/",
-        "--no-build",
-      ]),
+      parseRing0DeployArgs(
+        [
+          "--",
+          "--name",
+          "my-host",
+          "--vlan",
+          "ops",
+          "--size",
+          "default",
+          "--idle-hibernate-secs",
+          "300",
+          "--tailscale-allow",
+          "100.64.0.1/32",
+          "--tailscale-allow",
+          "100.64.0.2/32",
+          "--public-url",
+          "https://kiln.example.com/",
+          "--no-build",
+        ],
+        {},
+      ),
     ).toMatchObject({
       name: "my-host",
       vlan: "ops",
+      vlanExplicit: true,
       size: "default",
       idleHibernateSecs: 300,
       publicUrl: "https://kiln.example.com",
       tailscaleAllow: ["100.64.0.1/32", "100.64.0.2/32"],
       build: false,
     });
-    expect(() => parseRing0DeployArgs(["--size", "huge"])).toThrow(/Invalid --size/);
-    expect(() => parseRing0DeployArgs(["--idle-hibernate-secs=-5"])).toThrow(/non-negative integer/);
+    expect(() => parseRing0DeployArgs(["--size", "huge"], {})).toThrow(/Invalid --size/);
+    expect(() => parseRing0DeployArgs(["--idle-hibernate-secs=-5"], {})).toThrow(/non-negative integer/);
+  });
+
+  it("preserves an existing host VLAN when --vlan is omitted and honors explicit overrides", () => {
+    const implicit = parseRing0DeployArgs([], {});
+    expect(resolveTargetVlan(implicit, { vlan_slug: "kiln-net" })).toBe("kiln-net");
+    expect(resolveTargetVlan(implicit, { vlan_slug: null })).toBe("kiln");
+    expect(resolveTargetVlan(implicit, undefined)).toBe("kiln");
+
+    const fromFlag = parseRing0DeployArgs(["--vlan", "custom-vlan"], {});
+    expect(resolveTargetVlan(fromFlag, { vlan_slug: "kiln-net" })).toBe("custom-vlan");
+
+    const fromEnv = parseRing0DeployArgs([], { KILN_WORKER_VLAN: "env-vlan" });
+    expect(resolveTargetVlan(fromEnv, { vlan_slug: "kiln-net" })).toBe("env-vlan");
+  });
+
+  it("preserves .output on --no-build and verifies index.mjs when starting the agent", () => {
+    const noBuildAgent = buildInstallCommand({
+      codeUrl: "https://codeload.github.com/acme/kiln/tar.gz/abc123",
+      build: false,
+      readyToStartAgent: true,
+      agentLifecycle: ["systemctl restart kiln-agent.service"],
+    });
+    expect(noBuildAgent).toContain("mv /opt/kiln/.output /tmp/kiln-output-preserve");
+    expect(noBuildAgent).toContain("mv /tmp/kiln-output-preserve /opt/kiln/.output");
+    expect(noBuildAgent).toContain("test -f /opt/kiln/.output/server/index.mjs");
+    expect(noBuildAgent).not.toContain('"eve", "build"');
+
+    const fullBuild = buildInstallCommand({
+      codeUrl: "https://codeload.github.com/acme/kiln/tar.gz/abc123",
+      build: true,
+      readyToStartAgent: true,
+      agentLifecycle: ["systemctl restart kiln-agent.service"],
+    });
+    expect(fullBuild).toContain('"eve", "build"');
+    expect(fullBuild).not.toContain("mv /opt/kiln/.output /tmp/kiln-output-preserve");
   });
 
   it("parses and formats systemd env files and emits board + agent unit files", () => {
