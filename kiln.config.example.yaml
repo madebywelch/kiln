@@ -1,7 +1,7 @@
 # This deployment's own settings: the agent's name, the repos kiln works on, the
 # projects that group them, and the MCP servers their jobs get. Copy to kiln.config.yaml, which git ignores, so the public
 # code never names your repos or servers. `pnpm run deploy` checks it and sends
-# it to the agent's Vercel project as KILN_CONFIG.
+# it to the agent's environment (/etc/kiln/kiln.env) as KILN_CONFIG.
 #
 # MCP values may name the repo's secrets as ${NAME}. Set those in Slack ("set
 # LINEAR_API_KEY for web"), or let a job pause and ask for them. Never put a
@@ -47,8 +47,8 @@ mcpServers:
   # connection named for the server in every conversation, to look things up
   # without starting a job. Never a job's, so no repo or project lists it. It
   # needs a description the agent picks it by, and its secrets go in headers,
-  # as variables on the agent's Vercel project named MCP_... (vercel env add
-  # MCP_SENTRY_TOKEN production), not repo secrets: kiln writes a project's
+  # as variables in the agent's environment (/etc/kiln/kiln.env) named MCP_...
+  # (e.g. MCP_SENTRY_TOKEN in .env.ring0), not repo secrets: kiln writes a project's
   # secrets to ring0 and can't read them back. With an MCP_PROD_WRITE_ secret,
   # a person approves each call.
   sentry:
@@ -71,8 +71,8 @@ mcpServers:
       tools: { block: [delete_all_memories, delete_entities] }
 
   # A server every job gets (`jobs`), on every project and whatever its secret
-  # group, so no repo or project lists it. Its secrets are variables on the
-  # agent's Vercel project named MCP_..., like the agent's own servers': set
+  # group, so no repo or project lists it. Its secrets are variables in the
+  # agent's environment named MCP_..., like the agent's own servers': set
   # them once, then `pnpm run deploy`. For a tool every job may use, such as a
   # device cloud for testing apps; never for a key that reaches production.
   devices:

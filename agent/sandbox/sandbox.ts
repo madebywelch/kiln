@@ -1,7 +1,7 @@
 /**
  * The agent's sandbox: on ring0.run (dedicated Ubuntu 24.04 KVM microVM, `micro` tier:
- * 1 vCPU / 2 GiB / 25 GiB, `$0.009/hr` active and `$0/sec` hibernated) when deployed on
- * Vercel or when `RING0_API_KEY` is set; locally without `RING0_API_KEY` (such as
+ * 1 vCPU / 2 GiB / 25 GiB, `$0.009/hr` active and `$0/sec` hibernated) whenever
+ * `RING0_API_KEY` is set; locally without `RING0_API_KEY` (such as
  * `pnpm eval`), eve's local Docker or just-bash sandbox.
  *
  * Installs the GitHub CLI and the file tools people drop into Slack (ImageMagick, zip,

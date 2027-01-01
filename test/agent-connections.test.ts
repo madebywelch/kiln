@@ -37,7 +37,7 @@ describe("agent servers in kiln.config.yaml", () => {
 
   it("can't be a project's: kiln can't read a project's secrets back to fill a connection", () => {
     const rule =
-      "the agent's own server is agent: { everywhere: true }, with its secrets on the agent's Vercel project as MCP_ variables";
+      "the agent's own server is agent: { everywhere: true }, with its secrets in the agent's environment as MCP_ variables";
     expect(parse({ url: "https://s", description: "S", agent: true }, ["s"]).error?.message).toContain(rule);
     expect(
       parse({ url: "https://s", description: "S", agent: { tools: { allow: ["a"] } } }, ["s"]).error?.message,
@@ -142,9 +142,7 @@ describe("an agent connection's secrets", () => {
   it("name what isn't set on the agent, and never fill a header with nothing", () => {
     expect(unsetAgentSecrets(memory, {})).toEqual(["MCP_MEMORY_API_KEY"]);
     expect(unsetAgentSecrets(memory, { MCP_MEMORY_API_KEY: "" })).toEqual(["MCP_MEMORY_API_KEY"]);
-    expect(() => agentHeaders(memory, {})).toThrow(
-      "MCP_MEMORY_API_KEY isn't set on the agent's Vercel project",
-    );
+    expect(() => agentHeaders(memory, {})).toThrow("MCP_MEMORY_API_KEY isn't set in the agent's environment");
   });
 
   it("are filled from the agent's own environment once every one is set", () => {

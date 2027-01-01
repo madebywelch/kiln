@@ -1,7 +1,7 @@
 /**
  * The agent's handle on ring0: launching job machines and writing repo secrets.
  * Reads RING0_API_KEY, KILN_WORKER_CODE, the WORKER_* settings, and the inference
- * endpoint (INFERENCE_*) from the Vercel project's environment.
+ * endpoint (INFERENCE_*) from the agent's environment.
  */
 
 import { BOARD_TOKEN_FIX, keptMachineDays } from "../../lib/config.ts";
@@ -29,7 +29,7 @@ export { log };
 /** ring0, for job machines and repo secrets, or why it isn't configured. */
 export function ring0Client(options: Pick<Ring0ClientOptions, "retryCapacity"> = {}): Ring0Client | string {
   const apiKey = process.env.RING0_API_KEY?.trim();
-  if (!apiKey) return "set RING0_API_KEY on the agent's Vercel project";
+  if (!apiKey) return "set RING0_API_KEY in the agent's environment";
   return createRing0Client({
     apiKey,
     apiUrl: process.env.RING0_API_URL,

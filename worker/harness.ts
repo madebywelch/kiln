@@ -63,7 +63,7 @@ export const defaultBins: HarnessBins = {
   opencode: "opencode",
 };
 
-/** OpenCode reaches AI Gateway models through its `vercel` provider. */
+/** OpenCode's upstream CLI provider prefix for AI Gateway models. */
 export const GATEWAY_PROVIDER = "vercel";
 
 /** Pi's folder under the worker's work directory: its endpoint settings, MCP servers, and sessions. */

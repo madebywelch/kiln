@@ -1,6 +1,6 @@
 /**
  * A deployment's own inference endpoint (OpenAI Responses and Anthropic Messages), from
- * INFERENCE_BASE_URL and INFERENCE_API_KEY on the agent's Vercel project. When
+ * INFERENCE_BASE_URL and INFERENCE_API_KEY in the agent's environment. When
  * set, the agent's own model and every Claude Code and Pi job run on it; without it the
  * agent falls back to AI Gateway and jobs can't start.
  */

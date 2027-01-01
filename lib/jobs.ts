@@ -1,6 +1,6 @@
 /**
  * The job contract between the agent (who posts jobs) and workers (who claim
- * them). A job is a Vercel Board task in JOBS_CHANNEL: its root text is the
+ * them). A job is a Board task in JOBS_CHANNEL: its root text is the
  * brief, and its labels carry everything a worker routes and runs on.
  */
 

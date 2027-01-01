@@ -3,7 +3,7 @@
  * the projects that group them, and the MCP servers their jobs get. They are
  * nobody else's business, so they live outside the public code, in
  * kiln.config.yaml (gitignored), which `pnpm run deploy` checks and sends to the
- * agent's Vercel project as KILN_CONFIG. Out of the box there are none: kiln
+ * agent's environment as KILN_CONFIG. Out of the box there are none: kiln
  * names no agent, no repos, and no servers.
  *
  * A job runs on a project: the repos it clones side by side, so one change can
@@ -14,11 +14,11 @@
  * from the machine's environment, so no secret is in the file. A hosted server
  * marked `agent: { everywhere: true }` is the agent's own
  * (lib/agent-connections.ts): one connection in every conversation, no project
- * lists it, and its ${NAME}s come from the agent's Vercel project, named with
+ * lists it, and its ${NAME}s come from the agent's environment, named with
  * AGENT_SECRET_PREFIX. A project's secrets are never the agent's: kiln writes
  * them and can't read them back. One marked `jobs: { everywhere: true }` is
- * every job's, on every project, with its ${NAME}s from the agent's Vercel
- * project too: set once, for projects that don't exist yet too.
+ * every job's, on every project, with its ${NAME}s from the agent's environment
+ * too: set once, for projects that don't exist yet too.
  */
 
 import { z } from "zod";
@@ -45,7 +45,7 @@ export const AGENT_SECRET_PREFIX = "MCP_";
 const JobsSchema = z.strictObject({ everywhere: z.literal(true) });
 
 /** Said to a config that marks a server the agent's any other way, such as the `agent: true` of earlier versions. */
-const AGENT_RULE = `the agent's own server is agent: { everywhere: true }, with its secrets on the agent's Vercel project as ${AGENT_SECRET_PREFIX} variables: kiln can't read a project's secrets back to fill them in`;
+const AGENT_RULE = `the agent's own server is agent: { everywhere: true }, with its secrets in the agent's environment as ${AGENT_SECRET_PREFIX} variables: kiln can't read a project's secrets back to fill them in`;
 
 const AgentSchema = z.strictObject(
   {
@@ -214,7 +214,7 @@ export const DeploymentSchema = z
             ctx.addIssue({
               code: "custom",
               path,
-              message: `an everywhere server's secrets come from the agent's Vercel project and start with ${AGENT_SECRET_PREFIX}: rename ${secret}`,
+              message: `an everywhere server's secrets come from the agent's environment and start with ${AGENT_SECRET_PREFIX}: rename ${secret}`,
             });
       if (!("url" in server) || !server.agent) continue;
       if (!server.description)

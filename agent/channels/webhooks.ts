@@ -1,7 +1,7 @@
 /**
  * Inbound webhooks (lib/hooks.ts): a service posts to https://<agent>/eve/v1/webhooks/<hook id> with its token
  * in the Authorization header. The delivery is saved and answered at once; the `hooks` schedule hands it to the
- * agent within a minute. The token never goes in the URL: Vercel logs request paths.
+ * agent within a minute. The token never goes in the URL: proxies and access logs record request paths.
  */
 
 import { defineChannel, POST } from "eve/channels";

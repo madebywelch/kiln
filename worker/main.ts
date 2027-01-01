@@ -114,7 +114,7 @@ const Config = z
     /** Commit identity. Not GIT_AUTHOR_*: git reads those itself, and an empty one breaks every commit. */
     KILN_GIT_NAME: z.string().optional(),
     KILN_GIT_EMAIL: z.string().optional(),
-    /** OpenCode's AI Gateway key, from the Vercel dashboard (AI Gateway, API keys). */
+    /** OpenCode's AI Gateway key (only needed when the optional opencode harness is enabled). */
     AI_GATEWAY_API_KEY: z.string().optional(),
     /** Where each run's trajectory is uploaded: a presigned URL for one Blob path (lib/trajectories.ts). */
     KILN_TRAJECTORY_URL: z.url().optional(),
@@ -152,7 +152,7 @@ const Config = z
   )
   .refine((config) => config.WORKER_HARNESS !== "opencode" || config.AI_GATEWAY_API_KEY, {
     path: ["AI_GATEWAY_API_KEY"],
-    message: "an opencode worker needs AI_GATEWAY_API_KEY: create one under AI Gateway, API keys, in Vercel",
+    message: "an opencode worker needs AI_GATEWAY_API_KEY set in the agent's environment",
   });
 type Config = z.infer<typeof Config>;
 

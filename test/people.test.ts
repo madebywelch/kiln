@@ -33,7 +33,7 @@ describe("slackPersonOf", () => {
   it("names no person for a bot, another authenticator, or a malformed principal", () => {
     expect(slackPersonOf({ authenticator: "slack-webhook", principalId: "slack:T1:bot:B1" })).toBeUndefined();
     expect(slackPersonOf({ authenticator: "slack-webhook", principalId: "slack:bot:B1" })).toBeUndefined();
-    expect(slackPersonOf({ authenticator: "vercel-oidc", principalId: "slack:T1:U1" })).toBeUndefined();
+    expect(slackPersonOf({ authenticator: "custom-oidc", principalId: "slack:T1:U1" })).toBeUndefined();
     expect(slackPersonOf({ authenticator: "slack-webhook", principalId: "U1" })).toBeUndefined();
   });
 });

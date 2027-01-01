@@ -25,7 +25,6 @@ notes.local.md
 # Node and eve
 node_modules/
 .eve/
-.vercel/
 .output/
 .nitro/
 .board/

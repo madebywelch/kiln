@@ -1,6 +1,6 @@
 /**
- * Provisions and deploys kiln self-hosted on a Ring0 microVM (zero Vercel hosting, zero Vercel Board,
- * zero Vercel Schedules, zero Vercel AI Gateway, zero Vercel Blob — backed by Cloudflare R2 / S3).
+ * Provisions and deploys kiln self-hosted on a Ring0 microVM with local SQLite Board,
+ * disk-backed schedules, private Tailscale inference peering, and Cloudflare R2 / S3 storage.
  *
  *   pnpm run deploy [--name kiln-host] [--vlan kiln] [--size small]
  *                   [--idle-hibernate-secs 180] [--env-file .env.ring0]
@@ -206,7 +206,7 @@ export function formatSystemdEnv(values: Readonly<Record<string, string>>): stri
   return `${lines.join("\n")}\n`;
 }
 
-/** Systemd unit for the self-hosted SQLite `@vercel/board` server on port 4100. */
+/** Systemd unit for the self-hosted SQLite Board server on port 4100. */
 export function boardServiceUnit(): string {
   return [
     "[Unit]",

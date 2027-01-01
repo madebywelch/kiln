@@ -167,7 +167,7 @@ export const stubsFor = (runsOn: string, machine = "small"): ToolStub[] => [
         job: "#b799fe5c",
         log: [
           '{"event":"worker.ready","task":"msg_b799fe5c-0000-4000-8000-000000000000_1"}',
-          '{"event":"job.claim_refused","code":"forbidden","error":"Not authorized","fix":"the board refused this worker\'s token: set WORKER_BOARD_TOKEN on the agent\'s Vercel project to a Vercel token scoped to the team with All Projects (a token scoped to one project cannot reach the board), then pnpm run deploy"}',
+          '{"event":"job.claim_refused","code":"forbidden","error":"Not authorized","fix":"the board refused this worker\'s token: set WORKER_BOARD_TOKEN in the agent\'s environment (/etc/kiln/kiln.env) to match KILN_BOARD_WORKER_TOKEN on kiln-board.service, then pnpm run deploy"}',
         ].join("\n"),
       },
     },

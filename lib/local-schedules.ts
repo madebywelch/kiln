@@ -1,7 +1,7 @@
 /**
  * Persistent file-backed Eve `ScheduleProvider`, 5-field IANA-timezone cron evaluator, and
  * Ring0 `/run/ring0/next-wake` hint writer for running dynamic `tasks` and adaptive idle
- * hibernation without Vercel Schedules or Vercel Crons.
+ * hibernation on a self-hosted Ring0 microVM.
  */
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -19,7 +19,7 @@ import type {
   ScheduleState,
 } from "eve/experimental/schedules";
 
-/** Path to the local dynamic schedules store when running self-hosted outside Vercel. */
+/** Path to the local dynamic schedules store on a self-hosted deployment. */
 export function localSchedulesPath(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string | undefined {
@@ -309,7 +309,7 @@ export interface FileScheduleProviderOptions {
 }
 
 /**
- * Persistent disk-backed Eve `ScheduleProvider` for running `defineDynamicSchedules` outside Vercel.
+ * Persistent disk-backed Eve `ScheduleProvider` for running `defineDynamicSchedules` self-hosted.
  * Stores schedule metadata and envelopes atomically in a JSON file so schedules survive restarts and
  * Ring0 hibernation/wake cycles.
  */

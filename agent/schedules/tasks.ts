@@ -2,10 +2,9 @@
  * Tasks people schedule in conversation: "in 5 hours, check the deploy", "every
  * weekday at 9am Eastern, summarize open PRs". On a self-hosted Ring0 deployment
  * (`KILN_SCHEDULES_FILE` or `KILN_DATA_DIR`), tasks persist in a local JSON store
- * driven by `tasks-runner.ts` + Ring0 `/run/ring0/next-wake`; on Vercel they use
- * Vercel Schedules. Each firing hands the task to the agent in the thread or
- * channel where it was set, as the person who set it, while they are still in
- * the workspace (creatorAccess).
+ * driven by `tasks-runner.ts` + Ring0 `/run/ring0/next-wake`. Each firing hands
+ * the task to the agent in the thread or channel where it was set, as the person
+ * who set it, while they are still in the workspace (creatorAccess).
  */
 
 import { defineDynamicSchedules } from "eve/experimental/schedules";

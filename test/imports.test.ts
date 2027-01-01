@@ -16,8 +16,8 @@ function collectTsFiles(dirs: readonly string[]): string[] {
 }
 
 /**
- * Finds runtime import cycles across source modules. Rolldown bundles the agent into a single Vercel
- * serverless chunk, so a circular value import (such as two modules referencing each other's top-level
+ * Finds runtime import cycles across source modules. Rolldown bundles the agent into a single Nitro
+ * server chunk, so a circular value import (such as two modules referencing each other's top-level
  * constants) triggers a Temporal Dead Zone `ReferenceError` at cold start even when individual unit tests pass.
  */
 function findRuntimeCycles(dirs: readonly string[]): string[][] {

@@ -742,7 +742,7 @@ describe("launchMachine", () => {
     const failing: MachineDeps = {
       ...deps,
       jobRules: async () => {
-        throw new Error("Vercel Blob: service unavailable");
+        throw new Error("S3 storage: service unavailable");
       },
     };
     await expect(launchMachine(failing, job.message)).rejects.toThrow(/service unavailable/);
@@ -890,7 +890,7 @@ describe("launchMachine", () => {
       {
         ...deps,
         trajectoryUrl: async () => {
-          throw new Error("Vercel Blob: forbidden");
+          throw new Error("S3 storage: forbidden");
         },
       },
       job.message,
@@ -899,7 +899,7 @@ describe("launchMachine", () => {
     expect(settingsOn(fake.machines[0])[0]?.KILN_TRAJECTORY_URL).toBeUndefined();
     expect(events).toContainEqual({
       event: "machines.trajectory_url_failed",
-      fields: { job: job.id, error: "Error: Vercel Blob: forbidden" },
+      fields: { job: job.id, error: "Error: S3 storage: forbidden" },
     });
   });
 
@@ -2054,7 +2054,7 @@ describe("holding the queue on the workers' token", () => {
     expect(events.filter((e) => e.event === "machines.token_refused")).toHaveLength(1);
     expect(events.find((e) => e.event === "machines.token_refused")?.fields).toMatchObject({
       error: "You don't have permission to list the messageboard.",
-      fix: expect.stringContaining("All Projects"),
+      fix: expect.stringContaining("KILN_BOARD_WORKER_TOKEN"),
     });
 
     await reconcileMachines(deps);

@@ -1,11 +1,10 @@
 /**
  * Self-hosted dynamic task dispatcher and Ring0 wake-sync controller.
  *
- * No-op on Vercel (where Vercel Schedules fires dynamic `tasks`). When running self-hosted on
- * Ring0 (`KILN_SCHEDULES_FILE` or `KILN_DATA_DIR`), runs every minute while the microVM is awake:
- * dispatches any due dynamic `tasks` (enforcing `creatorAccess`), catches up hourly sandbox
- * pruning if the VM slept across the hour boundary, and writes the earliest needed wake time to
- * `/run/ring0/next-wake` so the microVM hibernates at `$0.00/sec` when idle and wakes on time.
+ * When running self-hosted on Ring0 (`KILN_SCHEDULES_FILE` or `KILN_DATA_DIR`), runs every minute
+ * while the microVM is awake: dispatches any due dynamic `tasks` (enforcing `creatorAccess`), catches
+ * up hourly sandbox pruning if the VM slept across the hour boundary, and writes the earliest needed
+ * wake time to `/run/ring0/next-wake` so the microVM hibernates at `$0.00/sec` when idle and wakes on time.
  */
 
 import type { SchedulePrincipalReference } from "eve/experimental/schedules";

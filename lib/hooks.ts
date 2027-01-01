@@ -4,7 +4,7 @@
  * up, re-checked before every delivery, with instructions they gave for what to do with what arrives.
  *
  * A sender authenticates with a token in the `Authorization` header (`Bearer <token>`, or Basic with the token
- * as the password), never in the URL: Vercel logs every request's path. kiln keeps only the token's hash; the
+ * as the password), never in the URL: proxies and access logs record request paths. kiln keeps only the token's hash; the
  * token is shown once, privately, to the person who set the hook up.
  *
  * A delivery is saved and answered at once; a per-minute schedule hands everything a hook received since the

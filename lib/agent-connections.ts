@@ -109,7 +109,7 @@ export function agentHeaders(
       header,
       template.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, secret: string) => {
         const found = env[secret];
-        if (!found) throw new Error(`${secret} isn't set on the agent's Vercel project`);
+        if (!found) throw new Error(`${secret} isn't set in the agent's environment`);
         return found;
       }),
     ]),

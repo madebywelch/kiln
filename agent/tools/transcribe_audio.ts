@@ -7,7 +7,7 @@ import { type Inference, inferenceFrom, inferenceHost } from "../../lib/inferenc
 /**
  * Transcribes Slack voice clips. Uses the deployment's inference endpoint (Gemini native
  * `generateContent` with inline audio data) when INFERENCE_BASE_URL and INFERENCE_API_KEY are set
- * so transcription requires no Vercel AI Gateway; falls back to AI Gateway otherwise.
+ * so transcription requires no AI Gateway; falls back to AI Gateway otherwise.
  */
 const DEFAULT_GATEWAY_MODEL = "openai/gpt-4o-mini-transcribe";
 const DEFAULT_INFERENCE_MODEL = "gemini-3.1-flash-lite";

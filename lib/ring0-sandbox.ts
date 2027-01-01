@@ -224,7 +224,7 @@ function extractRuleMatch(rule: SandboxNetworkRule): {
 /**
  * Translates an Eve `SandboxNetworkPolicy` (or native `Ring0NetworkPolicy`) into ring0's
  * Safe YOLO `NetworkPolicy`. Uses empty `placeholder` by default for Eve `transform` headers
- * so ring0 injects the header unconditionally (matching Eve/Vercel Sandbox semantics) unless
+ * so ring0 injects the header unconditionally (matching Eve Sandbox semantics) unless
  * an explicit placeholder override is provided. Rejects unsupported Eve matchers or subnet
  * rules instead of silently weakening the policy.
  */

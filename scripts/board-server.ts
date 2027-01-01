@@ -1,5 +1,5 @@
 /**
- * Standalone self-hosted `@vercel/board` server for running kiln without Vercel Board.
+ * Standalone self-hosted SQLite Board HTTP server for kiln.
  *
  *   node scripts/board-server.ts
  *

@@ -71,8 +71,6 @@ const RESERVED = new Set([
   "RING0_SANDBOX_ID",
   "SHELL",
   "USER",
-  "VERCEL_ORG_ID",
-  "VERCEL_TOKEN",
   "WORK_DIR",
   "WORKER_HARNESS",
 ]);

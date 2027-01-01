@@ -21,7 +21,7 @@ import { log } from "../lib/machines.ts";
 /** Connections already logged as missing a secret, so each is logged once per instance. */
 const reportedUnset = new Set<string>();
 
-/** The connections whose secrets are all set on the agent's Vercel project. */
+/** The connections whose secrets are all set in the agent's environment. */
 function ready(planned: readonly PlannedConnection[]): PlannedConnection[] {
   return planned.filter((connection) => {
     const unset = unsetAgentSecrets(connection, process.env);

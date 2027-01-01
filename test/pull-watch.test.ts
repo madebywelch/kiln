@@ -213,7 +213,7 @@ describe("pullSnapshot", () => {
                     { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE" },
                     { __typename: "CheckRun", name: "build", status: "IN_PROGRESS", conclusion: null },
                     { __typename: "CheckRun", name: "old", status: "COMPLETED", conclusion: "CANCELLED" },
-                    { __typename: "StatusContext", context: "vercel", state: "ERROR" },
+                    { __typename: "StatusContext", context: "preview", state: "ERROR" },
                   ],
                 },
               },
@@ -248,7 +248,7 @@ describe("pullSnapshot", () => {
       comments: {
         nodes: [
           {
-            author: { login: "vercel[bot]", __typename: "User" },
+            author: { login: "preview[bot]", __typename: "User" },
             body: "Preview ready",
             createdAt: "2026-11-28T12:00:30Z",
           },
@@ -269,7 +269,7 @@ describe("pullSnapshot", () => {
       headBranch: "octo/add-snow",
       base: "main",
       ci: "failed",
-      failing: ["lint", "vercel"],
+      failing: ["lint", "preview"],
       conflict: true,
       activity: [
         { at: "2026-11-28T12:01:00Z", author: "hubot", what: "commented", body: "Ship it?" },

@@ -314,14 +314,14 @@ export function harnessIssue(harness: Harness, config: LaunchConfig): string | n
   }
   if (endpointHarnesses.includes(harness)) {
     if (!config.inference) {
-      return `${harness} jobs need INFERENCE_BASE_URL and INFERENCE_API_KEY on the agent's Vercel project`;
+      return `${harness} jobs need INFERENCE_BASE_URL and INFERENCE_API_KEY in the agent's environment`;
     }
     return null;
   }
   const credential = KEY_CREDENTIAL[harness];
   if (!credential) return `kiln can't run ${harness} jobs on per-job machines yet`;
   if (!config.settings[credential])
-    return `${harness} jobs need ${ENV_PREFIX}${credential} on the agent's Vercel project`;
+    return `${harness} jobs need ${ENV_PREFIX}${credential} in the agent's environment`;
   return null;
 }
 
@@ -374,7 +374,7 @@ async function jobSecrets(deps: MachineDeps, spec: JobSpec): Promise<JobSecretsF
   };
 }
 
-/** The servers every job gets whose secrets aren't all set on the agent's Vercel project, with the unset names. */
+/** The servers every job gets whose secrets aren't all set in the agent's environment, with the unset names. */
 export function unsetEveryJobSecrets(config: LaunchConfig): Record<string, string[]> {
   return Object.fromEntries(
     Object.entries(everyJobServers(config.deployment)).flatMap(([key, server]) => {
@@ -737,7 +737,7 @@ export async function launchMachine(
       job: job.id,
       server,
       unset,
-      fix: "set them on the agent's Vercel project, then pnpm run deploy",
+      fix: "set them in the agent's environment, then pnpm run deploy",
     });
   const { environment } = secrets;
   const size = spec.machine ?? defaultMachine;

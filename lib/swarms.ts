@@ -1,7 +1,7 @@
 /**
  * Kiln Swarms: coordinated multi-worker fan-out on top of Board tasks, Drive state, and ring0 microVMs.
  *
- * A swarm is a Vercel Board task in SWARMS_CHANNEL (`kiln=swarm`), with its durable control state in a
+ * A swarm is a Board task in SWARMS_CHANNEL (`kiln=swarm`), with its durable control state in a
  * fenced `kiln-swarm` JSON block edited with Board CAS `revision` and its plan/ledger/unit handoffs in
  * the agent's Drive under `swarms/<ref>/`.
  *

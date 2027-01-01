@@ -1,7 +1,7 @@
 /**
- * Self-hosted HTTP server for `@vercel/board` backed by its local SQLite store (`local()`).
+ * Self-hosted HTTP server for the SQLite Board store (`local()`).
  *
- * Replaces Vercel's hosted Board API on a Ring0 deployment: the agent talks to it over loopback
+ * Serves kiln's Board API on a Ring0 deployment: the agent talks to it over loopback
  * (`http://127.0.0.1:4100/api/board`) and worker microVMs reach it over the private Ring0 VLAN
  * (`http://<agent>.internal:4100/api/board`). Every request requires a bearer token; agent and
  * worker tokens authenticate as distinct principals so workers cannot spoof agent-posted jobs.
@@ -146,7 +146,7 @@ async function writeWebResponse(web: Response, res: ServerResponse): Promise<voi
   }
 }
 
-/** Starts a local SQLite `@vercel/board` HTTP server with static agent/worker bearer authentication. */
+/** Starts a local SQLite Board HTTP server with static agent/worker bearer authentication. */
 export async function createBoardServer(options: BoardServerOptions): Promise<BoardServer> {
   const basePath = (options.basePath ?? DEFAULT_BOARD_BASE_PATH).replace(/\/+$/, "");
   const host = options.host ?? "127.0.0.1";
