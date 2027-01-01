@@ -67,8 +67,7 @@ export function rateLimitOf(text: string): RateLimit | null {
 }
 
 export type ProbeResult =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly limit: RateLimit | null; readonly why: string };
+  { readonly ok: true } | { readonly ok: false; readonly limit: RateLimit | null; readonly why: string };
 
 /**
  * Asks the endpoint for one token, to see whether it is back. Only a rate limit (429), an outage (5xx),
@@ -101,8 +100,7 @@ export async function probeInference(
 }
 
 export type ModelProbeResult =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly status?: number; readonly why: string };
+  { readonly ok: true } | { readonly ok: false; readonly status?: number; readonly why: string };
 
 /**
  * Verifies a specific job or swarm model answers on the deployment's inference endpoint before launching VMs.

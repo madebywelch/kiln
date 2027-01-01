@@ -112,8 +112,7 @@ export interface JobRepo {
 
 /** What a job clones: one repo, or a project's repos side by side. */
 export type RegistryEntry =
-  | Pick<RepoConfig, "github" | "baseBranch">
-  | { readonly repos: readonly JobRepo[] };
+  Pick<RepoConfig, "github" | "baseBranch"> | { readonly repos: readonly JobRepo[] };
 
 /** One cloned repo of a job: where it is, its branch's starting point, and whether an earlier run pushed it. */
 type Git = (args: readonly string[]) => Promise<string>;

@@ -1330,8 +1330,7 @@ export async function clearSwarmHold(team: Board, swarmIds: readonly string[]): 
 }
 
 export type SwarmAdmissionDecision =
-  | { readonly allow: true }
-  | { readonly allow: false; readonly reason: string; readonly parked?: boolean };
+  { readonly allow: true } | { readonly allow: false; readonly reason: string; readonly parked?: boolean };
 
 /**
  * Deterministic admission gate called by `reconcileMachines` before launching or resuming any job

@@ -6,7 +6,7 @@
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.31.0",
   "scripts": {
     "dev": "eve dev",
     "build": "eve build && node scripts/worker-template.ts --async --if-configured",
@@ -26,18 +26,18 @@
     "sandboxes": "node scripts/sandboxes.ts"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.119",
-    "@ai-sdk/openai": "^4.0.133",
-    "@vercel/board": "0.76.0",
-    "ai": "^7.1.4",
-    "eve": "1.11.0",
-    "libsodium-wrappers": "0.8.4",
+    "@ai-sdk/anthropic": "^4.0.128",
+    "@ai-sdk/openai": "^4.0.144",
+    "@vercel/board": "0.88.0",
+    "ai": "^7.1.20",
+    "eve": "1.27.0",
+    "libsodium-wrappers": "0.9.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.12",
     "@types/node": "^26.6.12",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "yaml": "^2.9.1"
   }
