@@ -110,6 +110,9 @@ describe("deploy-ring0", () => {
       readyToStartAgent: true,
       agentLifecycle: ["systemctl restart kiln-agent.service"],
     });
+    expect(noBuildAgent).toContain(
+      "systemctl stop kiln-agent.service kiln-board.service 2>/dev/null || true",
+    );
     expect(noBuildAgent).toContain("mv /opt/kiln/.output /tmp/kiln-output-preserve");
     expect(noBuildAgent).toContain("mv /tmp/kiln-output-preserve /opt/kiln/.output");
     expect(noBuildAgent).toContain("test -f /opt/kiln/.output/server/index.mjs");

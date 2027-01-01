@@ -155,6 +155,7 @@ export function buildInstallCommand(input: {
     "set -euo pipefail",
     `[ "$(pnpm --version 2>/dev/null || true)" = "${PNPM_VERSION}" ] || npm i -g pnpm@${PNPM_VERSION} >/dev/null`,
     "mkdir -p /opt/kiln /var/lib/kiln/board /etc/kiln",
+    "systemctl stop kiln-agent.service kiln-board.service 2>/dev/null || true",
     "rm -rf /tmp/kiln-src /tmp/kiln-eve-preserve /tmp/kiln-output-preserve && mkdir -p /tmp/kiln-src",
     `curl -fsSL --retry 3 '${input.codeUrl}' | tar xz --strip-components=1 -C /tmp/kiln-src`,
     "if [ -d /opt/kiln/.eve ]; then mv /opt/kiln/.eve /tmp/kiln-eve-preserve; fi",
@@ -508,7 +509,7 @@ async function main(): Promise<void> {
         "systemctl restart kiln-board.service",
         `for i in $(seq 1 20); do curl -fsS http://127.0.0.1:${BOARD_PORT}/healthz >/dev/null && break; sleep 0.5; done`,
         "systemctl restart kiln-agent.service",
-        `for i in $(seq 1 30); do curl -fsS http://127.0.0.1:${AGENT_PORT}/eve/v1/info >/dev/null 2>&1 && break; sleep 1; done`,
+        `for i in $(seq 1 30); do curl -fsS http://127.0.0.1:${AGENT_PORT}/ >/dev/null 2>&1 && break; sleep 1; done`,
         "systemctl is-active kiln-board.service kiln-agent.service",
       ]
     : [
